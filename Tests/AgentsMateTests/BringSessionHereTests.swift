@@ -323,6 +323,80 @@ final class BringSessionHereTests: XCTestCase {
         XCTAssertNil(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh"))
     }
 
+    // MARK: One Mac for the whole operation
+
+    private func remoteBackend(host: String?) -> CommandLaneBackend {
+        CommandLaneBackend.tmuxLane(id: "c", displayName: "Codex", command: "codex-remote", statusAgent: "codex",
+                                    tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], host: host))
+    }
+
+    func testABackendOnAnotherMacNeverResumesOnThisOne() throws {
+        let lane = AgentLane(id: "l", title: "L", directory: URL(fileURLWithPath: "/w/one"), backendID: "c")
+        let backend = remoteBackend(host: "mac-b")
+        XCTAssertNil(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh"), "no host given: not local")
+        XCTAssertNil(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh", host: "mac-c"), "another host")
+        XCTAssertNil(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh", host: "-oProxyCommand=x"))
+        let remote = try XCTUnwrap(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh", host: "mac-b"))
+        let line = try XCTUnwrap(remote.arguments.last)
+        XCTAssertTrue(line.hasPrefix("exec '/usr/bin/ssh' -t -o 'ConnectTimeout=5' -- 'mac-b' "), line)
+        XCTAssertTrue(line.contains("codex-remote resume"), line)
+        XCTAssertTrue(line.contains(alpha))
+    }
+
+    func testALocalBackendResumesLocallyAndARemoteHostGoesOverSsh() throws {
+        let lane = AgentLane(id: "l", title: "L", directory: URL(fileURLWithPath: "/w/one"), backendID: "c")
+        let backend = remoteBackend(host: nil)
+        let local = try XCTUnwrap(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh"))
+        XCTAssertEqual(local.arguments.last, "codex-remote resume '\(alpha)'")
+        XCTAssertEqual(local.directory, "/w/one")
+        let over = try XCTUnwrap(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh", host: "mac-b"))
+        XCTAssertTrue(over.arguments.last?.hasPrefix("exec '/usr/bin/ssh'") == true)
+        XCTAssertNil(backend.threadResumeLaunch(threadID: alpha, lane: lane, shell: "/bin/zsh", host: "bad host"))
+    }
+
+    func testAHostThatIsNamedButUnusableOrInconsistentIsNotBound() throws {
+        let store = store()
+        store.add(lane("local", "one", session: "cx-one"), focus: false, open: false)
+        XCTAssertEqual(store.bindHost(for: try XCTUnwrap(store.sessions["local"])), BringHostBinding(host: nil))
+        var elsewhere = lane("elsewhere", "two", session: "cx-two")
+        elsewhere.host = "some-other-mac"
+        store.add(elsewhere, focus: false, open: false)
+        XCTAssertNil(store.bindHost(for: try XCTUnwrap(store.sessions["elsewhere"])),
+                     "a host the lane names but nothing confirms is unknown, so nothing is done")
+        var bad = lane("bad", "three", session: "cx-three")
+        bad.host = "-oProxyCommand=x"
+        store.add(bad, focus: false, open: false)
+        XCTAssertNil(store.bindHost(for: try XCTUnwrap(store.sessions["bad"])))
+    }
+
+    func testARemoteBackendBindsItsHostAndALaneThatDisagreesIsRefused() throws {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.defaultsPrefix = "bring.\(UUID().uuidString)."
+        let store = AgentLaneStore(configuration: config, backends: [remoteBackend(host: "mac-b").withID("codex")], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-bring-\(UUID().uuidString)")!)
+        store.add(lane("one", "one", session: "cx-one"), focus: false, open: false)
+        XCTAssertEqual(store.bindHost(for: try XCTUnwrap(store.sessions["one"])), BringHostBinding(host: "mac-b"))
+        var other = lane("two", "two", session: "cx-two")
+        other.host = "mac-c"
+        store.add(other, focus: false, open: false)
+        XCTAssertNil(store.bindHost(for: try XCTUnwrap(store.sessions["two"])), "the lane names another Mac than its backend")
+    }
+
+    func testNoLaunchMeansNothingIsOfferedOrEnded() throws {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.defaultsPrefix = "bring.\(UUID().uuidString)."
+        var empty = CommandLaneBackend.tmuxLane(id: "codex", displayName: "Codex", command: "", statusAgent: "codex",
+                                                tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"]))
+        empty.command = ""
+        let store = AgentLaneStore(configuration: config, backends: [empty], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-bring-\(UUID().uuidString)")!)
+        store.add(lane("one", "one", session: "cx-one"), focus: false, open: false)
+        XCTAssertNil(store.resumeLaunch(thread: alpha, in: "one", host: nil), "built first, so a nil one stops before any signal")
+        XCTAssertNil(store.resumeLaunch(thread: "not-a-uuid", in: "one", host: nil))
+    }
+
     // MARK: The rows
 
     private func store() -> AgentLaneStore {
@@ -424,5 +498,13 @@ final class BringSessionHereTests: XCTestCase {
         store.sessions["viewer"]?.showsCodexLock = true
         XCTAssertTrue(store.canBringSession("viewer"))
         XCTAssertTrue(store.isEnabled(.bringSessionHere, for: try XCTUnwrap(store.sessions["viewer"])))
+    }
+}
+
+private extension CommandLaneBackend {
+    func withID(_ id: String) -> CommandLaneBackend {
+        var copy = self
+        copy.id = id
+        return copy
     }
 }

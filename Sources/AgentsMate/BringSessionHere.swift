@@ -23,6 +23,12 @@ struct BringUndo: Equatable {
     var sessionName: String
 }
 
+/// The Mac a Bring Session Here runs on: nil is this Mac, else an ssh host
+/// that passed validation.
+struct BringHostBinding: Equatable, Sendable {
+    var host: String?
+}
+
 /// The state of Bring Session Here: which lane asked, where the question has
 /// got to, and the Undo it leaves behind.
 @MainActor
@@ -60,6 +66,10 @@ final class BringSessionFlow: ObservableObject {
     @Published var notice: String?
     /// The Mac the open sheet asked, to name in messages.
     var machine = "this Mac"
+    /// The one Mac this operation runs on, fixed when the sheet opens. Every
+    /// look, signal, lock check, attach and resume uses it; it is never worked
+    /// out again from the lane partway through.
+    var bound: BringHostBinding?
     /// Tests turn this off so a row is pointed at a session without a terminal starting.
     var startsTerminals = true
 }
@@ -67,17 +77,33 @@ final class BringSessionFlow: ObservableObject {
 extension CommandLaneBackend {
     /// The launch that continues Codex thread `id` through this backend's own
     /// command, so the launcher's flags (hook trust included) apply as they do
-    /// to any lane. Nil for an id that is not a UUID or a backend with no command.
-    func threadResumeLaunch(threadID id: String, lane: AgentLane, shell: String) -> TerminalLaunch? {
+    /// to any lane. It runs on `host` (nil for this Mac): over ssh with the
+    /// package's quoting for another Mac. Nil for an id that is not a UUID, a
+    /// backend with no command, a host that cannot be passed to ssh, or a
+    /// backend that belongs to a different Mac than `host`; it never falls
+    /// back to running on this Mac.
+    func threadResumeLaunch(threadID id: String, lane: AgentLane, shell: String, host: String? = nil,
+                            config: HostSessionsConfiguration = HostSessionsConfiguration()) -> TerminalLaunch? {
         guard let thread = CodexThreadID.normalized(id) else { return nil }
         let trimmed = command.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
+        if let own = tmuxSessions?.host?.trimmingCharacters(in: .whitespaces), !own.isEmpty {
+            guard let host, let valid = tmuxSessions?.validHost, LaneRunsOn.bare(valid) == LaneRunsOn.bare(host) else { return nil }
+        }
         var copy = self
         copy.passesDirectory = false
         copy.tmuxSessions = nil
         copy.variantFlag = nil
         copy.command = trimmed + " resume " + ShellQuote.quote(thread)
-        return copy.launch(for: lane, shell: shell)
+        let local = copy.launch(for: lane, shell: shell)
+        guard let host else { return local }
+        guard AgentHosts.isValidName(host), local.arguments.count == 4, local.arguments[0] == "-l",
+              local.arguments[1] == "-i", local.arguments[2] == "-c" else { return nil }
+        let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(local.arguments[3])
+        let line = "exec " + ShellQuote.quote(config.ssh) + " -t -o " + ShellQuote.quote("ConnectTimeout=\(config.connectTimeout)")
+            + " -- " + ShellQuote.quote(host) + " " + ShellQuote.quote(remote)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line],
+                              directory: FileManager.default.homeDirectoryForCurrentUser.path)
     }
 }
 
@@ -124,14 +150,54 @@ extension AgentLaneStore {
         return records.filter { $0.agent == "codex" }
     }
 
+    /// The one Mac this lane's agent runs on, or nil when that cannot be told
+    /// for certain: a host that is named but cannot be passed to ssh, or one
+    /// the lane and its backend disagree about. Nothing is done then.
+    func bindHost(for session: AgentLaneSession) -> BringHostBinding? {
+        let lane = session.lane
+        let resolved = remoteAgentHost(for: session)
+        let named: String?
+        if listingHosts != nil, let found = sessionHost(for: lane) {
+            named = isThisMac(found) || found == listingHosts?.selfName ? nil : found
+        } else {
+            named = session.backend.remoteHost(for: lane)
+        }
+        if named != nil, resolved == nil { return nil }
+        if let laneHost = lane.host, !laneHost.isEmpty {
+            guard let resolved else { return isThisMac(laneHost) ? BringHostBinding(host: nil) : nil }
+            guard LaneRunsOn.bare(laneHost) == LaneRunsOn.bare(resolved) else { return nil }
+        }
+        return BringHostBinding(host: resolved)
+    }
+
+    /// The launch that continues `thread` in this lane on `host`, built
+    /// before anything is signalled so a failure leaves nothing closed.
+    func resumeLaunch(thread: String, in id: AgentLane.ID, host: String?) -> TerminalLaunch? {
+        guard let session = sessions[id], let backend = session.backend as? CommandLaneBackend else { return nil }
+        return backend.threadResumeLaunch(threadID: thread, lane: session.lane, shell: AgentLaneSession.loginShell,
+                                          host: host, config: configuration.hostSessions ?? HostSessionsConfiguration())
+    }
+
+    private func refuseUnknownHost(_ flow: BringSessionFlow, retry: String? = nil) {
+        flow.phase = .message(.init(title: "Which Mac this lane runs on is not certain",
+                                    text: "The lane's host changed or cannot be told for sure, so nothing was checked, ended or started.",
+                                    retryThread: nil, openThere: nil))
+    }
+
     private func snapshot(for session: AgentLaneSession, host: String?) async -> CodexHostSnapshot? {
         await CodexHolders.fetch(host: host, tmux: tmuxBinary(for: session, host: host))
     }
 
     private func scanForLock(in id: AgentLane.ID) async {
         guard let session = sessions[id] else { return }
-        let host = remoteAgentHost(for: session)
         let flow = bringSession
+        guard let binding = bindHost(for: session) else {
+            flow.bound = nil
+            refuseUnknownHost(flow)
+            return
+        }
+        flow.bound = binding
+        let host = binding.host
         flow.machine = machineName(host)
         guard let snapshot = await snapshot(for: session, host: host) else {
             flow.phase = .message(.init(title: "\(flow.machine) did not answer",
@@ -160,8 +226,12 @@ extension AgentLaneStore {
         guard CodexThreadID.isValid(thread), let session = sessions[id] else { return }
         let flow = bringSession
         flow.phase = .working("Checking who has it open…")
+        guard let binding = flow.bound, bindHost(for: session) == binding else {
+            refuseUnknownHost(flow)
+            return
+        }
+        let host = binding.host
         Task {
-            let host = remoteAgentHost(for: session)
             guard let snapshot = await snapshot(for: session, host: host) else {
                 flow.phase = .message(.init(title: "\(machineName(host)) did not answer",
                                             text: "Nothing was changed.", retryThread: thread, openThere: nil))
@@ -184,7 +254,13 @@ extension AgentLaneStore {
         let title = snapshot.threads[thread]?.title ?? "that conversation"
         switch plan {
         case .resumeHere:
-            resumeThread(thread, in: id)
+            guard let launch = resumeLaunch(thread: thread, in: id, host: host) else {
+                flow.phase = .message(.init(title: "Could not continue it here",
+                                            text: "No launch that resumes it on \(machine) could be built. Nothing was changed. Press R in the terminal.",
+                                            retryThread: nil, openThere: nil))
+                return
+            }
+            resumeThread(launch, in: id)
         case .attach(let session):
             if let undo = attachRow(id, toTmuxSession: session, host: host) {
                 flow.undo = undo
@@ -203,6 +279,13 @@ extension AgentLaneStore {
                     + "AgentsMate does not quit \(name) or fork the conversation for you.",
                 retryThread: thread, openThere: url))
         case .endProcess(let identity, let tty):
+            // Never offer to end what cannot then be continued here.
+            guard host == nil, resumeLaunch(thread: thread, in: id, host: nil) != nil else {
+                flow.phase = .message(.init(title: "“\(title)” was left alone",
+                                            text: "It could not be continued here afterwards, so nothing was ended.",
+                                            retryThread: thread, openThere: nil))
+                return
+            }
             flow.phase = .confirming(.init(threadID: thread, title: title, identity: identity, tty: tty, machine: machine))
         case .wait(let why):
             flow.phase = .message(.init(title: "“\(title)” is in use",
@@ -221,9 +304,15 @@ extension AgentLaneStore {
         guard let session = sessions[id] else { return }
         let flow = bringSession
         flow.phase = .working("Asking process \(confirmation.identity.pid) to exit…")
+        guard let binding = flow.bound, binding.host == nil, bindHost(for: session) == binding,
+              let launch = resumeLaunch(thread: confirmation.threadID, in: id, host: nil) else {
+            flow.phase = .message(.init(title: "Nothing was ended",
+                                        text: "This lane's Mac changed or the conversation could not be continued here afterwards. Nothing was changed.",
+                                        retryThread: confirmation.threadID, openThere: nil))
+            return
+        }
         Task {
-            let host = remoteAgentHost(for: session)
-            guard host == nil, let fresh = await snapshot(for: session, host: nil) else {
+            guard let fresh = await snapshot(for: session, host: nil) else {
                 flow.phase = .message(.init(title: "Nothing was ended", text: "This Mac could not be read. Nothing was changed.",
                                             retryThread: confirmation.threadID, openThere: nil))
                 return
@@ -256,7 +345,7 @@ extension AgentLaneStore {
                         return
                     }
                 } else {
-                    resumeThread(confirmation.threadID, in: id)
+                    resumeThread(launch, in: id)
                     return
                 }
             }
@@ -283,15 +372,10 @@ extension AgentLaneStore {
         }.value
     }
 
-    /// Continue `thread` in the lane's terminal through the backend's own launcher.
-    private func resumeThread(_ thread: String, in id: AgentLane.ID) {
-        guard let session = sessions[id], let backend = session.backend as? CommandLaneBackend,
-              let launch = backend.threadResumeLaunch(threadID: thread, lane: session.lane, shell: AgentLaneSession.loginShell) else {
-            bringSession.phase = .message(.init(title: "Could not continue it here",
-                                                text: "This lane has no launcher that resumes a conversation. Press R in the terminal.",
-                                                retryThread: nil, openThere: nil))
-            return
-        }
+    /// Continue the conversation in the lane's terminal with a launch built and
+    /// checked earlier, for the Mac the whole operation is bound to.
+    private func resumeThread(_ launch: TerminalLaunch, in id: AgentLane.ID) {
+        guard let session = sessions[id] else { return }
         session.attachOnlyLaunch = launch
         cancelBringSession()
         reattach(id)
