@@ -69,9 +69,7 @@ enum ResumableSessions {
             process.standardError = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
             guard (try? process.run()) != nil else { return nil }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            guard let data = BoundedProcessOutput.read(process, from: out, limit: 8 << 20, timeout: timeout) else { return nil }
             return process.terminationStatus == 0 ? data : nil
         }.value
         guard let data, (try? JSONSerialization.jsonObject(with: data)) is [Any] else { return nil }

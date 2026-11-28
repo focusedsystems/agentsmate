@@ -119,9 +119,7 @@ public enum AgentSessionStop {
             do { try process.run() } catch {
                 return Outcome(stopped: false, message: "Could not run the stop: \(error.localizedDescription)")
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let data = BoundedProcessOutput.read(process, from: out, limit: 1 << 20, timeout: timeout) ?? Data()
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if process.terminationStatus == 0 { return Outcome(stopped: true, message: nil) }
             if host != nil, process.terminationStatus == 255 {

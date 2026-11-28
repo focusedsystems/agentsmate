@@ -314,6 +314,19 @@ enum DetachedSessions {
     /// The short id a Claude background row's own lane id names, for a row
     /// made from a discovered session (``laneID(_:)``). Nil for any other row.
     /// This id is the row's session and no other.
+    static func ownSession(ofLaneID id: String) -> (host: String?, id: String)? {
+        let prefix = "agentsmate.detached:"
+        guard id.hasPrefix(prefix) else { return nil }
+        let parts = id.dropFirst(prefix.count).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let key = parts[1].split(separator: "\u{1}", omittingEmptySubsequences: false)
+        guard key.count == 3, key[0] == Substring(ClaudeBackgroundLaneBackend.kind),
+              HostSessions.isValidAgentID(String(key[2])) else { return nil }
+        return (key[1].isEmpty ? nil : String(key[1]), String(key[2]))
+    }
+
+    /// The short id a Claude background row's own lane id names, whatever
+    /// Mac it is on (see ``ownSession(ofLaneID:)``).
     static func ownAgentID(ofLaneID id: String) -> String? {
         let prefix = "agentsmate.detached:"
         guard id.hasPrefix(prefix) else { return nil }

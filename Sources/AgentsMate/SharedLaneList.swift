@@ -1,4 +1,5 @@
 import Foundation
+import AgentsMateStatus
 
 /// The lanes one app has open on every Mac, kept as one file on the hub
 /// (`~/.local/state/agentsmate/<app id>/lanes.json`) so the app opened on
@@ -550,12 +551,12 @@ public struct SSHSharedLaneTransport: SharedLaneTransport {
         let reading = DispatchGroup()
         reading.enter()
         DispatchQueue.global(qos: .utility).async {
-            output = stdout.fileHandleForReading.readDataToEndOfFile()
+            output = BoundedProcessOutput.drain(stdout.fileHandleForReading, limit: 16 << 20) { BoundedProcessOutput.end(process) }
             reading.leave()
         }
         reading.enter()
         DispatchQueue.global(qos: .utility).async {
-            errors = stderr.fileHandleForReading.readDataToEndOfFile()
+            errors = BoundedProcessOutput.drain(stderr.fileHandleForReading, limit: 64 << 10) { BoundedProcessOutput.end(process) }
             reading.leave()
         }
         if done.wait(timeout: .now() + timeout) == .timedOut {

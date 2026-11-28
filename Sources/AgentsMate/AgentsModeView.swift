@@ -184,6 +184,10 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         .onDeleteCommand {
             if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id) }
         }
+        // Right and Left Arrow open and close the selected lane's other
+        // sessions, as they do for a disclosure in any list.
+        .onKeyPress(.rightArrow) { setSelectedSiblings(expanded: true) }
+        .onKeyPress(.leftArrow) { setSelectedSiblings(expanded: false) }
         // Escape leaves the lane for All Agents, as a list's empty selection.
         .onExitCommand { store.showHome() }
         // A filter that would leave the list empty turns itself off; a search
@@ -216,6 +220,15 @@ public struct AgentLaneSidebar<Accessory: View>: View {
 
     private var sessions: [AgentLaneSession] { store.listedLanes.compactMap { store.sessions[$0.id] } }
 
+    /// Open or close the other sessions of the selected lane; ignored, so the
+    /// key goes on to the list, when it has none or is already so.
+    private func setSelectedSiblings(expanded: Bool) -> KeyPress.Result {
+        guard !store.isHomeShown, let id = store.selectedID, store.siblingRows[id]?.isEmpty == false,
+              store.expandedSiblings.contains(id) != expanded else { return .ignored }
+        store.setSiblingsExpanded(expanded, for: id)
+        return .handled
+    }
+
     @ViewBuilder
     private func rows(_ group: LaneGroup, numbers: [AgentLane.ID: Int],
                       stages: [AgentLane.ID: LaneLoadStage]) -> some View {
@@ -231,7 +244,12 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                         isNested: parallelPlacement == ParallelSessionPlacement.nested.rawValue
                             && !group.isDetached && store.parallelOwner(of: lane.id) != nil,
                         badges: store.laneBadges(for: lane),
-                        runsOn: store.laneRunsOn(for: lane))
+                        runsOn: store.laneRunsOn(for: lane),
+                        otherSessions: store.siblingRows[lane.id].map { rows in
+                            OtherSessionsToggle(count: rows.count, isExpanded: store.expandedSiblings.contains(lane.id)) {
+                                store.setSiblingsExpanded(!store.expandedSiblings.contains(lane.id), for: lane.id)
+                            }
+                        })
                     .tag(lane.id)
                     // A found session follows its folder's row, as a row of
                     // its own with that row's icon (or indented under it,
@@ -867,6 +885,8 @@ struct LaneRow: View {
     /// Where, how and by which agent the lane runs; nil draws no marks.
     var badges: LaneBadges? = nil
     var runsOn: LaneRunsOn? = nil
+    /// The lane's other running sessions, collapsed until the person opens them.
+    var otherSessions: OtherSessionsToggle? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -886,6 +906,7 @@ struct LaneRow: View {
                         .layoutPriority(1)
                     Spacer(minLength: 2)
                     trailingIndicators
+                    if let otherSessions { OtherSessionsButton(toggle: otherSessions) }
                 }
                 let detail = detailText
                 let status = statusLine
@@ -933,6 +954,11 @@ struct LaneRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(session.title)
         .accessibilityValue(accessibilityValue)
+        .accessibilityActions {
+            if let otherSessions {
+                Button(otherSessions.isExpanded ? "Hide Other Sessions" : "Show Other Sessions") { otherSessions.toggle() }
+            }
+        }
     }
 
     /// The status and branch: one caption line, cut from the front so the
@@ -1525,5 +1551,39 @@ struct AgentAccessoryLaneButton: View {
         .help(accessory.label)
         .accessibilityLabel(accessory.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+
+/// What a lane row needs to draw the control for its other sessions.
+struct OtherSessionsToggle {
+    var count: Int
+    var isExpanded: Bool
+    var toggle: () -> Void
+}
+
+/// The disclosure triangle on a lane row that has other running sessions. A
+/// real button, so it is reachable by VoiceOver and by Full Keyboard Access;
+/// Right and Left Arrow do the same on the selected row, and the lane's menu
+/// has the same command.
+struct OtherSessionsButton: View {
+    let toggle: OtherSessionsToggle
+
+    var body: some View {
+        Button(action: toggle.toggle) {
+            HStack(spacing: 2) {
+                Text("\(toggle.count)").font(.caption2.monospacedDigit())
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .rotationEffect(.degrees(toggle.isExpanded ? 90 : 0))
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(toggle.isExpanded ? "Hide this lane's other sessions" : "Show this lane's other sessions")
+        .accessibilityLabel(toggle.count == 1 ? "1 other session" : "\(toggle.count) other sessions")
+        .accessibilityValue(toggle.isExpanded ? "Shown" : "Hidden")
+        .accessibilityHint("Shows or hides the lane's other running sessions")
     }
 }

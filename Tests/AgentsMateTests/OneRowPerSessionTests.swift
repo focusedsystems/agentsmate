@@ -111,7 +111,7 @@ final class OneRowPerSessionTests: XCTestCase {
         XCTAssertEqual(store.ownedSession(for: store.lanes[0])?.agentID, newerShort,
                        "of the sessions with history, the latest one waiting on a question is the lane's")
         XCTAssertEqual(foundShorts(store).sorted(), [emptyShort, olderShort], "the others stay, each its own session")
-        XCTAssertEqual(store.laneSiblings["cash"], [emptyShort, olderShort])
+        XCTAssertEqual(store.laneSiblings["cash"]?.map(\.agentID), [emptyShort, olderShort])
         XCTAssertEqual(try Data(contentsOf: ledger.appendingPathComponent("cash")), ledgerBefore, "choosing never rewrites the ledger")
         let shown = Set(store.groups.flatMap(\.lanes).map(\.id))
         XCTAssertEqual(store.siblingRows["cash"]?.count, 2)

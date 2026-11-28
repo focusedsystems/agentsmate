@@ -64,6 +64,9 @@ public struct HostSessionListing: Equatable, Sendable {
     /// The lane status records in the host's status folder (the files the
     /// hooks and `agentsmate-status` write), as that host holds them.
     public var records: [LaneStatus]
+    /// The host's ledger files and job records, read in the same ask, when it
+    /// sent them (see ``SessionLedger``). Nil from a host that sent none.
+    var ledger: SessionLedger?
 
     public init(claude: [LaneStatus] = [], tmux: [String] = [], bindings: [String: String] = [:],
                 bindingsKnown: Bool = true, records: [LaneStatus] = []) {
@@ -103,6 +106,8 @@ enum HostSessions {
         var bindings: String { "<<agentsmate:\(nonce):bindings>>" }
         /// Before the host's lane status files, one record to a line.
         var records: String { "<<agentsmate:\(nonce):records>>" }
+        /// Before the host's ledger lines, after its lane status files.
+        var ledger: String { "<<agentsmate:\(nonce):ledger>>" }
         /// Followed on its line by the bindings command's exit status.
         var status: String { "<<agentsmate:\(nonce):status>>" }
         var end: String { "<<agentsmate:\(nonce):end>>" }
@@ -136,6 +141,10 @@ enum HostSessions {
         }
         lines.append("echo; echo " + ShellQuote.quote(marks.records))
         lines.append("/bin/sh -c " + ShellQuote.quote(recordsCommand) + " 2>/dev/null")
+        if !statusOnly {
+            lines.append("echo; echo " + ShellQuote.quote(marks.ledger))
+            lines.append("/bin/sh -c " + ShellQuote.quote(SessionLedger.listingCommand) + " 2>/dev/null")
+        }
         lines.append("echo; echo " + ShellQuote.quote(marks.status) + "$s")
         lines.append("echo " + ShellQuote.quote(marks.end))
         return lines.joined(separator: "; ")
@@ -164,13 +173,16 @@ enum HostSessions {
         }
         let statusLines = lines.indices.filter { lines[$0].hasPrefix(marks.status) }
         let recordMarks = lines.indices.filter { lines[$0] == marks.records }
+        let ledgerMarks = lines.indices.filter { lines[$0] == marks.ledger }
         guard let tmux = only(marks.tmux), let bindings = only(marks.bindings), let end = only(marks.end),
-              statusLines.count == 1, case let status = statusLines[0], recordMarks.count <= 1,
+              statusLines.count == 1, case let status = statusLines[0], recordMarks.count <= 1, ledgerMarks.count <= 1,
               tmux < bindings, bindings < status, status < end,
               recordMarks.first.map({ bindings < $0 && $0 < status }) ?? true,
+              ledgerMarks.first.map({ (recordMarks.first ?? bindings) < $0 && $0 < status }) ?? true,
               let code = Int(lines[status].dropFirst(marks.status.count)) else { return nil }
         let recordsAt = recordMarks.first
-        let records = (recordsAt.map { Array(lines[($0 + 1)..<status]) } ?? []).compactMap { line -> LaneStatus? in
+        let ledgerAt = ledgerMarks.first
+        let records = (recordsAt.map { Array(lines[($0 + 1)..<(ledgerAt ?? status)]) } ?? []).compactMap { line -> LaneStatus? in
             let text = line.trimmingCharacters(in: .whitespaces)
             return text.isEmpty ? nil : LaneStatusDirectory.decode(Data(text.utf8))
         }
@@ -180,13 +192,15 @@ enum HostSessions {
         // not known.
         let bindingsKnown = code == 0
         var bound: [String: String] = [:]
-        for line in lines[(bindings + 1)..<(recordsAt ?? status)] {
+        for line in lines[(bindings + 1)..<(recordsAt ?? ledgerAt ?? status)] {
             let fields = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard fields.count == 2, !fields[0].isEmpty, isValidAgentID(fields[1]) else { continue }
             bound[fields[0]] = fields[1]
         }
-        return HostSessionListing(claude: claude, tmux: Array(names), bindings: bindingsKnown ? bound : [:],
-                                  bindingsKnown: bindingsKnown, records: records)
+        var listing = HostSessionListing(claude: claude, tmux: Array(names), bindings: bindingsKnown ? bound : [:],
+                                         bindingsKnown: bindingsKnown, records: records)
+        listing.ledger = ledgerAt.map { SessionLedger.parse(listing: Array(lines[($0 + 1)..<status])) }
+        return listing
     }
 
     /// Ask one host. Nil means unknown: ssh failed, timed out, or the
@@ -204,14 +218,17 @@ enum HostSessions {
             process.standardError = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
             guard (try? process.run()) != nil else { return nil }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
-                if process.isRunning { process.terminate() }
+            // A host's answer is untrusted: past the cap it is no answer, and
+            // the ssh this started is ended.
+            guard let data = BoundedProcessOutput.read(process, from: stdout, limit: HostSessions.maximumAnswer, timeout: timeout) else {
+                return nil
             }
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
             return parse(String(decoding: data, as: UTF8.self), marks: marks)
         }.value
     }
+
+    /// The most a host's answer may be.
+    static let maximumAnswer = 4 << 20
 
     /// A Claude short id: letters, digits and dashes only.
     static func isValidAgentID(_ id: String) -> Bool {
