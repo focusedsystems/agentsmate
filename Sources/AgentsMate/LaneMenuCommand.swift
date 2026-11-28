@@ -96,6 +96,8 @@ public enum LaneMenuSubmenu: Hashable, Sendable {
     case duplicate, runOn, adopt, moveToSection, pullRequests
     /// A found session's rows to merge it into: the saved lanes in its folder.
     case mergeInto
+    /// The lane's other live sessions, which the list keeps collapsed.
+    case otherSessions
 }
 
 /// One entry of a lane's menu, in the order it is shown.
@@ -136,6 +138,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var hasAppItems = false
     /// A found session has a saved lane in its folder to merge into.
     public var canMerge = false
+    /// The lane has other live sessions than the one it shows.
+    public var hasOtherSessions = false
 
     public init() {}
 }
@@ -164,7 +168,9 @@ public enum LaneMenuPlan {
         if s.needsAttention { items.append(.command(.markRead)) }
         items.append(.submenu(.switchAgent))
         if s.hasRunOnHosts { items.append(.submenu(.runOn)) }
-        items += [.submenu(.duplicate), .divider]
+        items.append(.submenu(.duplicate))
+        if s.hasOtherSessions { items.append(.submenu(.otherSessions)) }
+        items.append(.divider)
 
         items.append(.command(.rename))
         if s.hasCustomName { items.append(.command(.automaticName)) }
@@ -245,6 +251,7 @@ extension AgentLaneStore {
         state.summariesAvailable = summariesAvailable
         state.hasAppItems = hasAppItems
         state.canMerge = !(mergeTargets[lane.id] ?? []).isEmpty
+        state.hasOtherSessions = !(siblingRows[lane.id] ?? []).isEmpty
         return state
     }
 
