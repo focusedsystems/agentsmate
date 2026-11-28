@@ -51,6 +51,8 @@ struct SimMac {
     mutating func relaunch() { replica = cache.snapshot?.replica ?? OpenLaneReplica(actor: replica.actor)! }
 }
 
+extension OpenLaneReplica { var selectionStamp: OpenLaneStamp? { self.set.selection?.stamp } }
+
 final class OpenLaneSyncTests: XCTestCase {
     func testDesktopToLaptopAndBackWithSelection() {
         let hub = FakeHub()
@@ -278,8 +280,14 @@ final class OpenLaneSyncTests: XCTestCase {
         let rows = [OpenLaneRow(key: laneKey("a"), laneID: "A", isAttached: true), OpenLaneRow(key: laneKey("b"), laneID: "B", isAttached: true)]
         XCTAssertTrue(laptop.catchUp(rows: rows, canSwitchSelection: false).actions.isEmpty, "held while typing")
         XCTAssertEqual(laptop.catchUp(rows: rows, canSwitchSelection: true).actions, [.select(laneID: "B", key: laneKey("b"))])
-        laptop.markSelectionApplied()
+        let stamp = laptop.selectionStamp!
+        laptop.markSelectionApplied(stamp)
         XCTAssertTrue(laptop.catchUp(rows: rows, canSwitchSelection: true).actions.isEmpty, "applied once")
+        desk.recordSelection(laneKey("a"), now: t0)
+        laptop.merge(remote: desk.set)
+        laptop.markSelectionApplied(stamp)
+        XCTAssertEqual(laptop.catchUp(rows: rows, canSwitchSelection: true).actions, [.select(laneID: "A", key: laneKey("a"))],
+                       "marking an old selection handled does not hide a newer one")
         desk.recordClose(laneKey("b"), now: t0); desk.recordSelection(laneKey("b"), now: t0)
         laptop.merge(remote: desk.set)
         XCTAssertFalse(laptop.catchUp(rows: rows, canSwitchSelection: true).actions.contains { if case .select = $0 { return true }; return false })

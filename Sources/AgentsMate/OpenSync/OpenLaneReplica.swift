@@ -119,8 +119,12 @@ public struct OpenLaneReplica: Equatable, Sendable {
         return added
     }
 
-    /// Note that the selection in the set was applied here.
-    public mutating func markSelectionApplied() { appliedSelection = set.selection?.stamp }
+    /// Note that the selection with this stamp was applied here. Only that
+    /// stamp: a newer selection made since is not hidden by it.
+    public mutating func markSelectionApplied(_ stamp: OpenLaneStamp) {
+        if let held = appliedSelection, held.counter > stamp.counter { return }
+        appliedSelection = stamp
+    }
 }
 
 // MARK: - Catching up
