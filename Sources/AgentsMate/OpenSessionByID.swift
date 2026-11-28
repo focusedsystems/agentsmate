@@ -56,7 +56,7 @@ extension AgentLaneStore {
         let wanted = id.lowercased()
         return sessions.values.first { session in
             let lane = session.lane
-            return [lane.agentSessionID, lane.agentConversationID, session.record?.agentID]
+            return [lane.agentSessionID, lane.agentConversationID, session.record?.agentID, ownedSession(for: lane)?.agentID]
                 .contains { $0?.lowercased() == wanted }
         }?.id
     }

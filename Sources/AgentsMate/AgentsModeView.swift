@@ -182,7 +182,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             if let id = ids.first { store.open(id) }
         }
         .onDeleteCommand {
-            if !store.isHomeShown, let id = store.selectedID, store.selected?.lane.isClosable == true { store.close(id) }
+            if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id) }
         }
         // Escape leaves the lane for All Agents, as a list's empty selection.
         .onExitCommand { store.showHome() }

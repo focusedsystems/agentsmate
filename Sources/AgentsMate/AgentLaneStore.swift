@@ -102,6 +102,13 @@ public final class AgentLaneStore: ObservableObject {
         /// lane's host, or a resume ledger entry under it. Set nil to skip the
         /// check, or your own closure to replace it.
         public var variantOccupied: (@Sendable (_ backendID: String, _ sessionName: String, _ host: String?) -> Bool)? = VariantOccupancy.standardIsOccupied
+        /// The ledger files that say which background session a lane owns
+        /// (``SessionLedgerSource``). A session a lane owns by them is that
+        /// lane's alone and never also a found row, whatever either is named
+        /// and however many times the session's conversation id has changed.
+        /// The default reads the files of an app bundle on this Mac; nil
+        /// reads none.
+        public var sessionLedger: SessionLedgerSource? = .standard
         /// The id of the app's inbox window scene (a `Window` holding
         /// ``AgentInboxView``). Set, the sidebar's foot gets an inbox button
         /// with a badge, and the Agent menu an Agent Inbox item.
@@ -397,8 +404,8 @@ public final class AgentLaneStore: ObservableObject {
     /// live; then the backend's own launch runs, which never replaces a live
     /// session.
     func boundSessionLaunch(for session: AgentLaneSession) -> TerminalLaunch? {
-        guard let config = configuration.hostSessions, let owned = ownedSession(for: session.lane),
-              isLive(owned) else { return nil }
+        guard let owned = ownedSession(for: session.lane), isLive(owned) else { return nil }
+        let config = configuration.hostSessions ?? HostSessionsConfiguration()
         return HostSessions.launch(.claude(id: owned.agentID, host: owned.host), lane: session.lane,
                                    shell: AgentLaneSession.loginShell, config: config)
     }
@@ -450,6 +457,8 @@ public final class AgentLaneStore: ObservableObject {
         self.defaults = defaults
         for backend in backends { self.backends[backend.id] = backend }
         self.selectedID = defaults.string(forKey: keys.selectedLane)
+        self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
+        self.mergedSessions = defaults.dictionary(forKey: keys.mergedSessions) as? [String: String] ?? [:]
         self.showingHome = configuration.showsHome && defaults.bool(forKey: keys.showingHome)
         if configuration.showsHome, configuration.opensActiveOnly { defaults.set(true, forKey: keys.filterOpen) }
         liveSnapshot = configuration.liveSnapshotFile.flatMap { LiveSessionSnapshot.load($0) }
@@ -896,6 +905,7 @@ public final class AgentLaneStore: ObservableObject {
                 lanes.append(lane)
             }
             makeSession(for: lane)
+            if !detachedIDs.contains(lane.id) { unhide(lane) }
             syncSessionHolders()
             apply(statusFeed?.records ?? [])
             if !detachedIDs.contains(lane.id) { reconcileDetached() }
@@ -1479,6 +1489,24 @@ public final class AgentLaneStore: ObservableObject {
     /// (``ownedSession(for:)``), as of the last status update. An owned
     /// session is the row's own and never also a found row.
     private(set) var ownedSessionIDs: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
+    /// What the ledger files said at the last sweep (``Configuration/sessionLedger``).
+    private(set) var ledger = SessionLedger()
+    /// The live Claude session each row owns by the ledger, by short id: the
+    /// row's own file first, then the file for its session name, then the
+    /// one live session started for its lane name. Only sessions the status
+    /// list or the last sweep shows running are here, so a row whose ledger
+    /// id is stale keeps what it has.
+    private(set) var ledgerSessions: [AgentLane.ID: String] = [:]
+    /// The session the person merged each row into (Merge Into), by short
+    /// id. It outranks the bindings and the ledger.
+    private(set) var mergedSessions: [AgentLane.ID: String] = [:]
+    /// Sessions the person closed that keep running, hidden until they open
+    /// one again: `id:<short id>` or `key:<found key>`, oldest first.
+    private(set) var hiddenSessions: [String] = []
+    /// The rows a found row can be merged into: the Claude rows on this Mac
+    /// whose folder holds the found session's. Worked out when found rows
+    /// are placed, so a menu never reads the disk.
+    private(set) var mergeTargets: [AgentLane.ID: [AgentLane.ID]] = [:]
 
     private func startDiscovery() {
         discoveryTimer = CadenceTimer(interval: Self.discoveryInterval) { [weak self] in
@@ -1509,6 +1537,7 @@ public final class AgentLaneStore: ObservableObject {
         lastSweep = Date()
         refreshHostListingSoon()
         let backends = availableBackends
+        let ledgerSource = configuration.sessionLedger
         Task { @MainActor [weak self] in
             var found: [DetachedSessions.Found] = []
             // One backend at a time, so the sweep holds at most one helper.
@@ -1517,7 +1546,13 @@ public final class AgentLaneStore: ObservableObject {
                     found.append(.init(backendID: backend.id, session: session))
                 }
             }
+            // The ledger files are read here, off the main actor, once a sweep.
+            var read: SessionLedger?
+            if let ledgerSource {
+                read = await Task.detached(priority: .utility) { SessionLedger.read(ledgerSource) }.value
+            }
             guard let self else { return }
+            if let read { self.ledger = read }
             self.sweepingSessions = false
             self.firstSweepFinished = true
             self.lastDiscoveryFinishedAt = Date()
@@ -1529,6 +1564,9 @@ public final class AgentLaneStore: ObservableObject {
     /// Take what a sweep found and match it against the rows.
     func received(found: [DetachedSessions.Found]) {
         discovered = found
+        // What the sweep found says which ledger sessions are running, and
+        // the rows then own them before the found rows are matched.
+        apply(statusFeed?.records ?? [])
         reconcileDetached()
         retireLiveHints()
         if reconsiderSoleLaneAfterSweep {
@@ -1626,8 +1664,18 @@ public final class AgentLaneStore: ObservableObject {
         let inScope = configuration.sessionScope.map { scope in
             discovered.filter { scope($0.session.directory, $0.session.host) }
         } ?? discovered
+        // A found row for a session a row owns folds into that row, even when
+        // it is open here: the row it folds into shows the same session.
+        let owners = Dictionary(ownedSessionIDs.filter { $0.value.host == nil }.map { ($0.value.agentID, $0.key) },
+                                uniquingKeysWith: { first, _ in first })
+        for id in detachedIDs.sorted() {
+            if let short = DetachedSessions.ownAgentID(ofLaneID: id), let owner = owners[short], owner != id,
+               lanes.contains(where: { $0.id == owner }) {
+                fold(foundRow: id, into: owner)
+            }
+        }
         let wanted = DetachedSessions.unclaimed(inScope, lanes: rows, backends: backends, heldSessionIDs: heldSessionIDs,
-                                                ownedSessionIDs: ownedSessionIDs)
+                                                ownedSessionIDs: ownedSessionIDs).filter { !isHidden($0.session) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         for id in detachedIDs where !wantedIDs.contains(id) && sessions[id]?.isAttached != true {
             removeDetachedRow(id)
@@ -1678,6 +1726,26 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         if owners != detachedOwners { detachedOwners = owners }
+        placeMergeTargets(rows: rows)
+    }
+
+    /// The rows each found Claude session on this Mac could be merged into.
+    private func placeMergeTargets(rows: [AgentLane]) {
+        let tooBroad: Set<String> = ["/", normalizedPath(FileManager.default.homeDirectoryForCurrentUser.path)]
+        let candidates: [(id: AgentLane.ID, root: String)] = rows.compactMap { lane in
+            guard lane.host == nil, let folder = lane.directory, let backend = backends[lane.backendID],
+                  DetachedSessions.laneHost(backend) == nil, DetachedSessions.runsClaude(backend) else { return nil }
+            let root = normalizedPath(folder.path)
+            return tooBroad.contains(root) ? nil : (lane.id, root)
+        }
+        var targets: [AgentLane.ID: [AgentLane.ID]] = [:]
+        for id in detachedIDs {
+            guard DetachedSessions.ownAgentID(ofLaneID: id) != nil, let folder = lanes.first(where: { $0.id == id })?.directory else { continue }
+            let path = normalizedPath(folder.path)
+            let ids = candidates.filter { path == $0.root || path.hasPrefix($0.root + "/") }.map(\.id)
+            if !ids.isEmpty { targets[id] = ids }
+        }
+        if targets != mergeTargets { mergeTargets = targets }
     }
 
     private func normalizedPath(_ path: String) -> String {
@@ -1710,6 +1778,173 @@ public final class AgentLaneStore: ObservableObject {
     /// lane has stopped them, so they are not listed again before the next.
     private func forgetDiscovered(claimedBy lane: AgentLane, backend: any LaneBackend) {
         discovered.removeAll { $0.backendID == lane.backendID && DetachedSessions.claims(lane, backend: backend, $0.session) }
+    }
+
+    // MARK: Sessions a row owns by the ledger
+
+    /// Work out which running Claude session each row owns by the ledger
+    /// files (read at the last sweep): the row's own file, then the file
+    /// for its session name, then the one running session started for its
+    /// lane name. Rows with a binding or a merge keep that. A session two
+    /// rows would own goes to the one with the stronger claim, and to
+    /// neither when the claims tie. Nothing here touches the disk.
+    private func refreshLedgerSessions(records: [LaneStatus]) {
+        guard !ledger.isEmpty || !ledgerSessions.isEmpty else { return }
+        var live = Set<String>()
+        for record in records where record.state != .ended { if let id = record.agentID { live.insert(id) } }
+        for item in discovered where item.session.kind == ClaudeBackgroundLaneBackend.kind && item.session.host == nil {
+            if let id = item.session.agentID { live.insert(id) }
+        }
+        var claims: [String: [(lane: AgentLane.ID, rank: Int)]] = [:]
+        for lane in lanes where !detachedIDs.contains(lane.id) && lane.host == nil && mergedSessions[lane.id] == nil {
+            guard let backend = backends[lane.backendID], DetachedSessions.laneHost(backend) == nil,
+                  DetachedSessions.runsClaude(backend), boundSession(for: lane) == nil else { continue }
+            let name = DetachedSessions.laneName(lane, backend: backend)
+            var pick = ledger.claim(laneID: lane.id, name: name)
+            if pick == nil, let name {
+                let shorts = ledger.jobs(forLaneName: name).map(\.short).filter(live.contains)
+                if shorts.count == 1 { pick = (shorts[0], .job) }
+            }
+            guard let pick, live.contains(pick.short) else { continue }
+            let rank = pick.source == .byLane ? 0 : pick.source == .name ? 1 : 2
+            claims[pick.short, default: []].append((lane.id, rank))
+        }
+        var next: [AgentLane.ID: String] = [:]
+        for (short, list) in claims {
+            let best = list.map(\.rank).min() ?? 0
+            let strongest = list.filter { $0.rank == best }
+            if strongest.count == 1 { next[strongest[0].lane] = short }
+        }
+        if next != ledgerSessions { ledgerSessions = next }
+    }
+
+    /// Fold a found row into the row that owns its session: the owner keeps
+    /// its own section, place, pin and name (and takes the found row's name
+    /// when it has none), the selection moves to it, and the found row, its
+    /// saved style and its entry in the shared list go. Nothing running is
+    /// stopped; a terminal open on the found row is closed here, and the
+    /// owner shows the same session.
+    private func fold(foundRow id: AgentLane.ID, into owner: AgentLane.ID) {
+        guard detachedIDs.contains(id), id != owner else { return }
+        if let name = layout.names[id], layout.names[owner] == nil { setName(owner, to: name) }
+        let wasSelected = selectedID == id
+        if wasSelected { selectedID = owner }
+        if splitID == id { splitID = owner }
+        forgetStyle(of: id)
+        if wasSelected { open(owner, focus: false) }
+        removeDetachedRow(id)
+        displayedExporter?.changed()
+    }
+
+    /// Take away what the person set on a row that has gone, here and in
+    /// the shared list.
+    private func forgetStyle(of id: AgentLane.ID) {
+        layout.names.removeValue(forKey: id)
+        layout.icons.removeValue(forKey: id)
+        layout.tints.removeValue(forKey: id)
+        layout.pinned.remove(id)
+        layout.assignments.removeValue(forKey: id)
+        layout.order.removeAll { $0 == id }
+        if styledOverlays.remove(id) != nil { sharedLanes?.closed(id) }
+    }
+
+    // MARK: Hidden sessions
+
+    private static let hiddenLimit = 500
+
+    /// Whether the person closed this session's row and has not opened it since.
+    private func isHidden(_ session: DiscoveredSession) -> Bool {
+        guard !hiddenSessions.isEmpty else { return false }
+        if hiddenSessions.contains("key:" + session.key) { return true }
+        return session.agentID.map { hiddenSessions.contains("id:" + $0) } ?? false
+    }
+
+    private func hide(_ entries: [String]) {
+        var list = hiddenSessions
+        for entry in entries where !list.contains(entry) { list.append(entry) }
+        if list.count > Self.hiddenLimit { list.removeFirst(list.count - Self.hiddenLimit) }
+        guard list != hiddenSessions else { return }
+        hiddenSessions = list
+        defaults.set(list, forKey: keys.hiddenSessions)
+    }
+
+    /// The person opened a row on this session: it is no longer hidden.
+    func unhide(_ lane: AgentLane) {
+        guard !hiddenSessions.isEmpty else { return }
+        var ids = Set<String>()
+        if let id = lane.agentSessionID { ids.insert(id) }
+        if let full = lane.agentConversationID { ids.insert(String(full.prefix(8))) }
+        if let own = DetachedSessions.ownAgentID(ofLaneID: lane.id) { ids.insert(own) }
+        let kept = hiddenSessions.filter { entry in
+            if entry.hasPrefix("id:") { return !ids.contains(String(entry.dropFirst(3))) }
+            let last = entry.dropFirst(4).split(separator: "\u{1}", omittingEmptySubsequences: false).last.map(String.init)
+            guard let last else { return true }
+            return !(ids.contains(last) || (lane.sessionName == last && lane.host == nil))
+        }
+        guard kept != hiddenSessions else { return }
+        hiddenSessions = kept
+        defaults.set(kept, forKey: keys.hiddenSessions)
+    }
+
+    /// Hide the sessions a row closed here attaches, so they do not come
+    /// back as found rows while they keep running.
+    private func hideSessions(of lane: AgentLane, backend: (any LaneBackend)?) {
+        var entries: [String] = []
+        if let owned = ownedSession(for: lane), owned.host == nil { entries.append("id:" + owned.agentID) }
+        if let id = lane.agentSessionID, HostSessions.isValidAgentID(id) { entries.append("id:" + id) }
+        if let backend {
+            for item in discovered where item.backendID == lane.backendID && DetachedSessions.claims(lane, backend: backend, item.session) {
+                entries.append("key:" + item.session.key)
+                if let id = item.session.agentID { entries.append("id:" + id) }
+            }
+        }
+        hide(entries)
+    }
+
+    /// Close a found row: it is hidden, its terminal here ends, and its
+    /// session keeps running, listed again only once the person opens it.
+    private func closeFound(_ id: AgentLane.ID) {
+        var entries: [String] = []
+        if let own = DetachedSessions.ownAgentID(ofLaneID: id) { entries.append("id:" + own) }
+        if let item = discovered.first(where: { DetachedSessions.laneID($0) == id }) {
+            entries.append("key:" + item.session.key)
+            if let agent = item.session.agentID { entries.append("id:" + agent) }
+        } else if let name = lanes.first(where: { $0.id == id })?.sessionName {
+            entries.append("key:" + ["tmux", "", name].joined(separator: "\u{1}"))
+        }
+        hide(entries)
+        removeDetachedRow(id)
+        placeDetached()
+        displayedExporter?.changed()
+        objectWillChange.send()
+    }
+
+    // MARK: Merge Into
+
+    /// Point a saved row at the session of a found row, for the case the
+    /// matching could not settle. The found row folds into it; the session
+    /// the row had is never stopped, and is listed again (or reached from
+    /// Resume Session…) now that nothing owns it. An open terminal of the
+    /// row moves to the new session.
+    public func merge(_ foundID: AgentLane.ID, into laneID: AgentLane.ID) {
+        guard detachedIDs.contains(foundID), mergeTargets[foundID]?.contains(laneID) == true,
+              let short = DetachedSessions.ownAgentID(ofLaneID: foundID),
+              let index = lanes.firstIndex(where: { $0.id == laneID }),
+              let foundLane = lanes.first(where: { $0.id == foundID }) else { return }
+        let full = foundLane.agentConversationID
+            ?? discovered.first(where: { DetachedSessions.laneID($0) == foundID })?.session.sessionID
+        mergedSessions[laneID] = short
+        defaults.set(mergedSessions, forKey: keys.mergedSessions)
+        lanes[index].agentSessionID = short
+        lanes[index].agentConversationID = full.flatMap { ClaudeBackgroundLaneBackend.isValidConversationID($0) ? $0 : nil }
+        sessions[laneID]?.update(lane: lanes[index])
+        unhide(lanes[index])
+        syncSessionHolders()
+        fold(foundRow: foundID, into: laneID)
+        if let session = sessions[laneID], session.isAttached { reattach(laneID) }
+        apply(statusFeed?.records ?? [])
+        reconcileDetached()
+        objectWillChange.send()
     }
 
     private func removeDetachedRow(_ id: AgentLane.ID) {
@@ -2122,8 +2357,15 @@ public final class AgentLaneStore: ObservableObject {
     /// registry, only a lane that runs here, on this Mac. Nil when the lane
     /// has no binding, or when its host's bindings have never been known.
     func ownedSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
-        guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false,
-              !detachedIDs.contains(lane.id) else { return nil }
+        guard !detachedIDs.contains(lane.id) else { return nil }
+        if let merged = mergedSessions[lane.id] { return .init(host: nil, agentID: merged) }
+        if let bound = boundSession(for: lane) { return bound }
+        return ledgerSessions[lane.id].map { .init(host: nil, agentID: $0) }
+    }
+
+    /// The session the hosts' bindings tie a lane to.
+    private func boundSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
+        guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false else { return nil }
         let host: String
         if let hosts = listingHosts {
             guard let found = sessionHost(for: lane) else { return nil }
@@ -3187,12 +3429,19 @@ public final class AgentLaneStore: ObservableObject {
         return session.backend.canStop(session.lane)
     }
 
-    /// Hide a lane the person opened and end its terminal here. Never ends
-    /// the agent's session: a session that outlives its terminal (tmux, a
-    /// Claude background session) keeps running and is listed as Detached;
-    /// ``stop(_:)`` is what ends it.
+    /// Hide a row and end its terminal here. Never ends the agent's
+    /// session: a session that outlives its terminal (tmux, a Claude
+    /// background session) keeps running, and stays hidden, across refreshes,
+    /// until the person opens it again (Resume Session…, Open Session by ID).
+    /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
+    /// opened is taken away; a lane the app lists stays, its terminal ended.
     public func close(_ id: AgentLane.ID) {
-        guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
+        if detachedIDs.contains(id) { return closeFound(id) }
+        guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
+        guard lanes[index].isClosable else {
+            sessions[id]?.detach()
+            return
+        }
         let decision = willCloseLane?(lanes[index], sessions[id]?.isAttached == true) ?? .remove
         if decision == .keepRow {
             // The row stays, its terminal ended, ready to start again.
@@ -3205,6 +3454,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         let closed = lanes[index]
         retireVariant(of: closed)
+        hideSessions(of: closed, backend: backends[closed.backendID])
         restoredPending.remove(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
         defer {
@@ -3307,7 +3557,7 @@ public final class AgentLaneStore: ObservableObject {
             guard let onNewLane else { return false }
             onNewLane()
         case .closeLane:
-            guard lanes.first(where: { $0.id == id })?.isClosable == true else { return false }
+            guard lanes.first(where: { $0.id == id })?.isClosable == true || detachedIDs.contains(id) else { return false }
             close(id)
         case .split: toggleSplit()
         case .clear: sessions[id]?.view.clearScreen()
@@ -3355,6 +3605,7 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     private func apply(_ records: [LaneStatus]) {
+        refreshLedgerSessions(records: records)
         recordBackgroundSessionIDs(records)
         var held: [AgentLane.ID: [String]] = [:]
         var owned: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
@@ -3710,6 +3961,12 @@ public struct AgentsModeKeys: Sendable {
     public var retiredVariants: String { prefix + "retiredVariants" }
     /// Row names the agent's session has not been told yet.
     public var titlePending: String { prefix + "titlePending" }
+    /// Sessions the person closed while they kept running: found rows and
+    /// the rows of saved lanes, by short id or found key. They stay hidden
+    /// until the person opens one again.
+    public var hiddenSessions: String { prefix + "hiddenSessions" }
+    /// The session each saved lane was merged into, by lane id.
+    public var mergedSessions: String { prefix + "mergedSessions" }
     /// The person's sidebar shape, over the app's defaults
     /// (``AgentSidebarSettingsSection``).
     public var showsSectionHeadings: String { prefix + "showsSectionHeadings" }

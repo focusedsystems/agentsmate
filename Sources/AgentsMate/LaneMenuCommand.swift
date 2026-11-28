@@ -74,7 +74,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .detach: "Close the terminal here and leave the agent running"
         case .close:
             state.keepsRunningWhenDetached
-                ? "Take the row away and close its terminal here. The agent keeps running."
+                ? "Take the row away and close its terminal here. The agent keeps running, and the row stays away until you open it again."
                 : "Take the row away. This lane's agent ends with its terminal."
         case .stop:
             state.isDetached
@@ -94,6 +94,8 @@ public enum LaneMenuSubmenu: Hashable, Sendable {
     /// Switch to Claude and Switch to Codex on their keys, then each backend.
     case switchAgent
     case duplicate, runOn, adopt, moveToSection, pullRequests
+    /// A found session's rows to merge it into: the saved lanes in its folder.
+    case mergeInto
 }
 
 /// One entry of a lane's menu, in the order it is shown.
@@ -132,6 +134,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var hasDirectory = true
     public var summariesAvailable = false
     public var hasAppItems = false
+    /// A found session has a saved lane in its folder to merge into.
+    public var canMerge = false
 
     public init() {}
 }
@@ -165,7 +169,9 @@ public enum LaneMenuPlan {
         items.append(.command(.rename))
         if s.hasCustomName { items.append(.command(.automaticName)) }
         // A found session becomes a lane of the person's own by adopting it.
-        items += [.command(.changeIcon), .command(.pin), .submenu(s.isDetached ? .adopt : .moveToSection), .divider]
+        items += [.command(.changeIcon), .command(.pin), .submenu(s.isDetached ? .adopt : .moveToSection)]
+        if s.isDetached, s.canMerge { items.append(.submenu(.mergeInto)) }
+        items.append(.divider)
 
         if s.hasPullRequests { items.append(.submenu(.pullRequests)) }
         if s.hasPorts { items.append(.ports) }
@@ -176,8 +182,10 @@ public enum LaneMenuPlan {
 
         if s.hasAppItems { items += [.divider, .appItems] }
 
-        if s.isClosable || s.canStop { items.append(.divider) }
-        if s.isClosable { items.append(.command(.close)) }
+        // Every row can be closed: a saved lane is taken away, a found row
+        // hidden, and an app's own row has its terminal ended. The session
+        // keeps running; Stop Agent… is what ends it.
+        items += [.divider, .command(.close)]
         if s.canStop { items.append(.command(.stop)) }
         return items
     }
@@ -190,7 +198,9 @@ public enum LaneMenuPlan {
         var items: [LaneMenuItem] = [.command(.reattach)]
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
         if s.canResumeSession { items.append(.command(.resumeSession)) }
-        items += [.submenu(.adopt), .divider, .command(.stop), .divider]
+        items.append(.submenu(.adopt))
+        if s.canMerge { items.append(.submenu(.mergeInto)) }
+        items += [.divider, .command(.close), .command(.stop), .divider]
         if s.hasDirectory { items += [.command(.copyPath), .command(.showInFinder)] }
         items.append(.command(.copySessionName))
         return items
@@ -234,6 +244,7 @@ extension AgentLaneStore {
         state.hasDirectory = lane.directory != nil
         state.summariesAvailable = summariesAvailable
         state.hasAppItems = hasAppItems
+        state.canMerge = !(mergeTargets[lane.id] ?? []).isEmpty
         return state
     }
 

@@ -70,9 +70,31 @@ final class LaneMenuTests: XCTestCase {
         XCTAssertEqual(Array(LaneMenuPlan.items(state).suffix(5)), [.divider, .appItems, .divider, .command(.close), .command(.stop)])
         state.hasAppItems = false
         XCTAssertFalse(LaneMenuPlan.items(state).contains(.appItems))
-        state.isClosable = false
         state.canStop = false
-        XCTAssertEqual(LaneMenuPlan.items(state).last, .command(.showInFinder))
+        XCTAssertEqual(LaneMenuPlan.items(state).last, .command(.close), "every row can be closed, a lane the app lists included")
+        state.isClosable = false
+        XCTAssertEqual(LaneMenuPlan.items(state).last, .command(.close))
+    }
+
+    func testAFoundSessionWithASavedLaneInItsFolderCanBeMergedAndClosed() {
+        var s = LaneMenuState()
+        s.isDetached = true
+        s.isAttached = false
+        s.canStop = true
+        s.canMerge = true
+        XCTAssertEqual(LaneMenuPlan.items(s), [
+            .command(.reattach), .submenu(.adopt), .submenu(.mergeInto), .divider, .command(.close), .command(.stop), .divider,
+            .command(.copyPath), .command(.showInFinder), .command(.copySessionName),
+        ])
+        s.isAttached = true
+        let open = LaneMenuPlan.items(s)
+        XCTAssertTrue(open.contains(.submenu(.mergeInto)))
+        XCTAssertEqual(Array(open.suffix(3)), [.divider, .command(.close), .command(.stop)])
+        s.canMerge = false
+        XCTAssertFalse(LaneMenuPlan.items(s).contains(.submenu(.mergeInto)), "no saved lane in the folder, nothing to merge into")
+        var saved = LaneMenuState()
+        saved.canMerge = true
+        XCTAssertFalse(LaneMenuPlan.items(saved).contains(.submenu(.mergeInto)), "only a found session merges into a lane")
     }
 
     func testAContextualMenuLeavesOutWhatCannotRunNow() {
@@ -91,7 +113,7 @@ final class LaneMenuTests: XCTestCase {
         s.canStop = true
         s.canResumeSession = true
         XCTAssertEqual(LaneMenuPlan.items(s), [
-            .command(.reattach), .command(.resumeSession), .submenu(.adopt), .divider, .command(.stop), .divider,
+            .command(.reattach), .command(.resumeSession), .submenu(.adopt), .divider, .command(.close), .command(.stop), .divider,
             .command(.copyPath), .command(.showInFinder), .command(.copySessionName),
         ])
     }
