@@ -131,6 +131,19 @@ final class HomeLaunchTests: XCTestCase {
         XCTAssertFalse(store.sessions["a"]!.isStarted)
     }
 
+    func testOneRunningSessionAmongIdleRowsCountsAsTheOnlyLane() {
+        let store = makeStore()
+        store.sync(lanes: [AgentLane(id: "a", title: "A", backendID: "shell"),
+                           AgentLane(id: "b", title: "B", backendID: "shell")])
+        XCTAssertNil(store.soleLane, "two rows and nothing running leaves a choice")
+        store.sessions["b"]!.update(record: LaneStatus(agent: "claude", state: .done, lane: "B", directory: nil,
+                                                       sessionID: "s", event: "claude agents", updatedAt: Date()))
+        XCTAssertEqual(store.soleLane?.id, "b", "the one row with a session running is the lane to open")
+        store.openSelectedOnShow()
+        XCTAssertFalse(store.isHomeShown)
+        XCTAssertEqual(store.selectedID, "b")
+    }
+
     func testLaunchCanStillShowTheSelectedLane() {
         let store = makeStore(launchShows: .selectedLane)
         store.openSelectedOnShow()

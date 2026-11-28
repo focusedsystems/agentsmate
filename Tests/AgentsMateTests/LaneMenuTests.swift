@@ -87,11 +87,33 @@ final class LaneMenuTests: XCTestCase {
     func testAFoundSessionHasItsShorterMenu() {
         var s = LaneMenuState()
         s.isDetached = true
+        s.isAttached = false
         s.canStop = true
+        s.canResumeSession = true
         XCTAssertEqual(LaneMenuPlan.items(s), [
-            .command(.reattach), .submenu(.adopt), .divider, .command(.stop), .divider,
+            .command(.reattach), .command(.resumeSession), .submenu(.adopt), .divider, .command(.stop), .divider,
             .command(.copyPath), .command(.showInFinder), .command(.copySessionName),
         ])
+    }
+
+    func testAFoundSessionOpenHereGetsTheLaneMenuWithoutReattach() {
+        var s = LaneMenuState()
+        s.isDetached = true
+        s.isAttached = true
+        s.canStop = true
+        s.canResumeSession = true
+        s.hasDirectory = true
+        let commands = LaneMenuPlan.items(s)
+        XCTAssertFalse(commands.contains(.command(.reattach)))
+        XCTAssertTrue(commands.contains(.command(.resumeSession)))
+        XCTAssertTrue(commands.contains(.submenu(.duplicate)))
+        XCTAssertTrue(commands.contains(.command(.rename)))
+        XCTAssertTrue(commands.contains(.command(.stop)))
+        XCTAssertTrue(commands.contains(.command(.showInFinder)))
+        XCTAssertTrue(commands.contains(.submenu(.adopt)))
+        XCTAssertFalse(commands.contains(.submenu(.moveToSection)))
+        s.isDetached = false
+        XCTAssertTrue(LaneMenuPlan.items(s).contains(.command(.reattach)))
     }
 
     func testNamesAreTheHouseNames() {

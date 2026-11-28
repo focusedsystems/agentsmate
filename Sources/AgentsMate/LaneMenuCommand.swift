@@ -139,14 +139,19 @@ public struct LaneMenuState: Equatable, Sendable {
 /// The menu: every lane menu, in every app, is this list.
 public enum LaneMenuPlan {
     public static func items(_ state: LaneMenuState) -> [LaneMenuItem] {
-        state.isDetached ? detachedItems(state) : laneItems(state)
+        // A found session already open in a terminal here is in use like any
+        // lane, so it gets the lane's menu (Duplicate, Rename, Stop, ...); one
+        // not attached is only offered what can bring it back.
+        state.isDetached && !state.isAttached ? detachedItems(state) : laneItems(state)
     }
 
     /// Six groups, each under a divider: the session, the agent, the row's
     /// name and place, what to copy or open, the app's own items, and last
     /// the commands that take the row away or end its agent.
     private static func laneItems(_ s: LaneMenuState) -> [LaneMenuItem] {
-        var items: [LaneMenuItem] = [.command(.open), .command(.reattach)]
+        var items: [LaneMenuItem] = [.command(.open)]
+        // A found session open here has nothing to reattach.
+        if !s.isDetached { items.append(.command(.reattach)) }
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
         if s.canResumeSession { items.append(.command(.resumeSession)) }
         items += [.command(.detach), .divider]
@@ -159,7 +164,8 @@ public enum LaneMenuPlan {
 
         items.append(.command(.rename))
         if s.hasCustomName { items.append(.command(.automaticName)) }
-        items += [.command(.changeIcon), .command(.pin), .submenu(.moveToSection), .divider]
+        // A found session becomes a lane of the person's own by adopting it.
+        items += [.command(.changeIcon), .command(.pin), .submenu(s.isDetached ? .adopt : .moveToSection), .divider]
 
         if s.hasPullRequests { items.append(.submenu(.pullRequests)) }
         if s.hasPorts { items.append(.ports) }
@@ -183,6 +189,7 @@ public enum LaneMenuPlan {
     private static func detachedItems(_ s: LaneMenuState) -> [LaneMenuItem] {
         var items: [LaneMenuItem] = [.command(.reattach)]
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
+        if s.canResumeSession { items.append(.command(.resumeSession)) }
         items += [.submenu(.adopt), .divider, .command(.stop), .divider]
         if s.hasDirectory { items += [.command(.copyPath), .command(.showInFinder)] }
         items.append(.command(.copySessionName))

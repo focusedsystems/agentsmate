@@ -1531,6 +1531,10 @@ public final class AgentLaneStore: ObservableObject {
         discovered = found
         reconcileDetached()
         retireLiveHints()
+        if reconsiderSoleLaneAfterSweep {
+            reconsiderSoleLaneAfterSweep = false
+            if isHomeShown, soleLane != nil { openSelectedOnShow(focus: false) }
+        }
     }
 
     // MARK: Live snapshot
@@ -1790,6 +1794,9 @@ public final class AgentLaneStore: ObservableObject {
     /// session: launch opens Agents mode without running an agent anyone
     /// did not ask for.
     private(set) var firstShowPending = true
+    /// Launch showed the board before the first sweep for found sessions came
+    /// back; if that leaves one lane, open it then.
+    private var reconsiderSoleLaneAfterSweep = false
 
     /// Show the selected lane's terminal as the lanes come on screen. The
     /// first time after launch, that is only a lane whose session already
@@ -1829,6 +1836,8 @@ public final class AgentLaneStore: ObservableObject {
         firstShowPending = false
         if configuration.showsHome, configuration.launchShows == .home {
             showingHome = true
+            // The sessions found running are not in yet; look again when they are.
+            reconsiderSoleLaneAfterSweep = configuration.findsDetachedSessions && !firstSweepFinished
             return
         }
         // Home left showing at quit comes back as it was.
@@ -1838,8 +1847,15 @@ public final class AgentLaneStore: ObservableObject {
 
     /// The app's only lane, not counting accessories, or nil with none or
     /// several.
+    ///
+    /// A session found running in a lane's folder is a row of its own, so the
+    /// count of rows alone would miss the case of one registry lane and the
+    /// background session that actually runs in it. What counts then is what
+    /// the board would show: with exactly one card there, that is the lane.
     public var soleLane: AgentLane? {
         let own = lanes.filter { $0.accessory == nil }
+        let cards = AgentHome.grouped(own.compactMap { sessions[$0.id].map(Self.homeItem) }).flatMap(\.items)
+        if cards.count == 1, let card = own.first(where: { $0.id == cards[0].id }) { return card }
         return own.count == 1 ? own.first : nil
     }
 
