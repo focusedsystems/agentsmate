@@ -112,3 +112,11 @@ final class FreshestUsageTests: XCTestCase {
         XCTAssertEqual(usage.readAt, CodexSessionUsageSource.recordDate("2026-11-26T17:00:00.000Z"))
     }
 }
+
+final class UsagePaceLineTests: XCTestCase {
+    func testVerdicts() {
+        XCTAssertEqual(AgentUsageMeter.paceLine(used: 19, pace: 0.52), "Week 52% through · 19% used · behind pace by 33 points")
+        XCTAssertEqual(AgentUsageMeter.paceLine(used: 70, pace: 0.5), "Week 50% through · 70% used · ahead of pace by 20 points")
+        XCTAssertEqual(AgentUsageMeter.paceLine(used: 51, pace: 0.5), "Week 50% through · 51% used · on pace")
+    }
+}

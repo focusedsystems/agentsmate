@@ -145,10 +145,16 @@ public struct AgentUsageMeter: View {
                     // Spent: the same row, with a full grey bar and when it
                     // comes back, if the agent says.
                     row(usage, percent: 100, tint: .gray, reset: usage.depletedUntil, unknownReset: true)
-                } else if let window = usage.fullest {
-                    row(usage, percent: min(window.percent, 100),
-                        tint: window.percent >= 90 ? .red : window.percent >= 70 ? .orange : .accentColor,
-                        reset: window.resetsAt)
+                } else if let fullest = usage.fullest {
+                    // The bar shows the week, with a mark for how far through
+                    // the week it is, so the pace reads at a glance: past the
+                    // mark is ahead of an even pace, short of it is behind.
+                    // The colour still follows the fullest window, so a
+                    // session close to its limit turns the bar orange or red.
+                    let shown = usage.week ?? fullest
+                    row(usage, percent: min(shown.percent, 100),
+                        tint: fullest.percent >= 90 ? .red : fullest.percent >= 70 ? .orange : .accentColor,
+                        reset: shown.resetsAt, pace: shown)
                 } else if let note = usage.note {
                     Text("\(usage.agent): \(note)").font(.caption).foregroundStyle(.secondary)
                 }
@@ -163,11 +169,12 @@ public struct AgentUsageMeter: View {
     /// `unknownReset` shows a dash where the time would be, for a spent
     /// agent that gave no reset.
     private func row(_ usage: AgentUsage, percent: Double, tint: Color, reset: Date?,
-                     unknownReset: Bool = false) -> some View {
+                     unknownReset: Bool = false, pace: AgentUsage.Window? = nil) -> some View {
         HStack(spacing: 6) {
             Text(usage.agent).font(.caption).frame(width: 44, alignment: .leading)
-            ProgressView(value: percent, total: 100)
-                .tint(tint)
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                PaceBar(percent: percent, tint: tint, pace: pace?.pace(at: context.date))
+            }
             if let reset {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(Self.shortReset(reset, now: context.date))
@@ -214,11 +221,23 @@ public struct AgentUsageMeter: View {
         return formatter.string(from: seconds) ?? ""
     }
 
+    /// "Week 52% through · 19% used · behind pace by 33 points".
+    static func paceLine(used: Double, pace: Double) -> String {
+        let through = Int((pace * 100).rounded())
+        let gap = Int((used - pace * 100).rounded())
+        let verdict = abs(gap) < 3 ? "on pace"
+            : gap > 0 ? "ahead of pace by \(gap) points" : "behind pace by \(-gap) points"
+        return "Week \(through)% through · \(Int(used.rounded()))% used · \(verdict)"
+    }
+
     static func describe(_ usage: AgentUsage) -> String {
         var lines = usage.windows.map { w -> String in
             let reset = w.resetsAt.map { " · resets " + $0.formatted(date: .abbreviated, time: .shortened)
                 + " (in " + delta(from: Date(), to: $0) + ")" } ?? ""
             return "\(w.label): \(Int(w.percent.rounded()))%\(reset)"
+        }
+        if let week = usage.week, let pace = week.pace(at: Date()) {
+            lines.append(paceLine(used: week.percent, pace: pace))
         }
         if let note = usage.note { lines.append(note) }
         if usage.isDepleted {
@@ -250,5 +269,36 @@ public struct AgentUsageFooter: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .background(.bar)
+    }
+}
+
+/// A usage bar with an optional pace mark: a short vertical line at the share
+/// of the window that has passed, so being ahead of or behind an even pace is
+/// visible without reading numbers. Drawn here rather than with ProgressView
+/// so the mark lines up exactly with the fill.
+struct PaceBar: View {
+    var percent: Double
+    var tint: Color
+    var pace: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule().fill(tint)
+                    .frame(width: max(width * min(max(percent, 0), 100) / 100, percent > 0 ? 4 : 0))
+                if let pace {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color.primary.opacity(0.75))
+                        .frame(width: 2, height: 12)
+                        .offset(x: min(max(width * pace - 1, 0), width - 2))
+                }
+            }
+            .frame(height: 6)
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: 12)
+        .accessibilityHidden(true)
     }
 }
