@@ -711,6 +711,7 @@ public struct AgentLaneDetail<Empty: View>: View {
         .background(Color(nsColor: .textBackgroundColor))
         .agentLanePalette(store)
         .agentLaneResumePicker(store)
+        .agentLaneBringSession(store)
         // The dialogs every lane menu asks for (rename, icon, stop, switch,
         // new section) are presented here, once, whichever menu asked.
         .modifier(LaneMenuSheets(store: store, presentation: store.menus))
@@ -780,6 +781,7 @@ struct LaneTerminalPane: View {
                 .background(.bar)
                 Divider()
             }
+            BringSessionBanner(session: session, flow: store.bringSession, store: store)
             if session.isStarted {
                 TerminalHost(session: session, store: store)
                     .id("\(session.id)#\(session.generation)")

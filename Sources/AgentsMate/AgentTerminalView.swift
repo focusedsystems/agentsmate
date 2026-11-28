@@ -19,6 +19,11 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// to resume a conversation that is running in the background. Once per
     /// refusal: it is called again only after the message has left the screen.
     var onBackgroundSessionRefusal: ((String) -> Void)?
+    /// Called with whether the screen is Codex's lock screen, each time that
+    /// changes. See ``CodexLockScreen``.
+    var onCodexLockChange: ((Bool) -> Void)?
+    private var lockCheck: DispatchWorkItem?
+    private var lockShown = false
     private var refusalCheck: DispatchWorkItem?
     private var refusalShown: String?
     static let refusalSettleDelay: TimeInterval = 0.4
@@ -65,6 +70,23 @@ open class AgentTerminalView: LocalProcessTerminalView {
         scheduleCaretReveal()
         onOutput?()
         if onBackgroundSessionRefusal != nil { scheduleRefusalCheck() }
+        if onCodexLockChange != nil { scheduleLockCheck() }
+    }
+
+    /// Read the screen for the lock screen once output has settled.
+    private func scheduleLockCheck() {
+        lockCheck?.cancel()
+        let check = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let handler = self.onCodexLockChange else { return }
+                let shown = CodexLockScreen.isShowing(onScreen: self.getTerminal())
+                guard shown != self.lockShown else { return }
+                self.lockShown = shown
+                handler(shown)
+            }
+        }
+        lockCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.refusalSettleDelay, execute: check)
     }
 
     /// Read the screen once it has stopped drawing, since an agent redraws

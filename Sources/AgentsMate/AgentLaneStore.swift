@@ -301,7 +301,7 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
-    @Published public private(set) var lanes: [AgentLane] = [] {
+    @Published public internal(set) var lanes: [AgentLane] = [] {
         didSet {
             if lanes != oldValue {
                 scheduleRestoreWrite()
@@ -578,6 +578,8 @@ public final class AgentLaneStore: ObservableObject {
     /// The dialogs a lane's menu asks for. One for the store, so the menu bar
     /// and every row's menu ask through the same ones.
     let menus = LaneMenuPresentation()
+    /// Bring Session Here: the sheet's state and the Undo it leaves.
+    let bringSession = BringSessionFlow()
 
     /// Lanes matching `query`, best first: every word must appear in the
     /// name, folder, branch, section or summary; a match at the start of the name
@@ -3028,6 +3030,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let backend = backends[lane.backendID] ?? backends["shell"] ?? Optional(CommandLaneBackend.shell) else { return }
         let session = AgentLaneSession(lane: lane, backend: backend)
         let id = lane.id
+        session.watchesCodexLock = agentKind(ofBackend: lane.backendID)?.agent == "codex"
         session.onWantsAttention = { [weak self] session in self?.laneWantsAttention(session) }
         session.onAttentionChange = { [weak self] _ in self?.updateBadge() }
         session.onUserInteraction = { [weak self] session in self?.claimOwnership(of: session) }
