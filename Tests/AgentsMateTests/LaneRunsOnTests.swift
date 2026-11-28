@@ -65,11 +65,23 @@ final class LaneRunsOnStoreTests: XCTestCase {
         XCTAssertNil(store.displayedExport().rows.first?.runsOn)
     }
 
-    func testTheLaptopShowsThisMacMeantForTheHub() throws {
+    func testALaneNothingConfirmsExportsNoLocationEvenOnAClient() throws {
         let store = store(hub: "hub", selfName: "laptop")
         let row = try XCTUnwrap(store.displayedExport().rows.first)
-        XCTAssertEqual(row.runsOnKind, "this_mac")
-        XCTAssertEqual(row.runsOn, "laptop")
-        XCTAssertEqual(row.meantFor, "hub")
+        XCTAssertNil(row.runsOnKind)
+        XCTAssertNil(row.runsOn)
+        XCTAssertNil(row.meantFor)
+        XCTAssertNil(row.hostKind)
+        XCTAssertNil(store.laneRunsOn(for: try XCTUnwrap(store.lanes.first)))
+    }
+
+    func testAConfirmedLaneOnAClientExportsItsPlace() throws {
+        let store = store(hub: "hub", selfName: "laptop")
+        let lane = try XCTUnwrap(store.lanes.first)
+        try XCTUnwrap(store.session(for: lane)).update(record: nil, polled: nil, remote: .init(host: "hub", at: Date(), known: true, alive: true))
+        let row = try XCTUnwrap(store.displayedExport().rows.first)
+        XCTAssertEqual(row.runsOnKind, "remote")
+        XCTAssertEqual(row.runsOn, "hub")
+        XCTAssertEqual(row.hostKind, "remote")
     }
 }

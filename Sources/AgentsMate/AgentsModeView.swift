@@ -244,7 +244,6 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                         isNested: parallelPlacement == ParallelSessionPlacement.nested.rawValue
                             && !group.isDetached && store.parallelOwner(of: lane.id) != nil,
                         badges: store.laneBadges(for: lane),
-                        runsOn: store.laneRunsOn(for: lane),
                         otherSessions: store.siblingRows[lane.id].map { rows in
                             OtherSessionsToggle(count: rows.count, isExpanded: store.expandedSiblings.contains(lane.id)) {
                                 store.setSiblingsExpanded(!store.expandedSiblings.contains(lane.id), for: lane.id)
@@ -786,17 +785,18 @@ struct LaneTerminalPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let marker = store.laneRunsOn(for: session.lane) {
+            if let phrase = store.laneBadges(for: session.lane).placePhrase {
                 HStack(spacing: 8) {
-                    LaneRunsOnChip(marker: marker)
-                    if let meant = marker.meantFor {
-                        Text("Meant to run on \(meant)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    Label(phrase, systemImage: "globe")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(.bar)
+                .accessibilityElement(children: .combine)
                 Divider()
             }
             BringSessionBanner(session: session, flow: store.bringSession, store: store)
@@ -884,7 +884,6 @@ struct LaneRow: View {
     var isNested = false
     /// Where, how and by which agent the lane runs; nil draws no marks.
     var badges: LaneBadges? = nil
-    var runsOn: LaneRunsOn? = nil
     /// The lane's other running sessions, collapsed until the person opens them.
     var otherSessions: OtherSessionsToggle? = nil
 
@@ -926,9 +925,6 @@ struct LaneRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else if !status.isEmpty, badges == nil {
                     statusText(status)
-                }
-                if let runsOn {
-                    LaneRunsOnChip(marker: runsOn).padding(.top, 1)
                 }
                 let carriesStatus = (detail != nil || badges != nil) && !status.isEmpty
                 if carriesStatus || hasPullRequestPills || badges != nil {
@@ -1054,7 +1050,6 @@ struct LaneRow: View {
             : session.needsAttention ? "\(session.status.title), new" : session.status.title
         var parts = [loadStage?.title ?? status]
         if let badges { parts.append(badges.summary) }
-        if let runsOn { parts.append(runsOn.help) }
         if let subtitle = session.subtitle { parts.append(subtitle) }
         if let notice = session.renameNotice { parts.append(notice) }
         if let summary = session.summary, !summary.isEmpty { parts.append(summary) }

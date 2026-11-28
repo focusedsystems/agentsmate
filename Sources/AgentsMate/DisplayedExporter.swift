@@ -167,12 +167,12 @@ extension AgentLaneStore {
             backend: backendKind(backend, id: lane.backendID), agent: agent,
             sessionID: ownID, attachedSessionID: attachedID,
             sessionName: lane.sessionName ?? backend?.sessionName(for: lane),
-            host: liveHost(for: lane) ?? backend.flatMap(DetachedSessions.laneHost) ?? lane.host,
+            host: (badges.hostBasis == .confirmed && badges.hostKind != .unknown ? badges.hostName : nil) ?? backend.flatMap(DetachedSessions.laneHost) ?? lane.host,
             folder: lane.directory?.path, state: session.status.exportState, attached: session.isAttached,
             selected: !isHomeShown && selectedID == lane.id, isParallel: parallel,
             isTopLevel: !(nested && parallel), collapsed: collapsed, column: column,
             ownerApp: ownerApp(of: session), sessionTitle: session.subtitle,
-            hostKind: badges.hostKind.rawValue, runKind: badges.runKind.rawValue,
+            hostKind: badges.hostKind == .unknown || badges.hostBasis != .confirmed ? nil : badges.hostKind.rawValue, runKind: badges.runKind.rawValue,
             statusHost: session.remoteStatus?.host, statusAt: session.remoteStatus?.at,
             runsOn: marker?.hostName, runsOnKind: marker?.kind.rawValue, meantFor: marker?.meantFor)
     }

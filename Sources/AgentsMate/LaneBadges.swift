@@ -6,18 +6,26 @@ import AgentsMateStatus
 /// has (the backend, the lane's host against this Mac, the agent kind), so
 /// the sidebar rows, All Agents cards and `displayed.json` agree.
 public struct LaneBadges: Equatable, Sendable {
-    public enum HostKind: String, Sendable { case local, remote }
+    /// `unknown` is a lane whose place nothing confirms and nothing configures.
+    public enum HostKind: String, Sendable { case local, remote, unknown }
+    /// Where a place comes from. `confirmed` is a session a host lists as
+    /// running; `configured` is where the lane is set to run, and is shown as
+    /// that, never as running there. Never the other way round.
+    public enum HostBasis: String, Sendable { case confirmed, configured }
     public enum RunKind: String, Sendable { case tmux, bg, terminal }
 
     public var hostKind: HostKind
+    public var hostBasis: HostBasis
     /// The host's name, when the lane's session has one.
     public var hostName: String?
     public var runKind: RunKind
     /// `claude`, `codex`, another agent's id, or nil for a plain shell or command.
     public var agent: String?
 
-    public init(hostKind: HostKind, hostName: String? = nil, runKind: RunKind, agent: String? = nil) {
+    public init(hostKind: HostKind, hostName: String? = nil, runKind: RunKind, agent: String? = nil,
+                hostBasis: HostBasis = .confirmed) {
         self.hostKind = hostKind
+        self.hostBasis = hostBasis
         self.hostName = hostName
         self.runKind = runKind
         self.agent = agent
@@ -50,17 +58,17 @@ public struct LaneBadges: Equatable, Sendable {
         }
     }
 
-    public var hostLabel: String {
-        switch (hostKind, hostName) {
-        case (.local, nil), (.remote, nil): hostKind == .local ? "this Mac" : "remote"
-        case (.local, let name?): "\(name) (this Mac)"
-        case (_, let name?): name
-        }
+    /// "Running on far-mac" for a confirmed place, "Set to run on far-mac"
+    /// for a configured one; nil for this Mac and for no place, which draw nothing.
+    public var placePhrase: String? {
+        guard hostKind == .remote else { return nil }
+        let name = hostName ?? "another Mac"
+        return hostBasis == .confirmed ? "Running on \(name)" : "Set to run on \(name)"
     }
 
-    /// "Claude · background · mac-desktop": the tooltip and the spoken label.
+    /// "Claude · background · Running on far-mac": the tooltip and the spoken label.
     public var summary: String {
-        [agentName, runName, hostName ?? (hostKind == .local ? "this Mac" : "remote")].joined(separator: " · ")
+        [agentName, runName, placePhrase].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func symbol(forAgent agent: String?) -> String? {
@@ -84,8 +92,9 @@ public struct LaneBadges: Equatable, Sendable {
 }
 
 /// The one mark at the end of a row's metadata line: a globe on a lane that
-/// runs on another Mac, with where, how and which agent in its tooltip and
-/// spoken label. A lane on this Mac carries no mark.
+/// runs, or is set to run, on another Mac, with where, how and which agent in
+/// its tooltip and spoken label. A lane on this Mac, or whose place is not
+/// known, carries no mark.
 struct LaneBadgeStrip: View {
     let badges: LaneBadges
 
@@ -96,7 +105,7 @@ struct LaneBadgeStrip: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .frame(width: 14, height: 12)
-                    .help("Runs on \(badges.hostLabel) · \(badges.summary)")
+                    .help(badges.summary)
             }
         }
         .fixedSize()
@@ -113,13 +122,29 @@ extension AgentLaneStore {
             ?? (backend(id: lane.backendID) is ClaudeBackgroundLaneBackend ? "claude" : nil)
     }
 
-    /// The badges for a lane's row.
+    /// The badges for a lane's row. A place is confirmed only by a session
+    /// the lane's host lists as running, or one found on a host; the app's
+    /// own ssh destination is a configured place. A lane with neither is
+    /// never counted as this Mac.
     func laneBadges(for lane: AgentLane) -> LaneBadges {
         let backend = self.backend(id: lane.backendID)
-        let host = sessionHost(for: lane) ?? backend.flatMap(DetachedSessions.laneHost) ?? lane.host ?? liveSelfName
-        return LaneBadges(hostKind: isThisMac(host) ? .local : .remote,
-                          hostName: host.flatMap { $0.isEmpty ? nil : $0 },
+        var kind = LaneBadges.HostKind.unknown, name: String?, basis = LaneBadges.HostBasis.confirmed
+        func place(_ host: String) {
+            let bare = LaneRunsOn.bare(host)
+            guard !bare.isEmpty else { return }
+            (kind, name) = isThisMac(bare) ? (.local, liveSelfName) : (.remote, bare)
+        }
+        if let remote = sessions[lane.id]?.remoteStatus, remote.known, remote.alive {
+            place(remote.host)
+        } else if detachedIDs.contains(lane.id) {
+            // Found by a sweep: on the host that listed it, or on this Mac.
+            if let host = lane.host ?? backend.flatMap(DetachedSessions.laneHost) { place(host) } else { (kind, name) = (.local, liveSelfName) }
+        } else if let host = backend.flatMap(DetachedSessions.laneHost), !isThisMac(LaneRunsOn.bare(host)) {
+            // The app's own ssh to this host is where the lane is set to run.
+            (kind, name, basis) = (.remote, LaneRunsOn.bare(host), .configured)
+        }
+        return LaneBadges(hostKind: kind, hostName: name.flatMap { $0.isEmpty ? nil : $0 },
                           runKind: LaneBadges.runKind(forBackendKind: backendKind(backend, id: lane.backendID)),
-                          agent: laneAgent(lane))
+                          agent: laneAgent(lane), hostBasis: basis)
     }
 }
