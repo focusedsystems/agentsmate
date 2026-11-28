@@ -12,6 +12,16 @@ public struct AgentUsage: Equatable, Sendable {
         /// has passed can be carried to the next one.
         public var length: TimeInterval?
 
+        /// How far through the window `now` is, from 0 to 1: the share of
+        /// the allowance an even pace would have used by now. Nil without a
+        /// reset time, or without a length for a window other than the week.
+        public func pace(at now: Date) -> Double? {
+            guard let resetsAt else { return nil }
+            let span = length ?? (label == "Week" ? 7 * 24 * 3600 : nil)
+            guard let span, span > 0 else { return nil }
+            return min(max(1 - resetsAt.timeIntervalSince(now) / span, 0), 1)
+        }
+
         public init(label: String, percent: Double, resetsAt: Date? = nil, length: TimeInterval? = nil) {
             self.label = label
             self.percent = percent
@@ -40,6 +50,11 @@ public struct AgentUsage: Equatable, Sendable {
 
     /// The fullest window, which is the one that stops work first.
     public var fullest: Window? { windows.max { $0.percent < $1.percent } }
+
+    /// The weekly window: labelled "Week", or one that runs a week or more.
+    public var week: Window? {
+        windows.first { $0.label == "Week" || ($0.length ?? 0) >= 7 * 24 * 3600 }
+    }
 
     /// Whether the agent can do no more work until something resets: a
     /// window at 100%, or a limit it reports reached (a note such as
