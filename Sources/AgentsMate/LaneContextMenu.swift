@@ -169,7 +169,11 @@ struct LaneContextMenu: View {
             Divider()
         }
         let state = store.menuState(for: session, hasAppItems: !rowActions.isEmpty)
-        let items = Self.visible(LaneMenuPlan.items(state), hiding: hiding) { item in
+        // A lane already open here has nothing to reattach. The contextual
+        // menu leaves the item out; the menu bar's Agent menu keeps it so
+        // its shortcut still answers.
+        let hidden = hidesUnavailable && session.isAttached ? hiding.union([.reattach]) : hiding
+        let items = Self.visible(LaneMenuPlan.items(state), hiding: hidden) { item in
             !hidesUnavailable || isAvailable(item)
         }
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in

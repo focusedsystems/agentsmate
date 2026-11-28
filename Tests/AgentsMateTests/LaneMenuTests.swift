@@ -116,6 +116,13 @@ final class LaneMenuTests: XCTestCase {
         XCTAssertTrue(LaneMenuPlan.items(s).contains(.command(.reattach)))
     }
 
+    func testReattachLeavesTheContextualMenuOfAnOpenLaneButStaysInTheMenuBar() {
+        let plan = LaneMenuPlan.items(LaneMenuState())
+        XCTAssertFalse(LaneContextMenu.visible(plan, hiding: [.reattach]).contains(.command(.reattach)))
+        XCTAssertTrue(LaneContextMenu.visible(plan, hiding: []).contains(.command(.reattach)))
+        XCTAssertEqual(LaneMenuCommand.reattach.shortcutAction, .reattach)
+    }
+
     func testNamesAreTheHouseNames() {
         var s = LaneMenuState()
         s.laneTitle = "Docs"
