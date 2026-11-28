@@ -75,6 +75,9 @@ final class HostSessionsParseTests: XCTestCase {
         var listing = HostSessions.parse(String(decoding: data, as: UTF8.self), marks: marks)
         // This Mac's own status files are whatever they are.
         listing?.records = []
+        // Nor are its ledger files: the script read them, and the answer still reached its end.
+        XCTAssertNotNil(listing?.ledger)
+        listing?.ledger = nil
         XCTAssertEqual(listing, HostSessionListing())
     }
 }
