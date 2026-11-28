@@ -1,29 +1,86 @@
 import AppKit
 import AgentsMateStatus
 import os
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Pasting a screenshot into a lane that runs on another Mac. The agent
 /// there reads that Mac's clipboard, not this one, so ⌘V and Ctrl+V find no
-/// image. Instead the image is saved as a PNG, sent to a private folder on
-/// that Mac over ssh, and its path is typed in, which the agent attaches as
-/// an image.
+/// image. Instead the image is copied when the paste happens, saved as a
+/// PNG, sent to a private folder on that Mac over ssh, and its path is typed
+/// in, which the agent attaches as an image. Only a Mac the terminal is
+/// confirmed to be on is ever sent to.
 enum RemoteImagePaste {
-    enum Decision: Equatable {
-        case upload
-        case passthrough
-    }
-
     enum Outcome: Equatable {
         case uploaded(String)
         case failed(String)
     }
 
-    /// A paste goes to the other Mac only when the lane is on one with a
-    /// host ssh can be handed, and the pasteboard holds an image alone:
-    /// copied files and text keep their usual paste.
-    static func decide(host: String?, content: PasteContent) -> Decision {
-        guard let host, AgentSessionStop.isValidHost(host), content == .image else { return .passthrough }
-        return .upload
+    /// Limits applied before an image is decoded, converted or sent.
+    static let maximumSourceBytes = 32 << 20
+    static let maximumPixels = 64_000_000
+    static let maximumSide = 16_384
+    static let maximumPNGBytes = 32 << 20
+    /// The most the other Mac may print back.
+    static let maximumReply = 4096
+
+    enum Failure: Error, Equatable {
+        case tooLarge, unreadable, notAnImage
+    }
+
+    /// What to say when an image cannot be used, for the terminal's own notice.
+    static func message(for failure: Failure) -> String {
+        switch failure {
+        case .tooLarge: "That image is too large to send."
+        case .unreadable: "The image could not be read."
+        case .notAnImage: "That file is not an image."
+        }
+    }
+
+    /// The image on `pasteboard`, copied now: PNG, else TIFF, else any other
+    /// image type it holds. Nothing is decoded here.
+    static func copyImageData(from pasteboard: NSPasteboard) -> Result<Data, Failure> {
+        let types = PasteContent.imageTypes(pasteboard)
+        let ordered = [NSPasteboard.PasteboardType.png, .tiff].filter(types.contains) + types.filter { $0 != .png && $0 != .tiff }
+        for type in ordered {
+            guard let data = pasteboard.data(forType: type), !data.isEmpty else { continue }
+            return data.count > maximumSourceBytes ? .failure(.tooLarge) : .success(data)
+        }
+        return .failure(.unreadable)
+    }
+
+    /// An image file's bytes, after checking it is a regular image file of
+    /// a sensible size. Run off the main thread.
+    static func readImageFile(_ path: String) -> Result<Data, Failure> {
+        let url = URL(fileURLWithPath: path)
+        guard PasteContent.isImageFile(url) else { return .failure(.notAnImage) }
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize else { return .failure(.unreadable) }
+        guard size <= maximumSourceBytes else { return .failure(.tooLarge) }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .failure(.unreadable) }
+        return .success(data)
+    }
+
+    /// A plain PNG for `data`, without metadata. The pixel size is read from the header and
+    /// capped before anything is decoded. Run off the main thread.
+    static func pngData(_ data: Data) -> Result<Data, Failure> {
+        guard data.count <= maximumSourceBytes else { return .failure(.tooLarge) }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else {
+            return .failure(.unreadable)
+        }
+        guard width <= maximumSide, height <= maximumSide, width * height <= maximumPixels else { return .failure(.tooLarge) }
+        // Always re-encoded, so no metadata survives and the original bytes never leave.
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return .failure(.unreadable) }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
+            return .failure(.unreadable)
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return .failure(.unreadable) }
+        return output.length > maximumPNGBytes ? .failure(.tooLarge) : .success(output as Data)
     }
 
     /// The folder on the other Mac, under its user's caches, and how long a
@@ -62,22 +119,6 @@ enum RemoteImagePaste {
         return line
     }
 
-    /// The image on the pasteboard as the data it holds: PNG as it is, or
-    /// TIFF, which ``pngData(_:)`` converts.
-    static func imageData(from pasteboard: NSPasteboard) -> Data? {
-        if let png = pasteboard.data(forType: .png) { return png }
-        if let tiff = pasteboard.data(forType: .tiff) { return tiff }
-        return (NSImage(pasteboard: pasteboard))?.tiffRepresentation
-    }
-
-    /// PNG bytes for `data`, converting off the main thread.
-    static func pngData(_ data: Data) async -> Data? {
-        await Task.detached(priority: .userInitiated) {
-            if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return data }
-            return NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
-        }.value
-    }
-
     /// Sends `png` to `host`. Runs ssh off the main thread and gives up after
     /// ``uploadTimeout``; never throws.
     static func upload(png: Data, host: String) async -> Outcome {
@@ -90,9 +131,7 @@ enum RemoteImagePaste {
         }
     }
 
-    private final class Captured: @unchecked Sendable { var data = Data() }
-
-    private static func runUpload(_ command: (executable: String, arguments: [String]), png: Data, fileName: String) -> Outcome {
+    static func runUpload(_ command: (executable: String, arguments: [String]), png: Data, fileName: String) -> Outcome {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command.executable)
         process.arguments = command.arguments
@@ -100,24 +139,21 @@ enum RemoteImagePaste {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return .failed("ssh did not start: \(error.localizedDescription)") }
-        let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + uploadTimeout, execute: killer)
-        // Read while writing, so a reply can never fill the pipe.
-        let printed = Captured()
-        let reader = DispatchGroup()
-        reader.enter()
-        DispatchQueue.global().async {
-            printed.data = output.fileHandleForReading.readDataToEndOfFile()
-            reader.leave()
+        // A write to a pipe whose reader has gone must fail, not raise SIGPIPE.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        do { try process.run() } catch { return .failed("ssh did not start") }
+        // Written beside the read, so a reply can never fill the pipe.
+        let writer = input.fileHandleForWriting
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? writer.write(contentsOf: png)
+            try? writer.close()
         }
-        try? input.fileHandleForWriting.write(contentsOf: png)
-        try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
-        killer.cancel()
-        reader.wait()
+        // Ends only this ssh, when the reply is too long or it runs out of time.
+        guard let reply = BoundedProcessOutput.read(process, from: output, limit: maximumReply, timeout: uploadTimeout) else {
+            return .failed("the other Mac sent an unexpected reply")
+        }
         guard process.terminationStatus == 0 else { return .failed("ssh ended with status \(process.terminationStatus)") }
-        guard let path = remotePath(fromOutput: String(decoding: printed.data, as: UTF8.self), fileName: fileName) else {
+        guard let path = remotePath(fromOutput: String(decoding: reply, as: UTF8.self), fileName: fileName) else {
             return .failed("the other Mac did not report the saved file")
         }
         return .uploaded(path)

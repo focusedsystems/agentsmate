@@ -131,7 +131,14 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             let message = "“\(name)” runs on \(host), and its session id is not known here, so nothing was attached."
             line = "printf '%s\\n' \(ShellQuote.quote(message)); exit 1"
         }
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
+        // Attaching or starting here is `claude` on this Mac; a refusal line runs nothing.
+        var runs = false
+        switch resolution(for: lane) {
+        case .one(let id): runs = !(lane.agentSessionID == id && liveness(of: id) == .stopped)
+        case .none: runs = true
+        default: runs = false
+        }
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: runs ? .local : .uncertain)
     }
 
     /// Start a new background session named `name` in the lane's folder,

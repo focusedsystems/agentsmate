@@ -104,12 +104,20 @@ public struct TerminalLaunch: Equatable, Sendable {
     /// Added to the app's environment, after AgentsMate's own changes.
     public var environment: [String: String]
     public var directory: String
+    /// Where the app configured this launch to go, for pasting an image:
+    /// not proof of where its program runs. See ``PasteRoute``.
+    public var route: PasteRoute
+    /// The command a wrapper was started with, to read its options from.
+    public var command: String
 
-    public init(executable: String, arguments: [String], environment: [String: String] = [:], directory: String) {
+    public init(executable: String, arguments: [String], environment: [String: String] = [:], directory: String,
+                route: PasteRoute = .uncertain, command: String = "") {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.directory = directory
+        self.route = route
+        self.command = command
     }
 }
 
@@ -315,7 +323,7 @@ public struct CommandLaneBackend: LaneBackend {
         let trimmed = command.trimmingCharacters(in: .whitespaces)
         let directory = lane.path
         guard !trimmed.isEmpty else {
-            return TerminalLaunch(executable: shell, arguments: ["-l"], directory: directory)
+            return TerminalLaunch(executable: shell, arguments: ["-l"], directory: directory, route: .local)
         }
         var line = passesDirectory ? trimmed
             : LaunchLine.inject(trimmed, promptFile: lane.promptFile ?? promptFile, directories: extraDirectories,
@@ -332,11 +340,26 @@ public struct CommandLaneBackend: LaneBackend {
                 // A session found running: attach exactly that one, and fall
                 // back to the wrapper if it has ended since.
                 let attach = tmux.localAttachLine(session: name, fallback: line)
-                return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", attach], directory: directory)
+                return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", attach], directory: directory,
+                                      route: .local, command: trimmed)
             }
         }
         if returnsToShell { line += "; exec " + ShellQuote.quote(shell) + " -l" }
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: directory)
+        // A host wrapper chooses its host from the environment it gets; any
+        // other wrapper is not placed; a plain program runs here.
+        let route: PasteRoute = HostWrapper.named(by: trimmed).map { .hostWrapper($0) }
+            ?? (passesDirectory || Self.plainProgram(trimmed) == nil ? .uncertain : .local)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: directory, route: route, command: trimmed)
+    }
+
+    /// The program a command starts when its first word is a plain program
+    /// name or path: letters, digits and `._/+-` only, no assignment.
+    static func plainProgram(_ command: String) -> String? {
+        guard let word = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init),
+              word.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "._/+-".unicodeScalars.contains($0) }),
+              !word.hasPrefix("-") else { return nil }
+        let name = (word as NSString).lastPathComponent
+        return name.isEmpty ? nil : name
     }
 
     /// `exec tmux attach-session -t =<name>` for a lane whose tmux session
@@ -348,7 +371,7 @@ public struct CommandLaneBackend: LaneBackend {
         guard keepsRunningWhenDetached, let tmux = tmuxSessions, tmux.host == nil,
               sessionName(for: lane) == name, TmuxLaneSessions.isValidSessionName(name) else { return nil }
         let line = tmux.localAttachLine(session: name, fallback: nil)
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: .local)
     }
 
     /// A lane on ``TmuxLaneSessions/host``: attach its session there by
@@ -365,7 +388,9 @@ public struct CommandLaneBackend: LaneBackend {
             line = "printf '%s\\n' " + ShellQuote.quote(message) + "; exec " + ShellQuote.quote(shell) + " -l"
         }
         // The lane's folder is on the host, so the local terminal starts at home.
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: home)
+        // The app's own ssh, to exactly this alias; an unusable host ran nothing.
+        let route: PasteRoute = tmux.validHost.map { .ssh(alias: $0) } ?? .uncertain
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: home, route: route)
     }
 
     public var canStop: Bool { stopCommand != nil || tmuxSessions != nil }

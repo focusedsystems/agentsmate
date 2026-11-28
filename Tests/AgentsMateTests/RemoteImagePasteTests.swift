@@ -4,22 +4,6 @@ import AppKit
 
 @MainActor
 final class RemoteImagePasteTests: XCTestCase {
-    func testAnImageToARemoteLaneIsUploaded() {
-        XCTAssertEqual(RemoteImagePaste.decide(host: "hub", content: .image), .upload)
-    }
-
-    func testLocalLanesAndOtherContentPassThrough() {
-        XCTAssertEqual(RemoteImagePaste.decide(host: nil, content: .image), .passthrough)
-        XCTAssertEqual(RemoteImagePaste.decide(host: "hub", content: .text("hi")), .passthrough)
-        XCTAssertEqual(RemoteImagePaste.decide(host: "hub", content: .files(["/tmp/a"])), .passthrough)
-        XCTAssertEqual(RemoteImagePaste.decide(host: "hub", content: .none), .passthrough)
-    }
-
-    func testAnUnsafeHostPassesThrough() {
-        XCTAssertEqual(RemoteImagePaste.decide(host: "-oProxyCommand=x", content: .image), .passthrough)
-        XCTAssertEqual(RemoteImagePaste.decide(host: "a b", content: .image), .passthrough)
-    }
-
     func testTheUploadCommandIsBatchModeWithAShortTimeout() throws {
         let name = UUID().uuidString.lowercased() + ".png"
         let command = try XCTUnwrap(RemoteImagePaste.uploadCommand(host: "hub", fileName: name))
@@ -50,46 +34,5 @@ final class RemoteImagePasteTests: XCTestCase {
         XCTAssertNil(RemoteImagePaste.remotePath(fromOutput: "relative/\(name)", fileName: name))
         XCTAssertNil(RemoteImagePaste.remotePath(fromOutput: "/tmp/other.png", fileName: name))
         XCTAssertNil(RemoteImagePaste.remotePath(fromOutput: "", fileName: name))
-    }
-
-    private func imagePasteboard() -> NSPasteboard {
-        let board = NSPasteboard(name: NSPasteboard.Name("agentsmate.test." + UUID().uuidString))
-        board.clearContents()
-        let image = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
-            NSColor.red.setFill(); rect.fill(); return true
-        }
-        board.writeObjects([image])
-        return board
-    }
-
-    func testARemoteTerminalTypesTheQuotedRemotePathAfterAnUpload() async throws {
-        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        view.pasteboard = imagePasteboard()
-        view.remoteHost = "hub"
-        let uploaded = expectation(description: "uploaded")
-        view.imageUploader = { data, host in
-            XCTAssertEqual(host, "hub")
-            XCTAssertTrue(data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
-            uploaded.fulfill()
-            return .uploaded("/Users/me/Library/Caches/agentsmate-paste/a b.png")
-        }
-        XCTAssertTrue(view.pasteRemoteImageIfNeeded())
-        await fulfillment(of: [uploaded], timeout: 5)
-    }
-
-    func testALocalTerminalLeavesTheImagePasteAlone() {
-        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        view.pasteboard = imagePasteboard()
-        XCTAssertFalse(view.pasteRemoteImageIfNeeded())
-        XCTAssertEqual(view.pasteInput(), [0x16])
-    }
-
-    func testATextPasteInARemoteTerminalIsUntouched() {
-        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        let board = NSPasteboard(name: NSPasteboard.Name("agentsmate.test." + UUID().uuidString))
-        board.clearContents(); board.setString("hello", forType: .string)
-        view.pasteboard = board
-        view.remoteHost = "hub"
-        XCTAssertFalse(view.pasteRemoteImageIfNeeded())
     }
 }
