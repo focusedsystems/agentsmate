@@ -170,9 +170,9 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             // scroll under it and do not show through.
             .background(.bar)
             .onGeometryChange(for: CGFloat.self) { ($0.frame(in: .global).maxY * 2).rounded() / 2 } action: {
-                if store.sidebarHeaderBottom != $0 { store.sidebarHeaderBottom = $0 }
+                store.sidebarHeader.report($0)
             }
-            .onDisappear { store.sidebarHeaderBottom = nil }
+            .onDisappear { store.sidebarHeader.report(nil) }
         }
         .contextMenu(forSelectionType: AgentLane.ID.self) { ids in
             if let id = ids.first, let session = store.sessions[id] {

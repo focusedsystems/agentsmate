@@ -12,6 +12,7 @@ import AppKit
 /// never waits on them.
 public struct AgentHomeView: View {
     @ObservedObject var store: AgentLaneStore
+    @ObservedObject private var sidebarHeader: SidebarHeaderEdge
     let labels: AgentsModeLabels
     let rowActions: [LaneAction]
 
@@ -30,6 +31,7 @@ public struct AgentHomeView: View {
 
     public init(store: AgentLaneStore, labels: AgentsModeLabels = .init(), rowActions: [LaneAction] = []) {
         self.store = store
+        _sidebarHeader = ObservedObject(wrappedValue: store.sidebarHeader)
         self.labels = labels
         self.rowActions = rowActions
         let keys = store.keys
@@ -211,7 +213,7 @@ public struct AgentHomeView: View {
     /// sitting at the bottom, so the two rows share one baseline and the two
     /// dividers one line. Its own height when the sidebar is not beside it.
     private var headerHeight: CGFloat {
-        Self.headerHeight(top: headerTop, sidebarBottom: store.sidebarHeaderBottom)
+        Self.headerHeight(top: headerTop, sidebarBottom: sidebarHeader.bottom)
     }
 
     static func headerHeight(top: CGFloat, sidebarBottom: CGFloat?, dividerThickness: CGFloat = 1) -> CGFloat {
