@@ -206,4 +206,27 @@ final class ListingHardeningTests: XCTestCase {
         store.received(empty, from: "hub-mac", hosts: hosts)
         XCTAssertEqual(store.ownedSession(for: store.lanes[0])?.agentID, short, "a list that came back empty may have failed")
     }
+
+    func testALocalReadThatFindsNothingNeverReplacesALedgerThatHadSomething() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hard-ledger-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("area-lanes", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "\(short)\n".write(to: folder.appendingPathComponent("area"), atomically: true, encoding: .utf8)
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil)
+        config.sessionLedger = SessionLedgerSource(folderPatterns: [folder.path], jobsFolder: nil)
+        let store = AgentLaneStore(configuration: config, backends: [], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-harden-\(UUID().uuidString)")!)
+        func sweep() async {
+            for _ in 0..<300 where store.sweepingSessions { try? await Task.sleep(for: .milliseconds(10)) }
+            let before = store.lastDiscoveryFinishedAt
+            store.sweepForDetachedSessions()
+            for _ in 0..<300 where store.sweepingSessions || store.lastDiscoveryFinishedAt == before { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        await sweep()
+        XCTAssertEqual(store.ledger.byName, ["area": short])
+        try FileManager.default.removeItem(at: folder)
+        await sweep()
+        XCTAssertEqual(store.ledger.byName, ["area": short], "an unreadable ledger is not an empty one")
+    }
 }

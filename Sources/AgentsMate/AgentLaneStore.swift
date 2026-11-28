@@ -1576,7 +1576,9 @@ public final class AgentLaneStore: ObservableObject {
                 read = await Task.detached(priority: .utility) { SessionLedger.read(ledgerSource) }.value
             }
             guard let self else { return }
-            if let read { self.ledger = read }
+            // A read that found nothing (a folder that could not be read, say)
+            // never replaces a ledger that had something in it.
+            if let read, !read.isEmpty || self.ledger.isEmpty { self.ledger = read }
             self.sweepingSessions = false
             self.firstSweepFinished = true
             self.lastDiscoveryFinishedAt = Date()
