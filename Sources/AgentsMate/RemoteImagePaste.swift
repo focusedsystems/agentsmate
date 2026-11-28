@@ -4,12 +4,9 @@ import os
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Pasting a screenshot into a lane that runs on another Mac. The agent
-/// there reads that Mac's clipboard, not this one, so ⌘V and Ctrl+V find no
-/// image. Instead the image is copied when the paste happens, saved as a
-/// PNG, sent to a private folder on that Mac over ssh, and its path is typed
-/// in, which the agent attaches as an image. Only a Mac the terminal is
-/// confirmed to be on is ever sent to.
+/// Reading and preparing a pasted image, and the old upload kept for a Mac
+/// with no hosts registry, where images paste as they always did. Otherwise a
+/// pasted image becomes a file whose path is typed; see ``SamePathPaste``.
 enum RemoteImagePaste {
     enum Outcome: Equatable {
         case uploaded(String)
@@ -25,7 +22,7 @@ enum RemoteImagePaste {
     static let maximumReply = 4096
 
     enum Failure: Error, Equatable {
-        case tooLarge, unreadable, notAnImage
+        case tooLarge, unreadable, notAnImage, changed
     }
 
     /// What to say when an image cannot be used, for the terminal's own notice.
@@ -34,6 +31,7 @@ enum RemoteImagePaste {
         case .tooLarge: "That image is too large to send."
         case .unreadable: "The image could not be read."
         case .notAnImage: "That file is not an image."
+        case .changed: "The file changed while it was being read, so it was not sent."
         }
     }
 
@@ -49,15 +47,49 @@ enum RemoteImagePaste {
         return .failure(.unreadable)
     }
 
-    /// An image file's bytes, after checking it is a regular image file of
-    /// a sensible size. Run off the main thread.
-    static func readImageFile(_ path: String) -> Result<Data, Failure> {
-        let url = URL(fileURLWithPath: path)
-        guard PasteContent.isImageFile(url) else { return .failure(.notAnImage) }
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let size = values.fileSize else { return .failure(.unreadable) }
-        guard size <= maximumSourceBytes else { return .failure(.tooLarge) }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .failure(.unreadable) }
+    /// Which file a paste meant: where it is, its size and when it was changed.
+    struct FileIdentity: Equatable, Sendable {
+        var device: Int64, inode: UInt64, size: Int64, modified: Int64
+
+        init?(_ info: stat) {
+            guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            device = Int64(info.st_dev); inode = UInt64(info.st_ino); size = Int64(info.st_size)
+            modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+        }
+
+        /// The identity of a regular file, not following a link; nil otherwise.
+        static func of(_ path: String) -> FileIdentity? {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            return FileIdentity(info)
+        }
+    }
+
+    /// An image file's bytes. Opened without following a link, accepted only
+    /// as the regular file that was chosen (same device, inode, size and
+    /// time), of a sensible size, and read from that open file. Run off the
+    /// main thread.
+    static func readImageFile(_ path: String, expected: FileIdentity?) -> Result<Data, Failure> {
+        guard PasteContent.isImageFile(URL(fileURLWithPath: path)) else { return .failure(.notAnImage) }
+        guard let expected else { return .failure(.unreadable) }
+        guard expected.size <= Int64(maximumSourceBytes) else { return .failure(.tooLarge) }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return .failure(.unreadable) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, let opened = FileIdentity(info) else { return .failure(.unreadable) }
+        guard opened == expected else { return .failure(.changed) }
+        var data = Data(capacity: Int(opened.size))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n < 0 { return .failure(.unreadable) }
+            if n == 0 { break }
+            data.append(buffer, count: n)
+            if data.count > maximumSourceBytes || Int64(data.count) > opened.size { return .failure(.changed) }
+        }
+        var after = stat()
+        guard fstat(fd, &after) == 0, FileIdentity(after) == opened, Int64(data.count) == opened.size else { return .failure(.changed) }
         return .success(data)
     }
 

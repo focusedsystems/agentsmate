@@ -9,6 +9,7 @@ private final class Rig {
     let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
     let homes: Homes
     var identity: AgentTerminalView.TerminalIdentity? = .init(pid: 100, generation: 1)
+    var foreground: AgentTerminalView.Foreground? = .init(group: 200, leader: 200, leaderStart: 5)
     var sent: [[UInt8]] = []
     let board: NSPasteboard
     var uploads: [String] = []
@@ -19,6 +20,7 @@ private final class Rig {
         view.pasteboard = board
         view.sink = { [weak self] in self?.sent.append($0) }
         view.identityProvider = { [weak self] _ in self?.identity }
+        view.foregroundProvider = { [weak self] _ in self?.foreground }
         view.samePath = homes.paster()
         view.pasteConfiguration = PasteConfiguration(mode: mode, target: target, generation: 1)
     }
@@ -169,7 +171,7 @@ final class ImagePasteFlowTests: XCTestCase {
         XCTAssertFalse(intercepts(.client, .thisMac))
         XCTAssertTrue(intercepts(.client, .registryMac("other-mac")))
         XCTAssertTrue(intercepts(.hub, .registryMac("other-mac")))
-        XCTAssertFalse(intercepts(.client, .uncertain), "reaches the program as typed; reported as a remaining gap")
+        XCTAssertTrue(intercepts(.client, .uncertain), "a message instead of Ctrl+V")
         XCTAssertFalse(intercepts(.legacy, .uncertain))
         XCTAssertTrue(intercepts(.legacy, .uncertain, host: "far-mac"), "as before")
     }

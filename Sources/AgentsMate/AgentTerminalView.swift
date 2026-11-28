@@ -55,7 +55,22 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// The running terminal process and its start, nil when none runs. Tests replace it.
     var identityProvider: (@MainActor (AgentTerminalView) -> TerminalIdentity?)?
     struct TerminalIdentity: Equatable { var pid: pid_t; var generation: Int }
-    var pasteQueue: [@MainActor () -> Void] = []
+    /// What a waiting paste was queued against. Used only to cancel it.
+    struct PasteGuard: Equatable {
+        var identity: TerminalIdentity?
+        var configuration: PasteConfiguration
+        var foreground: Foreground?
+        var bracketed: Bool
+        /// Whether everything could be read.
+        var complete: Bool { identity != nil && foreground != nil }
+    }
+    /// The terminal's foreground job: its process group, its leader and the
+    /// leader's start time.
+    struct Foreground: Equatable { var group: pid_t; var leader: pid_t; var leaderStart: Int64 }
+    /// Reads the foreground job. Tests replace it.
+    var foregroundProvider: (@MainActor (AgentTerminalView) -> Foreground?)?
+    struct QueuedPaste { var guarded: PasteGuard; var work: @MainActor () -> Void }
+    var pasteQueue: [QueuedPaste] = []
     var pasteBusy = false
     private var pasteCancel: PasteCancel?
     private var notice: PasteNoticeView?
@@ -559,13 +574,24 @@ open class AgentTerminalView: LocalProcessTerminalView {
         onUserInteraction?()
         let content = PasteContent(pasteboard)
         switch content {
+        case .imageFile(let path) where pasteConfiguration.mode == .legacy:
+            // Without a registry a file is only ever its typed path, as before.
+            pasteFiles([path])
         case .image, .imageFile, .promisedImage:
             _ = pasteImageIfNeeded(keystroke: false)
         case .files(let paths):
             pasteFiles(paths)
         default:
-            let bytes = pasteBytes(for: content)
-            enqueuePaste { [weak self] in if let bytes { self?.emit(bytes) } }
+            let waiting = pasteBusy || !pasteQueue.isEmpty
+            if waiting, case .text(let text) = content, !getTerminal().bracketedPasteMode, text.contains(where: \.isNewline) {
+                // Without bracketed paste a newline would be Return: not after a wait.
+                showNotice("Paste again once the image has been sent.")
+                return
+            }
+            // The content is kept, and turned into bytes only when it is sent.
+            enqueuePaste { [weak self] in
+                if let self, let bytes = self.pasteBytes(for: content) { self.emit(bytes) }
+            }
         }
     }
 
@@ -595,12 +621,15 @@ open class AgentTerminalView: LocalProcessTerminalView {
         let content = PasteContent(pasteboard)
         guard content.isImage else { return false }
         let config = pasteConfiguration
+        if config.mode == .legacy, case .imageFile = content { return false }
         if keystroke {
-            // A physical Ctrl+V reaches the program unless the lane is
-            // configured for another registry Mac, or an old-style remote.
+            // A physical Ctrl+V reaches the program, which reads the clipboard
+            // of the Mac it runs on, unless the lane is configured for another
+            // registry Mac (the image goes there as a path instead) or for no
+            // known place (a message, nothing sent). With no registry it is as before.
             switch (config.mode, config.target) {
             case (.legacy, _): if remoteHost == nil { return false }
-            case (_, .registryMac): break
+            case (_, .registryMac), (_, .uncertain): break
             default: return false
             }
         }
@@ -612,7 +641,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
             raw = Task { copied }
         case .imageFile(let path):
             filePath = path
-            raw = Task.detached(priority: .userInitiated) { RemoteImagePaste.readImageFile(path) }
+            let identity = RemoteImagePaste.FileIdentity.of(path)
+            raw = Task.detached(priority: .userInitiated) { RemoteImagePaste.readImageFile(path, expected: identity) }
         default:
             raw = nil
         }
@@ -636,16 +666,22 @@ open class AgentTerminalView: LocalProcessTerminalView {
             guard let self else { return }
             let isImage = paths.count == 1 && PasteContent.isImageFile(URL(fileURLWithPath: paths[0]))
             switch (config.mode, config.target) {
+            case (.broken, .uncertain), (.broken, .registryMac):
+                self.showNotice("Can't tell where this session runs, so the file was not pasted.")
             case (.legacy, _), (.broken, _), (_, .thisMac):
                 if config.mode == .client, isImage {
-                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(paths[0]) }, filePath: paths[0], config: config)
+                    let identity = RemoteImagePaste.FileIdentity.of(paths[0])
+                    let path = paths[0]
+                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
                 } else {
                     self.emit(Array(self.pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ",
                                                        bracketed: self.getTerminal().bracketedPasteMode).utf8))
                 }
             case (_, .registryMac), (_, .uncertain):
                 if isImage, config.target != .uncertain {
-                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(paths[0]) }, filePath: paths[0], config: config)
+                    let identity = RemoteImagePaste.FileIdentity.of(paths[0])
+                    let path = paths[0]
+                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
                 } else {
                     self.showNotice("That file is on this Mac, so it can't be pasted into that session.")
                 }
@@ -653,20 +689,42 @@ open class AgentTerminalView: LocalProcessTerminalView {
         }
     }
 
-    /// Runs `work` now, or after the paste before it finishes.
+    /// Runs `work` now when nothing is ahead of it, exactly as ever. When it
+    /// has to wait, what it was queued against is saved, and it runs only if
+    /// all of it still holds, so a program that took over, a restart or a
+    /// changed target cancels it. A check can only cancel; it never chooses
+    /// where anything goes. A small gap after the last check remains.
     func enqueuePaste(_ work: @escaping @MainActor () -> Void) {
         if pasteBusy || !pasteQueue.isEmpty {
-            pasteQueue.append(work)
+            pasteQueue.append(QueuedPaste(guarded: currentGuard(), work: work))
         } else {
             work()
         }
     }
 
-    private func finishPaste() {
+    func currentGuard() -> PasteGuard {
+        PasteGuard(identity: currentIdentity(), configuration: pasteConfiguration, foreground: currentForeground(),
+                   bracketed: getTerminal().bracketedPasteMode)
+    }
+
+    func currentForeground() -> Foreground? {
+        if let foregroundProvider { return foregroundProvider(self) }
+        guard let process, process.childfd >= 0 else { return nil }
+        let group = tcgetpgrp(process.childfd)
+        guard group > 0, let start = ProcessStart.of(group) else { return nil }
+        return Foreground(group: group, leader: group, leaderStart: start)
+    }
+
+    func finishPaste() {
         pasteBusy = false
         pasteCancel = nil
         while !pasteBusy, !pasteQueue.isEmpty {
-            pasteQueue.removeFirst()()
+            let item = pasteQueue.removeFirst()
+            guard item.guarded.complete, item.guarded == currentGuard() else {
+                showNotice("The session changed while this paste waited, so it was not sent.")
+                continue
+            }
+            item.work()
         }
     }
 
@@ -724,6 +782,23 @@ open class AgentTerminalView: LocalProcessTerminalView {
         }
     }
 
+    /// The task's result, or `.failure(.unreadable)` if it has not finished in
+    /// `seconds` (a file on a stalled mount), so a paste cannot hold the queue forever.
+    static func waiting(for task: Task<Result<Data, RemoteImagePaste.Failure>, Never>, seconds: TimeInterval) async -> Result<Data, RemoteImagePaste.Failure> {
+        await withCheckedContinuation { continuation in
+            let once = NSLock()
+            nonisolated(unsafe) var done = false
+            func finish(_ value: Result<Data, RemoteImagePaste.Failure>) {
+                once.lock(); defer { once.unlock() }
+                guard !done else { return }
+                done = true
+                continuation.resume(returning: value)
+            }
+            Task { finish(await task.value) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(.failure(.unreadable)) }
+        }
+    }
+
     private func runSamePath(raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?, alias: String?, config: PasteConfiguration) {
         guard let raw, let started = currentIdentity() else {
             showNotice("The session is not running, so nothing was pasted.")
@@ -742,7 +817,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
             defer { self.hideWorkingNotice(); self.finishPaste() }
             self.showNotice(alias.map { "Sending image to \($0)… (Esc cancels)" } ?? "Saving image… (Esc cancels)", sticky: true)
             let prepared: Result<Data, RemoteImagePaste.Failure>
-            switch await raw.value {
+            switch await Self.waiting(for: raw, seconds: 20) {
             case .failure(let failure): prepared = .failure(failure)
             case .success(let data): prepared = await Task.detached(priority: .userInitiated) { RemoteImagePaste.pngData(data) }.value
             }

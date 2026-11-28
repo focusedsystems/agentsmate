@@ -3,14 +3,30 @@ import Foundation
 /// What kind of launch the app made, as far as the app itself knows. This is
 /// where a lane was configured to go, not proof of where its program runs.
 public enum PasteRoute: Equatable, Sendable {
-    /// A login shell, a plain program, or a local tmux or Claude attach.
-    case local
+    /// Runs on this Mac, for the stated reason. A launch is only ever local
+    /// through one of these explicit proofs; anything new is `uncertain`.
+    case local(LocalProof)
     /// The app's own ssh, to exactly this destination.
     case ssh(alias: String)
     /// A wrapper that picks a host from the environment the process gets.
     case hostWrapper(HostWrapper)
     /// Anything else, a wrapper script included.
     case uncertain
+}
+
+/// Why a launch is certain to run on this Mac.
+public enum LocalProof: String, Equatable, Sendable {
+    /// The login shell itself.
+    case shell
+    /// An attach built by the app with no fallback: `exec tmux attach-session`
+    /// or `exec claude attach`. The program name is resolved by the login
+    /// shell, so a profile that shadows it is outside this proof.
+    case exactAttach
+    /// A plain program named by the lane's command, not a wrapper, and
+    /// whose launch has no fallback. Same remark about the login shell.
+    case plainProgram
+    /// A Claude background session started or attached here.
+    case claudeBackground
 }
 
 /// The wrappers that choose a host from `CLAUDE_REMOTE_HOST` or
@@ -27,6 +43,10 @@ public enum HostWrapper: Equatable, Sendable {
         default: return nil
         }
     }
+}
+
+extension PasteRoute {
+    var isLocal: Bool { if case .local = self { true } else { false } }
 }
 
 /// How this Mac relates to the hosts registry, which decides how an image
@@ -74,9 +94,31 @@ extension AgentHosts {
         let hasConf = fm.fileExists(atPath: directory.appendingPathComponent("hosts.conf").path)
         let hasSelf = fm.fileExists(atPath: directory.appendingPathComponent("self").path)
         if !hasConf && !hasSelf { return .none }
-        guard let registry = load(from: directory), registry.hosts.contains(where: { $0.name == registry.selfName }),
+        guard strictConf(directory), let registry = load(from: directory), registry.hosts.contains(where: { $0.name == registry.selfName }),
               registry.hosts.filter({ $0.role == .hub }).count == 1 else { return .broken }
         return .valid(registry)
+    }
+}
+
+extension AgentHosts {
+    /// The wrappers read `hosts.conf` more strictly than the app: a line is
+    /// `name role platform` with at least three fields, roles and platforms in
+    /// lower case, `#` only as a whole-line comment, and `self` holds the name
+    /// on its first line. A file the app would accept but a wrapper would not
+    /// is broken, so the two never disagree about where a lane goes.
+    static func strictConf(_ directory: URL) -> Bool {
+        guard let conf = try? String(contentsOf: directory.appendingPathComponent("hosts.conf"), encoding: .utf8),
+              let me = try? String(contentsOf: directory.appendingPathComponent("self"), encoding: .utf8),
+              let firstLine = me.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).first,
+              firstLine.trimmingCharacters(in: .whitespaces) == String(firstLine), !firstLine.isEmpty else { return false }
+        for raw in conf.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.contains("#") { return false }
+            let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard fields.count >= 3, fields[1] == fields[1].lowercased(), fields[2] == fields[2].lowercased() else { return false }
+        }
+        return true
     }
 }
 
@@ -91,7 +133,7 @@ enum PasteTargets {
         case .none:
             return PasteConfiguration(mode: .legacy, target: .uncertain, generation: generation)
         case .broken:
-            return PasteConfiguration(mode: .broken, target: route == .local ? .thisMac : .uncertain, generation: generation)
+            return PasteConfiguration(mode: .broken, target: (route.isLocal ? .thisMac : .uncertain), generation: generation)
         case .valid(let registry):
             let mode: PasteMode = registry.isHub ? .hub : .client
             return PasteConfiguration(mode: mode, target: target(route, environment, command, registry), generation: generation)
@@ -107,6 +149,8 @@ enum PasteTargets {
         case .ssh(let alias):
             return place(alias, registry)
         case .hostWrapper(let wrapper):
+            // The wrapper reads its registry from AGENT_HOSTS_DIR when set; the app does not.
+            if let dir = environment["AGENT_HOSTS_DIR"], !dir.isEmpty { return .uncertain }
             let words = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             if words.contains(where: { $0 == "--resume" || $0.hasPrefix("--resume=") || $0 == "-r" || $0 == "resume" }) { return .uncertain }
             func value(_ key: String) -> String? { environment[key].flatMap { $0.isEmpty ? nil : $0 } }
@@ -122,9 +166,9 @@ enum PasteTargets {
     /// platform is `mac` is that Mac; anything else is uncertain.
     private static func place(_ alias: String, _ registry: AgentHosts) -> PasteTarget {
         guard AgentHosts.isValidName(alias) else { return .uncertain }
-        if alias == registry.selfName { return registry.hosts.first { $0.name == alias }?.platform?.lowercased() == "mac" ? .thisMac : .uncertain }
+        if alias == registry.selfName { return registry.hosts.first { $0.name == alias }?.platform == "mac" ? .thisMac : .uncertain }
         let matches = registry.hosts.filter { $0.name == alias }
-        guard matches.count == 1, matches[0].platform?.lowercased() == "mac",
+        guard matches.count == 1, matches[0].platform == "mac",
               !registry.hosts.contains(where: { $0.name != alias && $0.name.lowercased() == alias.lowercased() }) else { return .uncertain }
         return .registryMac(alias)
     }

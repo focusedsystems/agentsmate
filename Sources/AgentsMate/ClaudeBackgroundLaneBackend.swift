@@ -138,7 +138,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         case .none: runs = true
         default: runs = false
         }
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: runs ? .local : .uncertain)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: runs ? .local(.claudeBackground) : .uncertain)
     }
 
     /// Start a new background session named `name` in the lane's folder,

@@ -294,7 +294,7 @@ enum HostSessions {
             host = on
         }
         guard let host else {
-            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", "exec " + attach], directory: lane.path, route: .local)
+            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", "exec " + attach], directory: lane.path, route: .local(.exactAttach))
         }
         guard AgentHosts.isValidName(host) else { return nil }
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote("exec " + attach)

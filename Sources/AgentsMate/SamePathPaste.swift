@@ -265,7 +265,8 @@ struct SamePathPaste: Sendable {
             "d=\(d)",
             "[ -e \"$d\" ] || mkdir -m 700 \"$d\" || exit 72",
             "[ -d \"$d\" ] && [ ! -L \"$d\" ] && [ \"$(stat -f %u \"$d\")\" = \"$me\" ] && [ \"$(stat -f %Lp \"$d\")\" = 700 ] || exit 72",
-            "find \"$d\" -maxdepth 1 -type f -name '????????-????-????-????-????????????.png' -user \"$me\" -mtime +1 -delete 2>/dev/null",
+            "find \"$d\" -maxdepth 1 -type f -name '????????-????-????-????-????????????.png' -user \"$me\" -mtime +0 -delete 2>/dev/null",
+            "find \"$d\" -maxdepth 1 -type f -name '.????????-????-????-????-????????????.tmp' -user \"$me\" -mtime +0 -delete 2>/dev/null",
             "t=\"$d/.\(id).tmp\"",
             "n=\"$d/\(id).png\"",
             "( set -C; cat > \"$t\" ) || exit 73",
@@ -307,5 +308,16 @@ struct SamePathPaste: Sendable {
 
     static func hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The start time of a process, to tell a pid from the one that took its place.
+enum ProcessStart {
+    static func of(_ pid: pid_t) -> Int64? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.stride, info.kp_proc.p_pid == pid else { return nil }
+        return Int64(info.kp_proc.p_starttime.tv_sec) * 1_000_000 + Int64(info.kp_proc.p_starttime.tv_usec)
     }
 }

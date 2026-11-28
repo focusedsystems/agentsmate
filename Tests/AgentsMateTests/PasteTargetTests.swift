@@ -14,11 +14,11 @@ final class PasteTargetTests: XCTestCase {
     }
 
     func testTheModeFollowsTheRegistry() {
-        XCTAssertEqual(PasteTargets.resolve(route: .local, environment: [:], command: "", state: .none, generation: 1).mode, .legacy)
-        XCTAssertEqual(PasteTargets.resolve(route: .local, environment: [:], command: "", state: .broken, generation: 1).mode, .broken)
-        XCTAssertEqual(resolve(.local).mode, .client)
-        XCTAssertEqual(resolve(.local, me: "desk-hub").mode, .hub)
-        XCTAssertEqual(resolve(.local).generation, 4, "saved with the launch's generation")
+        XCTAssertEqual(PasteTargets.resolve(route: .local(.shell), environment: [:], command: "", state: .none, generation: 1).mode, .legacy)
+        XCTAssertEqual(PasteTargets.resolve(route: .local(.shell), environment: [:], command: "", state: .broken, generation: 1).mode, .broken)
+        XCTAssertEqual(resolve(.local(.shell)).mode, .client)
+        XCTAssertEqual(resolve(.local(.shell), me: "desk-hub").mode, .hub)
+        XCTAssertEqual(resolve(.local(.shell)).generation, 4, "saved with the launch's generation")
     }
 
     func testAHubWithItselfAsTheWrapperTargetStaysLocal() {
@@ -26,8 +26,8 @@ final class PasteTargetTests: XCTestCase {
     }
 
     func testLocalLanesAreThisMacWhateverElseIsTrue() {
-        XCTAssertEqual(resolve(.local).target, .thisMac)
-        XCTAssertEqual(resolve(.local, env: ["CLAUDE_REMOTE_HOST": "far-mac"]).target, .thisMac)
+        XCTAssertEqual(resolve(.local(.shell)).target, .thisMac)
+        XCTAssertEqual(resolve(.local(.shell), env: ["CLAUDE_REMOTE_HOST": "far-mac"]).target, .thisMac)
     }
 
     func testTheLaptopToClaudeRemoteToDesktopLane() {
@@ -85,7 +85,7 @@ final class PasteTargetTests: XCTestCase {
         XCTAssertEqual(resolve(.uncertain).target, .uncertain)
         XCTAssertEqual(PasteTargets.resolve(route: .hostWrapper(.claude), environment: [:], command: "", state: .broken, generation: 1).target, .uncertain)
         XCTAssertEqual(PasteTargets.resolve(route: .ssh(alias: "desk-hub"), environment: [:], command: "", state: .broken, generation: 1).target, .uncertain)
-        XCTAssertEqual(PasteTargets.resolve(route: .local, environment: [:], command: "", state: .broken, generation: 1).target, .thisMac)
+        XCTAssertEqual(PasteTargets.resolve(route: .local(.shell), environment: [:], command: "", state: .broken, generation: 1).target, .thisMac)
     }
 
     func testTheRegistryStateReadsFiles() throws {
@@ -106,8 +106,8 @@ final class PasteTargetTests: XCTestCase {
 
     func testLaunchesSayWhereTheyWereConfiguredToGo() throws {
         let lane = AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/work/a"), backendID: "x")
-        XCTAssertEqual(CommandLaneBackend.shell.launch(for: lane, shell: "/bin/zsh").route, .local)
-        XCTAssertEqual(CommandLaneBackend(id: "x", displayName: "X", command: "codex").launch(for: lane, shell: "/bin/zsh").route, .local)
+        XCTAssertEqual(CommandLaneBackend.shell.launch(for: lane, shell: "/bin/zsh").route, .local(.shell))
+        XCTAssertEqual(CommandLaneBackend(id: "x", displayName: "X", command: "codex").launch(for: lane, shell: "/bin/zsh").route, .local(.plainProgram))
         for (command, wrapper) in [("claude-remote", HostWrapper.claude), ("/home/me/bin/codex-remote", .codex)] {
             let backend = CommandLaneBackend.tmuxLane(id: "x", displayName: "X", command: command, statusAgent: "claude")
             XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").route, .hostWrapper(wrapper), command)
@@ -121,14 +121,15 @@ final class PasteTargetTests: XCTestCase {
                                               tmuxSessions: TmuxLaneSessions(prefixes: ["a-"], host: "-bad"))
         XCTAssertEqual(bad.launch(for: lane, shell: "/bin/zsh").route, .uncertain)
         let config = HostSessionsConfiguration(hosts: AgentHosts(hosts: [], selfName: "me"))
-        XCTAssertEqual(try XCTUnwrap(HostSessions.launch(.claude(id: "abc12345", host: nil), lane: lane, shell: "/bin/zsh", config: config)).route, .local)
+        XCTAssertEqual(try XCTUnwrap(HostSessions.launch(.claude(id: "abc12345", host: nil), lane: lane, shell: "/bin/zsh", config: config)).route, .local(.exactAttach))
         XCTAssertEqual(try XCTUnwrap(HostSessions.launch(.claude(id: "abc12345", host: "desk-hub"), lane: lane, shell: "/bin/zsh", config: config)).route,
                        .ssh(alias: "desk-hub"))
     }
 
     func testOnlyAPlainProgramNameIsAProgram() {
         XCTAssertEqual(CommandLaneBackend.plainProgram("/opt/bin/agent --x"), "agent")
-        for hostile in ["", "A=b agent", "$(x) y", "-x agent", "a;b", "a|b", "`x`", "a&b", "\"q\" z", "a>b"] {
+        for hostile in ["", "A=b agent", "$(x) y", "-x agent", "a;b", "a|b", "`x`", "a&b", "\"q\" z", "a>b", "env X=1 claude",
+                        "cd d && claude", "claude; ssh x", "bash -c x", "ssh hub", "sudo claude", "exec ssh x", "claude 'a b'", "claude\nssh x", "python3 x"] {
             XCTAssertNil(CommandLaneBackend.plainProgram(hostile), hostile)
         }
     }

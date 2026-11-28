@@ -323,7 +323,7 @@ public struct CommandLaneBackend: LaneBackend {
         let trimmed = command.trimmingCharacters(in: .whitespaces)
         let directory = lane.path
         guard !trimmed.isEmpty else {
-            return TerminalLaunch(executable: shell, arguments: ["-l"], directory: directory, route: .local)
+            return TerminalLaunch(executable: shell, arguments: ["-l"], directory: directory, route: .local(.shell))
         }
         var line = passesDirectory ? trimmed
             : LaunchLine.inject(trimmed, promptFile: lane.promptFile ?? promptFile, directories: extraDirectories,
@@ -341,25 +341,41 @@ public struct CommandLaneBackend: LaneBackend {
                 // back to the wrapper if it has ended since.
                 let attach = tmux.localAttachLine(session: name, fallback: line)
                 return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", attach], directory: directory,
-                                      route: .local, command: trimmed)
+                                      route: attachRoute(fallbackLine: line), command: trimmed)
             }
         }
         if returnsToShell { line += "; exec " + ShellQuote.quote(shell) + " -l" }
         // A host wrapper chooses its host from the environment it gets; any
         // other wrapper is not placed; a plain program runs here.
         let route: PasteRoute = HostWrapper.named(by: trimmed).map { .hostWrapper($0) }
-            ?? (passesDirectory || Self.plainProgram(trimmed) == nil ? .uncertain : .local)
+            ?? (passesDirectory || Self.plainProgram(trimmed) == nil ? .uncertain : .local(.plainProgram))
         return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: directory, route: route, command: trimmed)
     }
 
-    /// The program a command starts when its first word is a plain program
-    /// name or path: letters, digits and `._/+-` only, no assignment.
+    /// A local tmux attach that falls back to the lane's command when the
+    /// session has gone is local only if that command is a plain program too.
+    /// A wrapper could send the fallback to another Mac, so then nothing is placed.
+    private func attachRoute(fallbackLine: String) -> PasteRoute {
+        guard !passesDirectory, HostWrapper.named(by: fallbackLine) == nil, Self.plainProgram(fallbackLine) != nil else { return .uncertain }
+        return .local(.plainProgram)
+    }
+
+    /// The program a command starts, only when the whole command is one
+    /// plain program and its arguments: letters, digits and `._/+-=:@%`, with
+    /// no quoting, substitution, redirection, chaining or assignment first,
+    /// and a program that is not a shell, an interpreter of other commands,
+    /// or a way to reach another machine.
     static func plainProgram(_ command: String) -> String? {
-        guard let word = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init),
-              word.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "._/+-".unicodeScalars.contains($0) }),
-              !word.hasPrefix("-") else { return nil }
-        let name = (word as NSString).lastPathComponent
-        return name.isEmpty ? nil : name
+        let words = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard let first = words.first, !first.hasPrefix("-"), !first.contains("=") else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._/+-=:@%"))
+        guard words.allSatisfy({ $0.unicodeScalars.allSatisfy(allowed.contains) }) else { return nil }
+        let name = (first as NSString).lastPathComponent
+        let refused: Set<String> = ["env", "exec", "sudo", "doas", "command", "builtin", "nohup", "time", "nice", "xargs", "caffeinate",
+                                    "bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "osascript", "open", "screen", "tmux",
+                                    "ssh", "mosh", "mosh-client", "et", "autossh", "telnet", "rlogin", "rsh", "nc", "ncat", "socat",
+                                    "tailscale", "sshpass", "python", "python3", "node", "ruby", "perl"]
+        return name.isEmpty || refused.contains(name) ? nil : name
     }
 
     /// `exec tmux attach-session -t =<name>` for a lane whose tmux session
@@ -371,7 +387,7 @@ public struct CommandLaneBackend: LaneBackend {
         guard keepsRunningWhenDetached, let tmux = tmuxSessions, tmux.host == nil,
               sessionName(for: lane) == name, TmuxLaneSessions.isValidSessionName(name) else { return nil }
         let line = tmux.localAttachLine(session: name, fallback: nil)
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: .local)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: .local(.exactAttach))
     }
 
     /// A lane on ``TmuxLaneSessions/host``: attach its session there by
@@ -436,7 +452,10 @@ public struct CommandLaneBackend: LaneBackend {
         copy.extraDirectories = []
         copy.codexBypassesHookTrust = false
         copy.command = again + " || " + fresh
-        return copy.launch(for: lane, shell: shell)
+        // Both branches run the same plain program, so the route is the fresh launch's.
+        var result = copy.launch(for: lane, shell: shell)
+        result.route = launch(for: lane, shell: shell).route
+        return result
     }
 
     /// A session found by name, or any lane on a host, is ended by name with
