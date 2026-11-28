@@ -2985,24 +2985,37 @@ public final class AgentLaneStore: ObservableObject {
         let sharing = lanes.filter { $0.backendID == lane.backendID && normalizedPath($0.path) == path }
         guard !sharing.isEmpty else { return nil }
         let used = Set(sharing.map { $0.variant ?? "1" })
+        func name(_ variant: String) -> String? {
+            var candidate = lane
+            candidate.variant = variant
+            return backend.sessionName(for: candidate)
+        }
+        // Some backends give every variant the same session name: a Claude
+        // background lane is named after its folder. A session with that name
+        // then says nothing about which variant is free. Checking it made
+        // every number look taken, and the search never ended.
+        let named = name("2") != name("3")
         // A variant whose session still runs with no row would attach it.
-        let running = Set(discovered.filter { $0.backendID == lane.backendID }.map(\.session.name))
-        func live(_ variant: String) -> Bool {
-            var candidate = lane
-            candidate.variant = variant
-            return backend.sessionName(for: candidate).map(running.contains) ?? false
-        }
+        let running = named ? Set(discovered.filter { $0.backendID == lane.backendID }.map(\.session.name)) : []
         let retired = Set(retiredVariants(backendID: lane.backendID, path: path))
-        func occupied(_ variant: String) -> Bool {
-            var candidate = lane
-            candidate.variant = variant
-            guard let name = backend.sessionName(for: candidate) else { return false }
-            return configuration.variantOccupied?(lane.backendID, name, lane.host) ?? false
+        func isTaken(_ variant: String) -> Bool {
+            if used.contains(variant) || retired.contains(variant) { return true }
+            guard named, let session = name(variant) else { return false }
+            return running.contains(session) || configuration.variantOccupied?(lane.backendID, session, lane.host) ?? false
         }
-        var n = 2
-        while used.contains(String(n)) || retired.contains(String(n)) || live(String(n)) || occupied(String(n)) { n += 1 }
-        return String(n)
+        if let free = (2...Self.maximumVariant).lazy.map(String.init).first(where: { !isTaken($0) }) { return free }
+        // Everything in range is taken, or the app's check says yes to every
+        // name. Take a number far outside it instead of searching on: this
+        // runs on the main thread, from a menu. It skips the app's check, which
+        // may never say no, but not the rows, closed lanes and sessions here.
+        var fallback: String
+        repeat { fallback = String(Int.random(in: 1_000_000...999_999_999)) }
+        while used.contains(fallback) || retired.contains(fallback) || name(fallback).map(running.contains) == true
+        return fallback
     }
+
+    /// The highest number ``freeVariant(for:)`` tries in order.
+    static let maximumVariant = 500
 
     // MARK: Variants of closed lanes
 
@@ -3300,7 +3313,12 @@ public final class AgentLaneStore: ObservableObject {
     /// as a y in the window, while the sidebar is on screen.
     /// All Agents' header is made as tall as it takes to end at the same
     /// line, so the two dividers meet across the window.
-    @Published var sidebarHeaderBottom: CGFloat?
+    ///
+    /// Held in an object of its own and never published by the store. The
+    /// sidebar measures this during layout, so publishing it from the store
+    /// redrew the sidebar that had just reported it, and everything else
+    /// watching the store, and that layout could report it again.
+    let sidebarHeader = SidebarHeaderEdge()
     @Published public internal(set) var sidebarMinimumWidth: CGFloat = AgentLaneStore.sidebarBaseMinimumWidth
 
     // MARK: List snapshot
