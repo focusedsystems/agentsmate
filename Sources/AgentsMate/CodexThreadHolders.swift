@@ -1,0 +1,437 @@
+import Foundation
+import AgentsMateStatus
+
+/// Who has a Codex conversation open, read from the Mac it runs on.
+///
+/// Codex keeps `thread-writer-locks/<thread id>.lock` open for as long as a
+/// process has the thread, so the holder is the process with the file open,
+/// never the file's existence. Everything here reads: `lsof`, `ps`, `tmux
+/// list-panes` and read-only SQLite. Nothing signals, attaches or types.
+enum CodexThreadID {
+    /// A thread id: a UUID in its 8-4-4-4-12 form, nothing else. Everything
+    /// that reaches a command line or an SQL string passes this first.
+    static func isValid(_ id: String) -> Bool {
+        id.count == 36 && UUID(uuidString: id) != nil
+            && id.allSatisfy { $0 == "-" || ($0.isASCII && $0.isHexDigit) }
+    }
+
+    static func normalized(_ id: String) -> String? { isValid(id) ? id.lowercased() : nil }
+}
+
+/// A process told apart from any later process that reuses its id: the id,
+/// when it started, and its command line.
+struct CodexProcessIdentity: Hashable, Sendable {
+    var pid: Int32
+    var started: String
+    var command: String
+}
+
+struct CodexHostProcess: Equatable, Sendable {
+    var pid: Int32
+    var parent: Int32
+    var tty: String?
+    var started: String
+    var command: String
+
+    var identity: CodexProcessIdentity { .init(pid: pid, started: started, command: command) }
+}
+
+struct CodexTmuxPane: Equatable, Sendable {
+    var session: String
+    var pid: Int32
+    var command: String
+}
+
+struct CodexThreadInfo: Equatable, Sendable {
+    var folder: String
+    var title: String
+}
+
+/// What one Mac showed when asked, at one moment.
+struct CodexHostSnapshot: Equatable, Sendable {
+    /// Thread id to the processes holding its lock file open.
+    var holders: [String: [Int32]] = [:]
+    var processes: [Int32: CodexHostProcess] = [:]
+    var panes: [CodexTmuxPane] = []
+    var threads: [String: CodexThreadInfo] = [:]
+    /// Process id to when it last wrote a log row, for the last quarter hour.
+    var lastLogAt: [Int32: Date] = [:]
+    /// False when the log database could not be read, so quiet is unknown.
+    var logsKnown = false
+    var takenAt = Date()
+}
+
+/// The kind of process that holds a thread, and so what may be done about it.
+enum CodexHolder: Equatable, Sendable {
+    /// A tmux pane: attach it, never stop it.
+    case tmux(session: String)
+    /// ChatGPT.app, an app server or the daemon: never ended from here.
+    case app(name: String)
+    /// A Codex in a terminal that is not a tmux pane.
+    case terminal(CodexProcessIdentity, tty: String, threadsHeld: Int)
+    /// Not identified, with the reason.
+    case unknown(String)
+}
+
+struct CodexThreadHolder: Equatable, Sendable {
+    var threadID: String
+    var pids: [Int32]
+    var holder: CodexHolder
+    /// Whether anything shows it working: nil when that cannot be told.
+    var activity: Activity
+
+    enum Activity: Equatable, Sendable {
+        case quiet
+        case busy(String)
+        case unknown(String)
+    }
+}
+
+enum CodexHolders {
+    /// Seconds without a log row that count as quiet.
+    static let quietSeconds: TimeInterval = 120
+    /// Helper processes a Codex keeps for its whole life; anything else
+    /// below it is a running tool.
+    static let helperMarks = ["mcp", "codex-code-mode-host", "app-server"]
+
+    // MARK: Asking
+
+    struct Marks: Equatable, Sendable {
+        let nonce: String
+        init(nonce: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()) { self.nonce = nonce }
+        func mark(_ name: String) -> String { "<<agentsmate:\(nonce):\(name)>>" }
+    }
+
+    static let separator = "\u{1F}"
+
+    /// The read-only script a Mac runs to describe its Codex locks. `tmux` is
+    /// quoted by the caller's choice of binary.
+    static func script(tmux: String, marks: Marks) -> String {
+        let q = ShellQuote.quote
+        let lockDir = "\"${CODEX_HOME:-$HOME/.codex}/thread-writer-locks\""
+        let state = "\"${CODEX_HOME:-$HOME/.codex}/state_5.sqlite\""
+        let logs = "\"${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite\""
+        let sep = "\"$(printf '\\037')\""
+        let lines: [String] = [
+            "echo \(q(marks.mark("locks")))",
+            "/usr/sbin/lsof -F pn +D \(lockDir) 2>/dev/null",
+            "echo; echo \(q(marks.mark("ps")))",
+            "/bin/ps -axww -o pid=,ppid=,tty=,lstart=,command= 2>/dev/null | cut -c1-600",
+            "echo; echo \(q(marks.mark("tmux")))",
+            "\(q(tmux)) list-panes -a -F \"$(printf '#{session_name}\\037#{pane_pid}\\037#{pane_current_command}')\" 2>/dev/null",
+            "echo; echo \(q(marks.mark("threads")))",
+            "ids=$(/usr/sbin/lsof -F n +D \(lockDir) 2>/dev/null | sed -n 's|^n.*/\\([0-9a-fA-F-]\\{36\\}\\)\\.lock$|\\1|p' | sort -u | sed \"s/.*/'&'/\" | paste -sd, -)",
+            "[ -n \"$ids\" ] && /usr/bin/sqlite3 -readonly -separator \(sep) \(state) \"select id, replace(replace(cwd,char(10),' '),char(31),' '), replace(replace(replace(title,char(10),' '),char(13),' '),char(31),' ') from threads where id in ($ids)\" 2>/dev/null",
+            "echo; echo \(q(marks.mark("logs")))",
+            "/usr/bin/sqlite3 -readonly \(logs) \"select process_uuid, max(ts) from logs where ts > strftime('%s','now') - 900 group by process_uuid\" 2>/dev/null; l=$?",
+            "echo; echo \(q(marks.mark("now"))) $(date +%s) $l",
+            "echo \(q(marks.mark("end")))",
+        ]
+        return lines.joined(separator: "\n")
+    }
+
+    /// Parse a host's answer. Nil unless the end mark is there once, so a
+    /// host that did not finish is unknown, never empty.
+    static func parse(_ output: String, marks: Marks) -> CodexHostSnapshot? {
+        let lines = output.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        func at(_ name: String) -> Int? {
+            let found = lines.indices.filter { lines[$0] == marks.mark(name) }
+            return found.count == 1 ? found[0] : nil
+        }
+        let nowIndices = lines.indices.filter { lines[$0].hasPrefix(marks.mark("now")) }
+        guard let locks = at("locks"), let ps = at("ps"), let tmux = at("tmux"), let threads = at("threads"),
+              let logs = at("logs"), let end = at("end"), nowIndices.count == 1, case let now = nowIndices[0],
+              locks < ps, ps < tmux, tmux < threads, threads < logs, logs < now, now < end else { return nil }
+        var snapshot = CodexHostSnapshot()
+        let nowFields = lines[now].dropFirst(marks.mark("now").count).split(separator: " ").map(String.init)
+        guard nowFields.count >= 2, let epoch = TimeInterval(nowFields[0]) else { return nil }
+        snapshot.takenAt = Date(timeIntervalSince1970: epoch)
+        snapshot.logsKnown = nowFields[1] == "0"
+
+        // lsof -F: a `p<pid>` line, then that process's `n<path>` lines.
+        var pid: Int32?
+        for line in lines[(locks + 1)..<ps] {
+            if line.hasPrefix("p"), let value = Int32(line.dropFirst()) { pid = value }
+            else if line.hasPrefix("n"), let pid, let id = lockThread(inPath: String(line.dropFirst())) {
+                var list = snapshot.holders[id, default: []]
+                if !list.contains(pid) { list.append(pid) }
+                snapshot.holders[id] = list
+            }
+        }
+        for line in lines[(ps + 1)..<tmux] {
+            if let process = parseProcess(line) { snapshot.processes[process.pid] = process }
+        }
+        for line in lines[(tmux + 1)..<threads] {
+            let fields = line.components(separatedBy: separator)
+            guard fields.count == 3, let pid = Int32(fields[1]), !fields[0].isEmpty else { continue }
+            snapshot.panes.append(.init(session: fields[0], pid: pid, command: fields[2]))
+        }
+        for line in lines[(threads + 1)..<logs] {
+            let fields = line.components(separatedBy: separator)
+            guard fields.count == 3, let id = CodexThreadID.normalized(fields[0]) else { continue }
+            snapshot.threads[id] = .init(folder: fields[1], title: fields[2])
+        }
+        if snapshot.logsKnown {
+            for line in lines[(logs + 1)..<now] {
+                let fields = line.split(separator: "|", maxSplits: 1).map(String.init)
+                guard fields.count == 2, fields[0].hasPrefix("pid:"), let ts = TimeInterval(fields[1]) else { continue }
+                let parts = fields[0].split(separator: ":")
+                guard parts.count >= 2, let pid = Int32(parts[1]) else { continue }
+                let when = Date(timeIntervalSince1970: ts)
+                if snapshot.lastLogAt[pid].map({ $0 < when }) ?? true { snapshot.lastLogAt[pid] = when }
+            }
+        }
+        return snapshot
+    }
+
+    /// The thread id of a lock file path, or nil for any other path.
+    static func lockThread(inPath path: String) -> String? {
+        let name = (path as NSString).lastPathComponent
+        guard name.hasSuffix(".lock") else { return nil }
+        return CodexThreadID.normalized(String(name.dropLast(5)))
+    }
+
+    /// One `ps -o pid=,ppid=,tty=,lstart=,command=` line.
+    static func parseProcess(_ line: String) -> CodexHostProcess? {
+        let words = line.split(separator: " ", omittingEmptySubsequences: true)
+        guard words.count >= 9, let pid = Int32(words[0]), let parent = Int32(words[1]) else { return nil }
+        let tty = String(words[2])
+        let started = words[3...7].joined(separator: " ")
+        // The command is whatever follows the eight fields, spaces kept as
+        // they were except that runs collapse to one.
+        let command = words[8...].joined(separator: " ")
+        return .init(pid: pid, parent: parent, tty: tty == "??" || tty == "-" ? nil : tty, started: started, command: command)
+    }
+
+    /// Ask a Mac, here when `host` is nil, else over ssh in batch mode. Runs
+    /// off the main thread; nil means the Mac did not answer.
+    static func fetch(host: String?, tmux: String, timeout: TimeInterval = 20) async -> CodexHostSnapshot? {
+        let marks = Marks()
+        guard let command = AgentSessionStop.command(script: script(tmux: tmux, marks: marks), host: host) else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> CodexHostSnapshot? in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: command.executable)
+            process.arguments = command.arguments
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return parse(String(decoding: data, as: UTF8.self), marks: marks)
+        }.value
+    }
+
+    // MARK: Telling holders apart
+
+    /// The processes below `pid`, not counting it.
+    static func descendants(of pid: Int32, in snapshot: CodexHostSnapshot) -> [CodexHostProcess] {
+        var result: [CodexHostProcess] = []
+        var frontier: Set<Int32> = [pid]
+        var seen: Set<Int32> = [pid]
+        for _ in 0..<8 {
+            let next = snapshot.processes.values.filter { frontier.contains($0.parent) && !seen.contains($0.pid) }
+            if next.isEmpty { break }
+            result += next
+            frontier = Set(next.map(\.pid))
+            seen.formUnion(frontier)
+        }
+        return result
+    }
+
+    /// The process and its parents, nearest first, at most `limit` of them.
+    static func ancestry(of pid: Int32, in snapshot: CodexHostSnapshot, limit: Int = 16) -> [Int32] {
+        var chain: [Int32] = []
+        var current: Int32? = pid
+        while let id = current, chain.count < limit, !chain.contains(id), id > 1 {
+            chain.append(id)
+            current = snapshot.processes[id]?.parent
+        }
+        return chain
+    }
+
+    static func pane(containing pid: Int32, in snapshot: CodexHostSnapshot) -> CodexTmuxPane? {
+        let chain = ancestry(of: pid, in: snapshot)
+        for candidate in chain { if let pane = snapshot.panes.first(where: { $0.pid == candidate }) { return pane } }
+        return nil
+    }
+
+    static func appName(for command: String) -> String? {
+        let lower = command.lowercased()
+        if lower.contains("chatgpt.app") { return "ChatGPT" }
+        if lower.contains("codex.app") { return "Codex" }
+        if lower.contains("app-server") { return "the Codex app server" }
+        return nil
+    }
+
+    /// Whether a command is a Codex in a terminal that has the thread open:
+    /// the `codex` program itself and not a subcommand that serves or runs.
+    static func isInteractiveCodex(_ command: String) -> Bool {
+        let words = command.split(separator: " ").map(String.init)
+        guard let program = words.first, (program as NSString).lastPathComponent == "codex" else { return false }
+        let serving: Set<String> = ["app-server", "exec", "e", "mcp", "mcp-server", "exec-server", "remote-control", "review"]
+        return !words.dropFirst().contains(where: serving.contains)
+    }
+
+    /// Who holds `thread` in `snapshot`, or nil when nothing does.
+    static func holder(of thread: String, in snapshot: CodexHostSnapshot) -> CodexThreadHolder? {
+        guard let pids = snapshot.holders[thread], !pids.isEmpty else { return nil }
+        let kind: CodexHolder
+        let sorted = pids.sorted()
+        if sorted.count > 1 {
+            kind = .unknown("Several processes have it open.")
+        } else if let process = snapshot.processes[sorted[0]] {
+            if let app = appName(for: process.command) {
+                kind = .app(name: app)
+            } else if let pane = pane(containing: process.pid, in: snapshot) {
+                kind = .tmux(session: pane.session)
+            } else if isInteractiveCodex(process.command), let tty = process.tty {
+                let held = snapshot.holders.values.filter { $0.contains(process.pid) }.count
+                kind = .terminal(process.identity, tty: tty, threadsHeld: held)
+            } else {
+                kind = .unknown("It is not a Codex in a terminal or a tmux pane.")
+            }
+        } else {
+            kind = .unknown("The process that has it open could not be read.")
+        }
+        return CodexThreadHolder(threadID: thread, pids: sorted, holder: kind,
+                                 activity: activity(of: sorted, in: snapshot))
+    }
+
+    static func activity(of pids: [Int32], in snapshot: CodexHostSnapshot) -> CodexThreadHolder.Activity {
+        guard snapshot.logsKnown else { return .unknown("Codex's log could not be read.") }
+        for pid in pids {
+            if let last = snapshot.lastLogAt[pid], snapshot.takenAt.timeIntervalSince(last) < quietSeconds {
+                return .busy("It wrote to its log \(Int(max(0, snapshot.takenAt.timeIntervalSince(last)))) seconds ago.")
+            }
+            for child in descendants(of: pid, in: snapshot) {
+                let command = child.command.lowercased()
+                if !helperMarks.contains(where: command.contains) {
+                    return .busy("It is running another process.")
+                }
+            }
+        }
+        return .quiet
+    }
+
+    // MARK: Candidates
+
+    struct Candidate: Equatable, Identifiable, Sendable {
+        var id: String { threadID }
+        var threadID: String
+        var title: String
+        var holder: CodexThreadHolder
+        /// Why this one is likelier than the rest: what the lane itself
+        /// last reported, or what its process started with. Hints only.
+        var hints: [String]
+        /// The thread's folder is the lane's own.
+        var inLaneFolder: Bool
+    }
+
+    /// The threads something has open, for a pane that shows the lock screen.
+    /// The screen does not say which thread it means, a pane can switch
+    /// conversations after it starts, and `/resume` can reach a thread from
+    /// another folder, so every held thread is listed and the person chooses.
+    /// Ones in the lane's folder, or that the lane itself reported or started
+    /// with, come first. Threads the pane's own tmux session holds are left
+    /// out: they are not what locked it.
+    static func candidates(inFolder folder: String, snapshot: CodexHostSnapshot, ownSession: String?,
+                           reported: String?) -> [Candidate] {
+        let root = LaneStatusMatch.normalizedPath(folder)
+        let ownPane = ownSession.flatMap { name in snapshot.panes.first { $0.session == name } }
+        let startedWith = ownPane.flatMap { startedThread(under: $0.pid, in: snapshot) }
+        var found: [Candidate] = []
+        for id in snapshot.holders.keys {
+            guard let holder = holder(of: id, in: snapshot) else { continue }
+            if let ownPane, holder.pids.contains(where: { ancestry(of: $0, in: snapshot).contains(ownPane.pid) }) { continue }
+            let info = snapshot.threads[id]
+            var hints: [String] = []
+            if reported == id { hints.append("Last reported by this lane") }
+            if startedWith == id { hints.append("This lane's Codex started with it") }
+            let here = info.map { LaneStatusMatch.normalizedPath($0.folder) == root } ?? false
+            found.append(.init(threadID: id, title: info?.title ?? "Untitled conversation", holder: holder,
+                               hints: hints, inLaneFolder: here))
+        }
+        return found.sorted {
+            if $0.hints.count != $1.hints.count { return $0.hints.count > $1.hints.count }
+            if $0.inLaneFolder != $1.inLaneFolder { return $0.inLaneFolder }
+            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+    }
+
+    /// The thread named by a `resume <id>` argument of the Codex at or under `pid`.
+    static func startedThread(under pid: Int32, in snapshot: CodexHostSnapshot) -> String? {
+        let all = [snapshot.processes[pid]].compactMap { $0 } + descendants(of: pid, in: snapshot)
+        for process in all where isInteractiveCodex(process.command) {
+            let words = process.command.split(separator: " ").map(String.init)
+            if let index = words.firstIndex(of: "resume"), index + 1 < words.count,
+               let id = CodexThreadID.normalized(words[index + 1]) { return id }
+        }
+        return nil
+    }
+
+    // MARK: Plans
+
+    /// What bringing a thread here comes to, decided from a fresh look.
+    enum Plan: Equatable, Sendable {
+        /// Nothing has it open now: continue it here.
+        case resumeHere
+        /// A tmux session holds it: attach this row to that session.
+        case attach(session: String)
+        /// An app holds it: say which, and what to close.
+        case closeApp(name: String, canOpenThere: Bool)
+        /// A single-thread terminal process that shows no activity may be
+        /// asked to end, after confirmation.
+        case endProcess(CodexProcessIdentity, tty: String)
+        /// A terminal process that is busy or cannot be shown idle.
+        case wait(String)
+        /// Nothing is changed, with the plain reason.
+        case refuse(String)
+    }
+
+    /// `locallyEndable`: the holder is on this Mac, where a process may be
+    /// ended. `idleEvidence`: the agent's own record says its turn is over.
+    static func plan(thread: String, snapshot: CodexHostSnapshot, locallyEndable: Bool, idleEvidence: Bool) -> Plan {
+        guard let holder = holder(of: thread, in: snapshot) else { return .resumeHere }
+        switch holder.holder {
+        case .tmux(let session):
+            return .attach(session: session)
+        case .app(let name):
+            return .closeApp(name: name, canOpenThere: name == "ChatGPT" && locallyEndable)
+        case .unknown(let reason):
+            return .refuse("The holder could not be identified. " + reason + " Nothing was changed.")
+        case .terminal(let identity, let tty, let held):
+            if held > 1 { return .refuse("That Codex has \(held) conversations open, so ending it would hit others. Close it yourself.") }
+            guard locallyEndable else {
+                return .refuse("That Codex runs on another Mac (\(tty)). Close it there, then retry.")
+            }
+            switch holder.activity {
+            case .busy(let why): return .wait(why)
+            case .unknown(let why): return .wait("It cannot be shown to be idle. " + why)
+            case .quiet:
+                guard idleEvidence else {
+                    return .wait("Its agent has not reported the turn finished, so it cannot be shown to be idle.")
+                }
+                return .endProcess(identity, tty: tty)
+            }
+        }
+    }
+
+    // MARK: Ending a process
+
+    /// The script that ends `identity` with SIGTERM, only while that process
+    /// still has the same start time and command line, so a reused process
+    /// id is never signalled. Exits 0 when it signalled, 3 when the process
+    /// is not the same one.
+    static func terminateScript(_ identity: CodexProcessIdentity) -> String {
+        let expected = identity.started + " " + identity.command
+        let pid = String(identity.pid)
+        return [
+            "now=$(/bin/ps -o lstart=,command= -p \(pid) 2>/dev/null | tr -s ' ' | sed 's/^ //;s/ $//')",
+            "[ \"$now\" = \(ShellQuote.quote(expected)) ] || exit 3",
+            "/bin/kill -TERM \(pid)",
+        ].joined(separator: "\n")
+    }
+}

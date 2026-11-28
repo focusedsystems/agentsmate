@@ -170,6 +170,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// The terminal shows Claude Code refusing to resume a conversation that
     /// runs in the background, with that session's id.
     var onBackgroundSessionRefusal: ((String) -> Void)?
+    /// Whether to read the screen for Codex's lock screen. Set for Codex lanes.
+    var watchesCodexLock = false
+    /// The terminal shows Codex's lock screen: the conversation is open in
+    /// another app. Bring Session Here is offered while it does.
+    @Published public internal(set) var showsCodexLock = false
     private var poll: CadenceTimer?
 
     /// Whether the row is on screen.
@@ -442,6 +447,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         view.shortcutResolver = { [weak self] event in self?.shortcutResolver?(event) }
         view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) ?? false }
         view.onBackgroundSessionRefusal = { [weak self] id in self?.onBackgroundSessionRefusal?(id) }
+        showsCodexLock = false
+        if watchesCodexLock {
+            view.onCodexLockChange = { [weak self] shown in self?.showsCodexLock = shown }
+        }
         view.onOutput = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -588,6 +597,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         if isAttached { view.terminate() }
         view.removeInputHandling()
         if isStarted { hasExited = true }
+        showsCodexLock = false
     }
 
     // MARK: LocalProcessTerminalViewDelegate
@@ -617,6 +627,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
             // A late notice from a view already replaced is not this one's.
             guard ended == ObjectIdentifier(self.view) else { return }
             self.hasExited = true
+            self.showsCodexLock = false
             self.poll?.invalidate()
             self.poll = nil
         }

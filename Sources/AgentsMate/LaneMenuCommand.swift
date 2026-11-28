@@ -5,7 +5,7 @@ import AppKit
 /// shortcut and action serves the row's contextual menu and the menu bar's
 /// Agent menu, so both list the same thing in every app.
 public enum LaneMenuCommand: String, CaseIterable, Sendable {
-    case open, reattach, resume, resumeHere, resumeSession, switchToClaude, switchToCodex, detach, message, markRead
+    case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, switchToClaude, switchToCodex, detach, message, markRead
     case changeIcon, rename, automaticName, pin
     case close, stop
     case copyBranch, copyPath, copySummary, copyLastPrompt, showInFinder, copySessionName
@@ -20,6 +20,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .resume: "Resume"
         case .resumeHere: "Resume Here (Stop Background)"
         case .resumeSession: "Resume Session…"
+        case .bringSessionHere: "Bring Session Here…"
         // Both sit at the top of the Switch Agent submenu.
         case .switchToClaude: "Claude"
         case .switchToCodex: "Codex"
@@ -67,6 +68,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .resume: "Continue this stopped session's conversation in this pane"
         case .resumeHere: "Stop the background session, then continue its conversation in this pane"
         case .resumeSession: "Choose a conversation from this lane's folder: a running one is attached, a stopped one resumes in a new row"
+        case .bringSessionHere: "This conversation is open in another app. Find who has it and move it into this row, without stopping anything unasked"
         case .switchToClaude, .switchToCodex:
             "Run this lane on the other agent. The session it was on keeps running."
         case .reattach:
@@ -126,6 +128,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var canResume = false
     /// Resume Session… has a Claude to list this lane's folder with.
     public var canResumeSession = false
+    /// A Codex lane is on the lock screen: its conversation is open elsewhere.
+    public var canBringSession = false
     /// The lane's session outlives its terminal, so closing or detaching leaves it running.
     public var keepsRunningWhenDetached = true
     public var hasReopenChoices = false
@@ -162,6 +166,7 @@ public enum LaneMenuPlan {
         if !s.isDetached { items.append(.command(.reattach)) }
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
         if s.canResumeSession { items.append(.command(.resumeSession)) }
+        if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items += [.command(.detach), .divider]
 
         items.append(.command(.message))
@@ -204,6 +209,7 @@ public enum LaneMenuPlan {
         var items: [LaneMenuItem] = [.command(.reattach)]
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
         if s.canResumeSession { items.append(.command(.resumeSession)) }
+        if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.submenu(.adopt))
         if s.canMerge { items.append(.submenu(.mergeInto)) }
         items += [.divider, .command(.close), .command(.stop), .divider]
@@ -241,6 +247,7 @@ extension AgentLaneStore {
         state.canStop = canStop(lane.id)
         state.canResume = canResumeBackground(lane.id)
         state.canResumeSession = canResumeSession(lane.id)
+        state.canBringSession = canBringSession(lane.id)
         state.keepsRunningWhenDetached = session.backend.keepsRunningWhenDetached
         state.hasReopenChoices = !configuration.reopenChoices.isEmpty
         state.hasRunOnHosts = !runOnHosts(for: lane.id).isEmpty
@@ -271,6 +278,7 @@ extension AgentLaneStore {
         case .resume: return !isBackgroundLive(id)
         case .resumeHere: return isBackgroundLive(id)
         case .resumeSession: return canResumeSession(id)
+        case .bringSessionHere: return canBringSession(id)
         // Detaching a lane whose session ends with its terminal would end it.
         case .switchToClaude: return canSwitch(id, to: .claude)
         case .switchToCodex: return canSwitch(id, to: .codex)
@@ -291,6 +299,7 @@ extension AgentLaneStore {
         case .resume: resumeBackground(lane.id, stoppingBackground: false)
         case .resumeHere: resumeBackground(lane.id, stoppingBackground: true)
         case .resumeSession: chooseSessionToResume(in: lane.id)
+        case .bringSessionHere: startBringSession(lane.id)
         case .switchToClaude: switchAgent(lane.id, to: .claude)
         case .switchToCodex: switchAgent(lane.id, to: .codex)
         case .detach: detach(lane.id)
