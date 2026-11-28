@@ -1,312 +1,334 @@
 import Foundation
 import Darwin
+import SystemConfiguration
 
-/// Which Mac a terminal's program runs on.
+/// Which Mac a terminal's program runs on, as far as it can be proven.
 ///
-/// There are three answers, and the third is never the first: a lane that
-/// cannot be placed is `unknown`, not "this Mac". Anything that sends data to
-/// a Mac, or lets one Mac's clipboard be read, acts on `thisMac` or
-/// `otherMac` only.
+/// The answer is unknown unless every fact needed is positively there. A
+/// lane that cannot be placed is `unknown`, never "this Mac". Anything that
+/// sends data to a Mac, or lets one Mac's clipboard be read, acts on
+/// `thisMac` or `otherMac` only, and gets them from
+/// ``RunLocationResolver/decide(_:hint:hosts:)`` and nowhere else.
 public enum RunLocation: Equatable, Sendable {
     case thisMac
-    /// A known other Mac, by its name in the hosts registry, or by the ssh
-    /// destination the app itself launched.
+    /// A known other Mac, by its name in the hosts registry.
     case otherMac(String)
     case unknown
 }
 
-/// What a launch says about where its program runs, set by the code that
-/// builds the command. `inspect` means the command may start something else
-/// (a wrapper script), so the running processes decide.
+/// What the code that built a launch says about the program it starts. The
+/// resolver only ever checks this against the live processes; it never
+/// takes it on trust. `inspect` stands for everything the app cannot vouch
+/// for, wrapper scripts included, and is always unknown.
 public enum LaunchLocation: Equatable, Sendable {
-    /// The app's own `ssh` to this destination replaces the shell.
-    case otherMac(String)
     case inspect
+    /// The app's own `ssh` replaced the shell. `arguments` is exactly argv
+    /// after argv[0]; `destination` must be a bare alias of one registry entry.
+    case ownSSH(executable: String, arguments: [String], destination: String)
+    /// A program that runs on this Mac: the foreground job's leader is one of
+    /// `programs` (by the file it really runs), or with none, `shell` itself.
+    case local(programs: [String], shell: String)
+    /// A local tmux client attached to `session` as exactly
+    /// `[tmux, attach-session, -t, =session]`, whose active pane's root is a
+    /// shell or one of `programs`.
+    case localTmux(session: String, tmux: String, programs: [String])
 }
 
-/// One process, as the resolver needs it.
-public struct ProcessEntry: Equatable, Sendable {
+/// One process, with what was read about it.
+public struct ProcessFact: Equatable, Sendable {
     public var pid: pid_t
     public var parent: pid_t
     public var group: pid_t
-    /// The path the process was started from.
-    public var executable: String
-    /// argv, including argv[0].
+    /// Microseconds since the epoch; 0 when it could not be read.
+    public var start: Int64
+    /// Whether it has a controlling terminal.
+    public var hasTerminal: Bool
+    /// The file it really runs, from the kernel.
+    public var path: String
+    /// argv, with argv[0] non-empty and consistent with the executable.
     public var arguments: [String]
 
-    public init(pid: pid_t, parent: pid_t, group: pid_t, executable: String, arguments: [String]) {
+    public init(pid: pid_t, parent: pid_t, group: pid_t, start: Int64 = 1, hasTerminal: Bool = true, path: String,
+                arguments: [String]) {
         self.pid = pid
         self.parent = parent
         self.group = group
-        self.executable = executable
+        self.start = start
+        self.hasTerminal = hasTerminal
+        self.path = path
         self.arguments = arguments
     }
 
-    var name: String { (executable as NSString).lastPathComponent }
+    var name: String { (path as NSString).lastPathComponent }
+    var argv0Name: String { ((arguments.first ?? "") as NSString).lastPathComponent }
 }
 
-/// The names this Mac answers to and the other Macs the registry lists.
+/// What was captured about one terminal, all of it from one consistent look.
+public struct TerminalFacts: Equatable, Sendable {
+    public var app: pid_t
+    public var shell: pid_t
+    /// The shell's start time when the lane was launched.
+    public var shellStart: Int64?
+    public var foreground: pid_t
+    /// The shell and everything under it.
+    public var processes: [ProcessFact]
+    /// The active pane of the tmux session a tmux client is attached to.
+    public var pane: PaneFacts?
+
+    public init(app: pid_t, shell: pid_t, shellStart: Int64?, foreground: pid_t, processes: [ProcessFact], pane: PaneFacts? = nil) {
+        self.app = app
+        self.shell = shell
+        self.shellStart = shellStart
+        self.foreground = foreground
+        self.processes = processes
+        self.pane = pane
+    }
+}
+
+public struct PaneFacts: Equatable, Sendable {
+    public var session: String
+    /// The pane's own process and everything under it.
+    public var processes: [ProcessFact]
+    public var root: pid_t
+
+    public init(session: String, root: pid_t, processes: [ProcessFact]) {
+        self.session = session
+        self.root = root
+        self.processes = processes
+    }
+}
+
+/// This Mac's identity and the registry, and nothing else: no DNS names, no
+/// shortened names. Any name two entries share is not trusted.
 public struct HostIdentity: Equatable, Sendable {
-    /// Lower-cased names of this Mac, including its registry name.
+    /// This Mac's names: the registry's `self` and the locally set LocalHostName.
     public var thisMac: Set<String>
-    /// The other Macs and machines the registry lists, by exact name.
+    /// The registry's hosts, by exact name.
     public var registry: [String]
 
-    public init(thisMac: Set<String>, registry: [String]) {
-        self.thisMac = Set(thisMac.map { $0.lowercased() })
+    public init(thisMac: [String], registry: [String]) {
+        self.thisMac = Set(thisMac.filter { !$0.isEmpty }.map { $0.lowercased() })
         self.registry = registry
     }
 
-    /// From the registry files and this Mac's own names. Reads files; call
-    /// off the main thread.
+    /// Reads the registry files and the system's LocalHostName; call off the main thread.
     public static func current() -> HostIdentity {
         let registry = AgentHosts.load()
-        return HostIdentity(thisMac: AgentHosts.thisMacNames.union(registry.map { [$0.selfName] } ?? []),
-                            registry: registry?.hosts.map(\.name) ?? [])
+        let local = SCDynamicStoreCopyLocalHostName(nil) as String?
+        return HostIdentity(thisMac: [registry?.selfName, local].compactMap { $0 }, registry: registry?.hosts.map(\.name) ?? [])
     }
 
-    /// Where an ssh destination is: this Mac for one of its own names, the
-    /// registry entry's name for a bare alias that matches exactly one
-    /// entry, nil for anything else.
-    func place(alias: String) -> RunLocation? {
-        if thisMac.contains(alias.lowercased()) { return .thisMac }
-        let matches = registry.filter { $0 == alias }
-        return matches.count == 1 ? .otherMac(matches[0]) : nil
-    }
-
-    /// Where the destination of an ssh the app launched is. A user prefix is
-    /// dropped; a destination that is not this Mac stays as given.
-    func place(destination: String) -> RunLocation {
-        let bare = destination.split(separator: "@").last.map(String.init) ?? destination
-        if thisMac.contains(bare.lowercased()) { return .thisMac }
-        return .otherMac(destination)
+    /// The other Mac a bare alias names: exactly one registry entry matches,
+    /// no other entry matches it ignoring case, and it is not one of this
+    /// Mac's names. Nil otherwise.
+    func otherMac(alias: String) -> String? {
+        guard AgentHosts.isValidName(alias), !thisMac.contains(alias.lowercased()) else { return nil }
+        let same = registry.filter { $0.lowercased() == alias.lowercased() }
+        guard same.count == 1, same[0] == alias else { return nil }
+        return alias
     }
 }
 
-/// A strict reading of an ssh command line. Anything it does not fully
-/// understand is rejected, because the destination is only worth trusting
-/// when nothing else on the line can change where the connection ends up.
-public enum SSHInvocation {
-    public struct Parsed: Equatable, Sendable {
-        public var destination: String
-        public var hasRemoteCommand: Bool
-        /// Whether ssh asks for a terminal: -t, or no command and no -T.
-        public var interactive: Bool
-        /// The words of the remote command, for a nested hop check.
-        public var remoteCommand: [String]
-    }
-
-    private static let plainFlags = Set("46AaCgKkNnqsvXxYy")
-    /// `-o` keys that cannot change the destination or run something.
-    private static let safeOptions: Set<String> = [
-        "connecttimeout", "batchmode", "serveraliveinterval", "serveralivecountmax", "requesttty",
-        "loglevel", "forwardagent", "stricthostkeychecking", "tcpkeepalive", "connectionattempts",
-        "controlmaster", "controlpath", "controlpersist", "user", "compression", "identitiesonly",
-    ]
-
-    /// `arguments` is the whole argv, `ssh` first. Nil for anything
-    /// ambiguous: `-J`, `-W`, `-F`, `-p`, forwards, `ProxyCommand`,
-    /// `HostName`, an unknown option, a missing destination, or a
-    /// destination that is not a bare alias (`user@host` is not accepted).
-    public static func parse(_ arguments: [String]) -> Parsed? {
-        guard arguments.count >= 2 else { return nil }
-        var i = 1
-        var destination: String?
-        var tty = false, noTTY = false
-        var command: [String] = []
-        var optionsEnded = false
-        while i < arguments.count {
-            let word = arguments[i]
-            if destination != nil, optionsEnded || !isOption(word) {
-                command = Array(arguments[i...])
-                break
-            }
-            if word == "--" {
-                optionsEnded = true
-                i += 1
-                continue
-            }
-            if !optionsEnded, isOption(word) {
-                let flags = Array(word.dropFirst())
-                var k = 0
-                while k < flags.count {
-                    let flag = flags[k]
-                    if flag == "t" { tty = true }
-                    else if flag == "T" { noTTY = true }
-                    else if plainFlags.contains(flag) {}
-                    else if flag == "o" || flag == "i" || flag == "l" {
-                        let attached = String(flags[(k + 1)...])
-                        let value: String
-                        if attached.isEmpty {
-                            i += 1
-                            guard i < arguments.count else { return nil }
-                            value = arguments[i]
-                        } else {
-                            value = attached
-                        }
-                        if flag == "o", !acceptsOption(value) { return nil }
-                        k = flags.count
-                        continue
-                    } else {
-                        return nil
-                    }
-                    k += 1
-                }
-                i += 1
-                continue
-            }
-            destination = word
-            i += 1
-        }
-        guard let destination, AgentHosts.isValidName(destination) else { return nil }
-        return Parsed(destination: destination, hasRemoteCommand: !command.isEmpty,
-                      interactive: !noTTY && (tty || command.isEmpty), remoteCommand: command)
-    }
-
-    private static func isOption(_ word: String) -> Bool { word.count > 1 && word.hasPrefix("-") }
-
-    private static func acceptsOption(_ value: String) -> Bool {
-        let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
-        let key = parts.first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-        guard parts.count == 2 || value.contains(" ") else { return false }
-        return safeOptions.contains(key.split(separator: " ").first.map(String.init) ?? key)
-    }
-}
-
-/// Works out where a terminal's program runs from what is running under it.
+/// The one function that places a terminal's program. Everything defaults to
+/// unknown.
 public enum RunLocationResolver {
-    /// Programs that carry a terminal to another machine other than ssh. A
-    /// terminal with one of these in front is not on this Mac.
-    static let otherTransports: Set<String> = [
-        "mosh", "mosh-client", "mosh-server", "et", "etclient", "autossh", "telnet", "rlogin", "rsh",
-        "nc", "ncat", "socat", "tailscale", "sshpass", "ssh-agent-proxy",
+    /// Programs that carry a terminal to another machine.
+    static let transports: Set<String> = [
+        "ssh", "mosh", "mosh-client", "mosh-server", "et", "etclient", "autossh", "telnet", "rlogin", "rsh",
+        "nc", "ncat", "socat", "tailscale", "sshpass", "scp", "sftp",
     ]
+    static let shells: Set<String> = ["zsh", "bash", "sh", "dash", "fish"]
 
-    /// - Parameters:
-    ///   - shell: the process the terminal started.
-    ///   - foreground: the terminal's foreground process group, nil when unreadable.
-    ///   - processes: that process and everything under it.
-    public static func resolve(shell: pid_t, foreground: pid_t?, processes: [ProcessEntry],
-                               hosts: HostIdentity) -> RunLocation {
-        guard shell > 0, let foreground, foreground > 0 else { return .unknown }
-        let tree = descendants(of: shell, in: processes)
-        let front = tree.filter { $0.group == foreground }
-        guard !front.isEmpty else { return .unknown }
-        if front.contains(where: { otherTransports.contains($0.name) }) { return .unknown }
-        let ssh = front.filter { $0.name == "ssh" }
-        // A background ssh (a helper, a control master) is not the program
-        // on this terminal, but one with a ProxyCommand is a child of an
-        // ssh in front, which is checked below.
-        guard !ssh.isEmpty else { return .thisMac }
-        guard ssh.count == 1, let only = ssh.first else { return .unknown }
-        // Nested or helper processes under the ssh: ProxyCommand, a second hop.
-        guard !processes.contains(where: { $0.parent == only.pid }) else { return .unknown }
-        guard let parsed = SSHInvocation.parse(only.arguments), parsed.interactive else { return .unknown }
-        // A hop started by the remote command: the program is not on the destination.
-        if parsed.remoteCommand.contains(where: { word in
-            word.split(whereSeparator: { " ;|&()\"'".contains($0) })
-                .contains { ["ssh", "mosh", "mosh-client", "telnet"].contains(($0 as NSString).lastPathComponent) }
-        }) { return .unknown }
-        return hosts.place(alias: parsed.destination) ?? .unknown
+    public static func decide(_ facts: TerminalFacts, hint: LaunchLocation, hosts: HostIdentity) -> RunLocation {
+        guard facts.shell > 0, facts.foreground > 0, facts.app > 0, let shell = facts.processes.first(where: { $0.pid == facts.shell }),
+              let start = facts.shellStart, start != 0, shell.start == start,
+              shell.parent == facts.app, shell.arguments.first?.isEmpty == false,
+              facts.processes.allSatisfy({ !$0.path.isEmpty && $0.arguments.first?.isEmpty == false }) else { return .unknown }
+        switch hint {
+        case .inspect:
+            return .unknown
+        case .ownSSH(let executable, let arguments, let destination):
+            guard facts.processes.count == 1, shell.group == facts.foreground, shell.name == "ssh",
+                  shell.arguments == [executable] + arguments,
+                  let name = hosts.otherMac(alias: destination) else { return .unknown }
+            return .otherMac(name)
+        case .local(let programs, let shellName):
+            guard noTransport(facts.processes), let leader = facts.processes.first(where: { $0.pid == facts.foreground }),
+                  leader.group == facts.foreground else { return .unknown }
+            if programs.isEmpty {
+                guard leader.pid == facts.shell, leader.name == shellName, shells.contains(leader.name) else { return .unknown }
+            } else {
+                guard programs.contains(leader.name), leader.pid == facts.shell || leader.parent == facts.shell else { return .unknown }
+            }
+            return .thisMac
+        case .localTmux(let session, let tmux, let programs):
+            guard noTransport(facts.processes), let leader = facts.processes.first(where: { $0.pid == facts.foreground }),
+                  leader.group == facts.foreground, leader.name == (tmux as NSString).lastPathComponent,
+                  leader.arguments == [tmux, "attach-session", "-t", "=" + session],
+                  leader.pid == facts.shell || leader.parent == facts.shell,
+                  let pane = facts.pane, pane.session == session, noTransport(pane.processes),
+                  let root = pane.processes.first(where: { $0.pid == pane.root }),
+                  shells.contains(root.name) || programs.contains(root.name) else { return .unknown }
+            return .thisMac
+        }
     }
 
-    static func descendants(of root: pid_t, in processes: [ProcessEntry]) -> [ProcessEntry] {
-        var wanted: Set<pid_t> = [root]
-        var grew = true
-        while grew {
-            grew = false
-            for process in processes where wanted.contains(process.parent) && wanted.insert(process.pid).inserted { grew = true }
-        }
-        return processes.filter { wanted.contains($0.pid) }
-    }
-
-    /// The answer for a launch: its own ssh destination when it says one,
-    /// else what the running processes show.
-    public static func resolve(hint: LaunchLocation, shell: pid_t, foreground: pid_t?, processes: [ProcessEntry],
-                               hosts: HostIdentity) -> RunLocation {
-        if case .otherMac(let destination) = hint {
-            // The app's own ssh replaced the shell. If it has ended and the
-            // shell came back, the processes say so.
-            let place = hosts.place(destination: destination)
-            guard place != .thisMac else { return .thisMac }
-            let tree = descendants(of: shell, in: processes)
-            let live = tree.contains { $0.name == "ssh" && ($0.group == foreground) }
-            return live ? place : .unknown
-        }
-        return resolve(shell: shell, foreground: foreground, processes: processes, hosts: hosts)
+    /// No process with a terminal, anywhere in the tree, is ssh or another
+    /// transport, by the file it runs or by its argv[0].
+    static func noTransport(_ processes: [ProcessFact]) -> Bool {
+        !processes.contains { $0.hasTerminal && (transports.contains($0.name) || transports.contains($0.argv0Name)) }
     }
 }
 
-/// Reads the process table natively, off the main thread, with a short cache
-/// so several lanes asking in the same moment share one listing.
-public final class ProcessTable: @unchecked Sendable {
-    public static let shared = ProcessTable()
+/// Native reading of the process table, strict about every step. Anything
+/// that cannot be read, or changes while it is read, gives nil.
+public enum ProcessProbe {
+    struct Row: Equatable {
+        var pid: pid_t, parent: pid_t, group: pid_t, start: Int64, tty: Int32
+    }
 
-    struct Basic { var pid: pid_t; var parent: pid_t; var group: pid_t }
+    /// Every process, from the kernel, in a buffer sized to the table and
+    /// retried if the table grew. Nil when the listing could not be completed.
+    static func listAll() -> [Row]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        for _ in 0..<6 {
+            var size = 0
+            guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+            size += size / 4 + MemoryLayout<kinfo_proc>.stride * 16
+            var buffer = [UInt8](repeating: 0, count: size)
+            let status = buffer.withUnsafeMutableBytes { sysctl(&mib, 4, $0.baseAddress, &size, nil, 0) }
+            if status != 0 {
+                if errno == ENOMEM { continue }
+                return nil
+            }
+            let stride = MemoryLayout<kinfo_proc>.stride
+            guard size % stride == 0 else { return nil }
+            var rows: [Row] = []
+            buffer.withUnsafeBytes { raw in
+                for i in 0..<(size / stride) {
+                    let info = raw.load(fromByteOffset: i * stride, as: kinfo_proc.self)
+                    let start = Int64(info.kp_proc.p_starttime.tv_sec) * 1_000_000 + Int64(info.kp_proc.p_starttime.tv_usec)
+                    rows.append(Row(pid: info.kp_proc.p_pid, parent: info.kp_eproc.e_ppid, group: info.kp_eproc.e_pgid,
+                                    start: start, tty: Int32(bitPattern: UInt32(bitPattern: info.kp_eproc.e_tdev))))
+                }
+            }
+            return rows
+        }
+        return nil
+    }
 
-    private let lock = NSLock()
-    private var cached: (at: Date, rows: [Basic])?
-    private let maximumAge: TimeInterval = 1.5
-
-    /// `root` and everything under it, with arguments. Empty when it is gone.
-    public func tree(of root: pid_t) -> [ProcessEntry] {
-        let rows = basicRows()
+    static func tree(of root: pid_t, in rows: [Row]) -> [Row] {
         var wanted: Set<pid_t> = [root]
         var grew = true
         while grew {
             grew = false
-            for row in rows where wanted.contains(row.parent) && wanted.insert(row.pid).inserted { grew = true }
+            for row in rows where wanted.contains(row.parent) && row.pid != row.parent && wanted.insert(row.pid).inserted { grew = true }
         }
-        return rows.filter { wanted.contains($0.pid) }.compactMap { row in
-            guard let (executable, arguments) = Self.arguments(of: row.pid) else { return nil }
-            return ProcessEntry(pid: row.pid, parent: row.parent, group: row.group, executable: executable, arguments: arguments)
-        }
+        return rows.filter { wanted.contains($0.pid) }
     }
 
-    private func basicRows() -> [Basic] {
-        lock.lock(); defer { lock.unlock() }
-        if let cached, Date().timeIntervalSince(cached.at) < maximumAge { return cached.rows }
-        var pids = [pid_t](repeating: 0, count: 4096)
-        let bytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        let count = max(0, min(Int(bytes), pids.count))
-        var rows: [Basic] = []
-        for pid in pids.prefix(count) where pid > 0 {
-            var info = proc_bsdinfo()
-            let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
-            guard size == Int32(MemoryLayout<proc_bsdinfo>.size) else { continue }
-            rows.append(Basic(pid: pid, parent: pid_t(info.pbi_ppid), group: pid_t(info.pbi_pgid)))
-        }
-        cached = (Date(), rows)
-        return rows
+    static func realPath(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(cString: buffer)
     }
 
-    /// The executable path and argv of a process, from KERN_PROCARGS2.
-    static func arguments(of pid: pid_t) -> (String, [String])? {
+    /// Reads one process's facts. Nil unless the path and every argv string
+    /// could be read completely.
+    static func fact(_ row: Row) -> ProcessFact? {
+        guard let path = realPath(row.pid), !path.isEmpty, let arguments = arguments(of: row.pid, executableName: (path as NSString).lastPathComponent) else {
+            return nil
+        }
+        return ProcessFact(pid: row.pid, parent: row.parent, group: row.group, start: row.start,
+                           hasTerminal: row.tty != -1 && row.tty != 0, path: path, arguments: arguments)
+    }
+
+    static func arguments(of pid: pid_t, executableName: String) -> [String]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4, size < 1 << 20 else { return nil }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4, size < 4 << 20 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
-        return parseProcessArguments(Array(buffer.prefix(size)))
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size <= buffer.count else { return nil }
+        return parseArguments(Array(buffer.prefix(size)), executableName: executableName)
     }
 
-    static func parseProcessArguments(_ buffer: [UInt8]) -> (String, [String])? {
-        guard buffer.count > 4 else { return nil }
-        let argc = Int(buffer[0]) | Int(buffer[1]) << 8 | Int(buffer[2]) << 16 | Int(buffer[3]) << 24
+    /// The kernel's layout: argc (a native Int32), the executable path and
+    /// NUL padding, argc NUL-terminated strings, then the environment. An
+    /// empty argv[0] cannot be told from the padding, so it is refused, as is
+    /// an argv[0] that does not name the executable (a leading `-` marks a
+    /// login shell), a count that does not fit, or an environment that is not
+    /// all `NAME=value` strings.
+    static func parseArguments(_ buffer: [UInt8], executableName: String) -> [String]? {
+        guard buffer.count > 8 else { return nil }
+        let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
+        guard argc > 0, argc <= 4096 else { return nil }
         var i = 4
-        func string() -> String {
+        func string() -> String? {
+            guard i < buffer.count else { return nil }
             var end = i
             while end < buffer.count, buffer[end] != 0 { end += 1 }
-            defer { i = end }
-            return String(decoding: buffer[i..<end], as: UTF8.self)
+            guard end < buffer.count else { return nil }
+            defer { i = end + 1 }
+            return String(validatingUTF8: Array(buffer[i..<end]).map { CChar(bitPattern: $0) } + [0])
         }
-        let executable = string()
+        guard let exec = string(), !exec.isEmpty else { return nil }
         while i < buffer.count, buffer[i] == 0 { i += 1 }
         var arguments: [String] = []
-        while arguments.count < argc, i < buffer.count {
-            arguments.append(string())
-            i += 1
+        while arguments.count < argc {
+            guard let next = string() else { return nil }
+            arguments.append(next)
         }
-        return (executable, arguments)
+        guard let first = arguments.first, !first.isEmpty else { return nil }
+        let name = (first as NSString).lastPathComponent
+        let wanted = executableName
+        guard name == wanted || name.hasPrefix("-") && String(name.dropFirst()) == wanted || name == (exec as NSString).lastPathComponent else { return nil }
+        while i < buffer.count {
+            guard let variable = string() else { return nil }
+            if variable.isEmpty { continue }
+            guard let equals = variable.firstIndex(of: "="), equals != variable.startIndex else { return nil }
+        }
+        return arguments
+    }
+
+    /// One consistent capture of a terminal: the foreground group read
+    /// before and after, the process table listed twice, every process's
+    /// pid, parent, group and start time the same across both and around
+    /// each argv read. Nil if anything differs, cannot be read, or the
+    /// processes' count changes. Not cached.
+    static func capture(shell: pid_t, shellStart: Int64?, foreground: () -> pid_t?, hint: LaunchLocation,
+                        paneRoot: (String) -> pid_t? = { _ in nil }) -> TerminalFacts? {
+        guard shell > 0, let before = foreground(), before > 0, let first = listAll() else { return nil }
+        let mine = tree(of: shell, in: first)
+        guard mine.contains(where: { $0.pid == shell }), mine.count <= 512 else { return nil }
+        var facts: [ProcessFact] = []
+        for row in mine {
+            guard let fact = fact(row) else { return nil }
+            facts.append(fact)
+        }
+        var pane: PaneFacts?
+        var paneRows: [Row] = []
+        if case .localTmux(let session, _, _) = hint, let root = paneRoot(session), root > 0 {
+            paneRows = tree(of: root, in: first)
+            guard paneRows.contains(where: { $0.pid == root }), paneRows.count <= 512 else { return nil }
+            var paneFacts: [ProcessFact] = []
+            for row in paneRows {
+                guard let fact = fact(row) else { return nil }
+                paneFacts.append(fact)
+            }
+            pane = PaneFacts(session: session, root: root, processes: paneFacts)
+        }
+        guard let second = listAll(), foreground() == before else { return nil }
+        for row in mine + paneRows {
+            guard let again = second.first(where: { $0.pid == row.pid }), again == row else { return nil }
+        }
+        guard tree(of: shell, in: second) == mine else { return nil }
+        if let pane, tree(of: pane.root, in: second) != paneRows { return nil }
+        return TerminalFacts(app: getpid(), shell: shell, shellStart: shellStart, foreground: before, processes: facts, pane: pane)
+    }
+
+    /// The start time of a process, for tying a terminal to its launch.
+    static func startTime(of pid: pid_t) -> Int64? {
+        listAll()?.first { $0.pid == pid }?.start
     }
 }
