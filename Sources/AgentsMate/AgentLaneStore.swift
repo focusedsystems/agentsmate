@@ -525,7 +525,12 @@ public final class AgentLaneStore: ObservableObject {
             // them; the app's own saveRestore() records what was open.
             MainActor.assumeIsolated { self?.freezeRestore() }
         }
+        publishRateMonitor.watch(store: objectWillChange, headerEdge: sidebarHeader.objectWillChange)
     }
+
+    /// Counts this store's publishes and the header edge's, and logs counts when either stays high.
+    /// See ``PublishRateMonitor``. Held here so it ends with the store.
+    let publishRateMonitor = PublishRateMonitor()
 
     private var terminationObserver: NSObjectProtocol?
     /// Watches for ``LaneRequest``s from other processes.
