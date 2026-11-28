@@ -67,6 +67,26 @@ public enum LaunchLine {
     /// puts on PATH. An app started by launchd has a bare PATH, so the
     /// folders are checked directly. An empty command (the shell) always is.
     public static func isInstalled(_ command: String, home: String = NSHomeDirectory()) -> Bool {
+        let key = home + "\u{0}" + command
+        installedLock.lock()
+        if let known = installedCache[key], Date().timeIntervalSince(known.at) < 30 {
+            installedLock.unlock()
+            return known.value
+        }
+        installedLock.unlock()
+        let value = checkInstalled(command, home: home)
+        installedLock.lock()
+        installedCache[key] = (value, Date())
+        installedLock.unlock()
+        return value
+    }
+
+    /// Lane menus ask on every redraw; a filesystem check per row per frame
+    /// adds up, so answers are reused for 30 seconds.
+    nonisolated(unsafe) private static var installedCache: [String: (value: Bool, at: Date)] = [:]
+    private static let installedLock = NSLock()
+
+    private static func checkInstalled(_ command: String, home: String) -> Bool {
         guard let program = command.split(separator: " ").first.map(String.init) else { return true }
         if program.contains("/") { return FileManager.default.isExecutableFile(atPath: (program as NSString).expandingTildeInPath) }
         let folders = ["\(home)/.local/bin", "\(home)/bin", "\(home)/.npm-global/bin", "\(home)/.claude/local",

@@ -90,7 +90,13 @@ public struct AgentHosts: Equatable, Sendable {
 
     /// The names this Mac answers to: its host name and that name without
     /// its domain, and its user-facing name.
-    public static var thisMacNames: Set<String> {
+    ///
+    /// Worked out once per launch. `Host.current()` resolves names over the
+    /// network and can take seconds, and lane rows ask for this on every
+    /// redraw, so computing it each time froze the window.
+    public static let thisMacNames: Set<String> = computeThisMacNames()
+
+    private static func computeThisMacNames() -> Set<String> {
         var names: Set<String> = []
         for raw in [ProcessInfo.processInfo.hostName, Foundation.Host.current().localizedName ?? ""] where !raw.isEmpty {
             names.insert(raw)
