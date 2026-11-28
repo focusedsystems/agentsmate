@@ -1,0 +1,422 @@
+import XCTest
+@testable import AgentsMate
+
+private let base = Date(timeIntervalSince1970: 1_800_000_000)
+private let ident = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000)!
+
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = base
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+@MainActor
+final class FakeHost: OpenLaneHost {
+    var rows: [OpenLaneRow] = []
+    var outOfScope: Set<String> = []
+    var hasUnsentText = false
+    var isLoadingRows = false
+    var reopensLanes = true
+    var attached: [String] = []
+    var closedViews: [String] = []
+    var selections: [String] = []
+    var rowReads = 0
+    var closeResult = true
+    var selectResult = true
+    /// Called inside closeView / selectLane, as a store whose own hooks fire would.
+    var duringClose: ((String, OpenLaneOperation) -> Void)?
+    var duringSelect: ((String, OpenLaneOperation) -> Void)?
+    func openLaneRows() -> [OpenLaneRow] { rowReads += 1; return rows }
+    func openLaneKey(forLane id: String) -> OpenLaneKey? { rows.first { $0.laneID == id }?.key }
+    func laneIsInScope(_ id: String) -> Bool { !outOfScope.contains(id) }
+    func attachInBackground(laneID: String, line: String, operation: OpenLaneOperation) async -> AttachResult {
+        attached.append(laneID)
+        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true }
+        return .attached
+    }
+    func closeView(laneID: String, operation: OpenLaneOperation) -> Bool {
+        duringClose?(laneID, operation)
+        guard closeResult else { return false }
+        closedViews.append(laneID)
+        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = false }
+        return true
+    }
+    func selectLane(_ id: String, operation: OpenLaneOperation) -> Bool {
+        duringSelect?(id, operation)
+        guard selectResult else { return false }
+        selections.append(id)
+        return true
+    }
+}
+
+/// A probe the test holds shut until it says so, and that can run a change at the moment it answers.
+actor GatedProbe: SessionProbe {
+    private var answer: SessionLiveness
+    private var gates: [CheckedContinuation<Void, Never>] = []
+    private(set) var asked = 0
+    private var held = false
+    private var afterAnswer: (@Sendable () async -> Void)?
+    init(_ answer: SessionLiveness) { self.answer = answer }
+    func hold() { held = true }
+    func onAnswer(_ body: @escaping @Sendable () async -> Void) { afterAnswer = body }
+    func release() { held = false; let waiting = gates; gates = []; waiting.forEach { $0.resume() } }
+    func liveness(kind: String, host: String, session: String) async -> SessionLiveness {
+        asked += 1
+        if held { await withCheckedContinuation { gates.append($0) } }
+        if let afterAnswer { await afterAnswer() }
+        return answer
+    }
+    /// Waits up to two seconds, so a check that never starts fails the test instead of hanging it.
+    func waitUntilAsked(_ n: Int) async {
+        for _ in 0..<2000 where asked < n { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+}
+
+final class SharedHub: @unchecked Sendable {
+    let transport = FakeHub()
+    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome) {
+        { [transport] replica, now in
+            var copy = replica
+            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now)
+            return (copy.set, outcome)
+        }
+    }
+}
+
+@MainActor
+final class OpenLaneCoordinatorTests: XCTestCase {
+    let clock = TestClock()
+
+    override func setUp() {
+        OpenLaneSync.recordingEnabled = true
+        OpenLaneSync.automaticOpeningEnabled = true
+        OpenLaneSync.automaticKinds = ["tmux"]
+    }
+    override func tearDown() {
+        OpenLaneSync.recordingEnabled = false
+        OpenLaneSync.automaticOpeningEnabled = false
+        OpenLaneSync.automaticKinds = []
+    }
+
+    private func key(_ s: String) -> OpenLaneKey { laneKey(s) }
+    private func row(_ s: String, attached: Bool) -> OpenLaneRow { OpenLaneRow(key: key(s), laneID: "L-" + s, isAttached: attached) }
+
+    private func mac(_ actor: String, hub: SharedHub, host: FakeHost, probe: (any SessionProbe)? = nil,
+                     live: [String] = []) -> OpenLaneCoordinator {
+        let probe = probe ?? FakeProbe(answers: Dictionary(uniqueKeysWithValues: live.map { ($0, SessionLiveness.live(ident)) }))
+        let clock = self.clock
+        return OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: actor)!, probe: probe, thisMac: ["hub-mac"],
+                                   now: { clock.now }, syncIO: hub.io(cache: MemoryCache()))
+    }
+
+    /// Desktop opens `names`; the laptop synced and is ready to be caught up, with its rows not attached.
+    private func pair(_ names: [String], probe: (any SessionProbe)? = nil, laptopAttached: Bool = false)
+        async -> (desk: OpenLaneCoordinator, laptop: OpenLaneCoordinator, laptopHost: FakeHost, deskHost: FakeHost, hub: SharedHub) {
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        deskHost.rows = names.map { row($0, attached: true) }
+        laptopHost.rows = names.map { row($0, attached: laptopAttached) }
+        let desk = mac("desk", hub: hub, host: deskHost)
+        let laptop = mac("laptop", hub: hub, host: laptopHost, probe: probe, live: names)
+        for n in names { desk.personOpened("L-" + n) }
+        await desk.waitUntilIdle()
+        return (desk, laptop, laptopHost, deskHost, hub)
+    }
+
+    // MARK: Behaviour
+
+    func testNothingIsRecordedOrOpenedWithTheSwitchesOff() async {
+        OpenLaneSync.recordingEnabled = false
+        OpenLaneSync.automaticOpeningEnabled = false
+        let hub = SharedHub(), host = FakeHost()
+        host.rows = [row("a", attached: true)]
+        let c = mac("laptop", hub: hub, host: host)
+        c.personOpened("L-a"); c.personSelected("L-a"); c.sync(); c.catchUp()
+        await c.waitUntilIdle()
+        XCTAssertEqual(hub.transport.reads, 0)
+        XCTAssertNil(hub.transport.data)
+        XCTAssertEqual(host.rowReads, 0)
+        XCTAssertEqual(c.hostCalls, 0)
+    }
+
+    func testDesktopOpensLanesAndTheLaptopAttachesThemAndSelectsOne() async {
+        let p = await pair(["a", "b"])
+        p.desk.personSelected("L-b"); await p.desk.waitUntilIdle()
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(Set(p.laptopHost.attached), ["L-a", "L-b"])
+        XCTAssertEqual(p.laptopHost.selections, ["L-b"])
+        XCTAssertFalse(p.laptop.replica.unpublished)
+    }
+
+    func testClosingOnTheLaptopClosesTheDesktopViewAtItsNextCatchUp() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptop.personClosed("L-a"); await p.laptop.waitUntilIdle()
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(p.deskHost.closedViews, ["L-a"])
+        XCTAssertTrue(p.deskHost.attached.isEmpty)
+    }
+
+    func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
+        let p = await pair(["a"])
+        p.laptopHost.rows = []
+        let before = p.hub.transport.data
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.hub.transport.data, before)
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+    }
+
+    func testReopenOffOpensNothingAndClosesNothing() async {
+        let p = await pair(["a"])
+        p.laptopHost.reopensLanes = false
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+        XCTAssertEqual(p.laptop.replica.set.entry(key("a"))?.state, .open)
+    }
+
+    func testRowsStillLoadingProveNothing() async {
+        let p = await pair(["a"])
+        p.laptopHost.isLoadingRows = true
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+        p.laptopHost.isLoadingRows = false
+        p.laptop.catchUp(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"])
+    }
+
+    func testTheSelectionWaitsWhileThereIsUnsentTextThenMovesOnce() async {
+        let p = await pair(["a", "b"], laptopAttached: true)
+        p.desk.personSelected("L-b"); await p.desk.waitUntilIdle()
+        p.laptopHost.hasUnsentText = true
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.selections.isEmpty)
+        p.laptopHost.hasUnsentText = false
+        p.laptop.catchUp(); p.laptop.catchUp(); p.laptop.catchUp()
+        XCTAssertEqual(p.laptopHost.selections, ["L-b"])
+    }
+
+    func testACatchUpWithNothingToDoCallsNothingOnTheHostAndTouchesNoStore() async {
+        let names = (0..<100).map { "lane-\($0)" }
+        let p = await pair(names, laptopAttached: true)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        let calls = p.laptop.hostCalls
+        let started = Date()
+        for _ in 0..<50 { p.laptop.catchUp() }
+        XCTAssertEqual(p.laptop.hostCalls, calls)
+        XCTAssertTrue(p.laptopHost.attached.isEmpty && p.laptopHost.closedViews.isEmpty && p.laptopHost.selections.isEmpty)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testRepeatedCatchUpsNeverConnectARowTwice() async {
+        let p = await pair(["a"])
+        for _ in 0..<5 { p.laptop.sync(); await p.laptop.waitUntilIdle() }
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"])
+    }
+
+    func testAKindThatIsNotProvenIsNeverAttachedAutomatically() async {
+        OpenLaneSync.automaticKinds = ["tmux", "claude-bg"]
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        let claude = OpenLaneKey(kind: "claude-bg", host: "hub-mac", session: "abc123")!
+        deskHost.rows = [OpenLaneRow(key: claude, laneID: "C", isAttached: true)]
+        laptopHost.rows = [OpenLaneRow(key: claude, laneID: "C", isAttached: false)]
+        let desk = mac("desk", hub: hub, host: deskHost)
+        let laptop = mac("laptop", hub: hub, host: laptopHost, live: ["abc123"])
+        desk.personOpened("C"); await desk.waitUntilIdle()
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertTrue(laptopHost.attached.isEmpty)
+        XCTAssertEqual(laptop.replica.set.entry(claude)?.state, .open)
+    }
+
+    func testAnOfflineHubKeepsTheLastGoodCopyAndAttachesNothingFromIt() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptopHost.rows[0].isAttached = false
+        p.laptopHost.attached.removeAll()
+        p.hub.transport.unreachable = true
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptop.status, .offline)
+        XCTAssertEqual(p.laptop.replica.set.openKeys, [key("a")])
+        p.laptop.catchUp(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty, "nothing attached from a copy a newer close could have missed")
+    }
+
+    func testTwoAppsKeepSeparateSets() async {
+        let hubOne = SharedHub(), hubTwo = SharedHub(), hostOne = FakeHost(), hostTwo = FakeHost()
+        hostOne.rows = [row("a", attached: true)]
+        hostTwo.rows = [row("a", attached: false)]
+        let one = mac("desk", hub: hubOne, host: hostOne)
+        let two = mac("laptop", hub: hubTwo, host: hostTwo, live: ["a"])
+        one.personOpened("L-a"); await one.waitUntilIdle()
+        two.sync(); await two.waitUntilIdle()
+        XCTAssertTrue(hostTwo.attached.isEmpty)
+    }
+
+    // MARK: Authorisation lost, at each stage
+
+    private enum Stage: CaseIterable { case beforeTheCheck, whileChecking, justBeforeLaunch }
+
+    /// Run a laptop catch-up whose attach is to be void, losing authorisation by `lose` at `stage`.
+    private func attempt(_ stage: Stage, lose: @escaping @MainActor (OpenLaneCoordinator, FakeHost) -> Void) async -> Int {
+        OpenLaneSync.recordingEnabled = true
+        OpenLaneSync.automaticOpeningEnabled = true
+        OpenLaneSync.automaticKinds = ["tmux"]
+        let probe = GatedProbe(.live(ident))
+        let p = await pair(["a"], probe: probe)
+        p.laptop.sync()
+        await p.laptop.waitUntilIdle()
+        // The sync already caught up; wipe that attempt and run a controlled one.
+        p.laptopHost.attached.removeAll()
+        p.laptopHost.rows[0].isAttached = false
+        p.laptop.invalidateAll()
+        switch stage {
+        case .beforeTheCheck:
+            p.laptop.catchUp()
+            lose(p.laptop, p.laptopHost)
+        case .whileChecking:
+            await probe.hold()
+            p.laptop.catchUp()
+            await probe.waitUntilAsked(2)
+            lose(p.laptop, p.laptopHost)
+            await probe.release()
+        case .justBeforeLaunch:
+            let laptop = p.laptop, host = p.laptopHost
+            await probe.onAnswer { await MainActor.run { lose(laptop, host) } }
+            p.laptop.catchUp()
+        }
+        await p.laptop.waitUntilIdle()
+        return p.laptopHost.attached.count
+    }
+
+    private func assertVoid(_ name: String, lose: @escaping @MainActor (OpenLaneCoordinator, FakeHost) -> Void, file: StaticString = #filePath, line: UInt = #line) async {
+        for stage in Stage.allCases {
+            let count = await attempt(stage, lose: lose)
+            XCTAssertEqual(count, 0, "\(name) \(stage)", file: file, line: line)
+        }
+    }
+
+    func testLosingAuthorisationLaunchesNothing() async {
+        await assertVoid("the lane was closed here", lose: { c, _ in c.personClosed("L-a") })
+        await assertVoid("closed and reopened", lose: { c, _ in c.personClosed("L-a"); c.personOpened("L-a") })
+        await assertVoid("another row has the key", lose: { _, h in h.rows.append(OpenLaneRow(key: h.rows[0].key, laneID: "L-twin", isAttached: false)) })
+        await assertVoid("the row changed identity", lose: { _, h in h.rows[0].key = laneKey("different") })
+        await assertVoid("the row left scope", lose: { _, h in h.outOfScope.insert("L-a") })
+        await assertVoid("the row was attached already", lose: { _, h in h.rows[0].isAttached = true })
+        await assertVoid("the package switch went off", lose: { c, _ in OpenLaneSync.automaticOpeningEnabled = false; c.settingsChanged() })
+        await assertVoid("the kind went off", lose: { c, _ in OpenLaneSync.automaticKinds = []; c.settingsChanged() })
+        await assertVoid("the setting went off", lose: { c, h in h.reopensLanes = false; c.settingsChanged() })
+        await assertVoid("rows are loading again", lose: { _, h in h.isLoadingRows = true })
+        await assertVoid("the Mac went to sleep", lose: { c, _ in c.systemWillSleep() })
+        await assertVoid("the app quit", lose: { c, _ in c.shutdown() })
+        await assertVoid("the copy went stale", lose: { [clock] _, _ in clock.advance(OpenLaneCoordinator.maximumSyncAge + 1) })
+    }
+
+    func testTheHubGoingOfflineVoidsAWaitingAttempt() async {
+        let probe = GatedProbe(.live(ident))
+        let p = await pair(["a"], probe: probe)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        await probe.hold()
+        p.laptop.catchUp()
+        await probe.waitUntilAsked(2)
+        p.hub.transport.unreachable = true
+        p.laptop.sync()
+        await probe.release()
+        await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+    }
+
+    func testAnOldCheckFinishingAfterANewAttemptStartedLaunchesNothingForItself() async {
+        let probe = GatedProbe(.live(ident))
+        let p = await pair(["a"], probe: probe)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        await probe.hold()
+        p.laptop.catchUp()
+        await probe.waitUntilAsked(2)
+        // Close and reopen on the other Mac's say-so: a new record, a new attempt.
+        p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")
+        await p.laptop.waitForSync()
+        await probe.waitUntilAsked(3)
+        await probe.release()
+        await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"], "exactly one attach, for the new authorisation")
+        XCTAssertEqual(p.laptop.scheduler.connectingCount, 0, "every slot was released once")
+    }
+
+    // MARK: Re-entrancy and echoes
+
+    func testAnEchoOfACatchUpClosureIsNotRecordedAndPublishesNothing() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.deskHost.duringClose = { [weak desk = p.desk] id, op in desk?.personClosed(id, origin: .sync(op)) }
+        p.laptop.personClosed("L-a"); await p.laptop.waitUntilIdle()
+        let writes = p.hub.transport.writes
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(p.deskHost.closedViews, ["L-a"])
+        XCTAssertEqual(p.desk.echoesIgnored, 1)
+        XCTAssertEqual(p.hub.transport.writes, writes, "applying a close published nothing")
+    }
+
+    func testADelayedEchoIsStillRecognisedAfterTheCallReturned() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        var token: OpenLaneOperation?
+        p.deskHost.duringClose = { _, op in token = op }
+        p.laptop.personClosed("L-a"); await p.laptop.waitUntilIdle()
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        let writes = p.hub.transport.writes
+        p.desk.personClosed("L-a", origin: .sync(token!))
+        XCTAssertEqual(p.desk.echoesIgnored, 1)
+        XCTAssertEqual(p.hub.transport.writes, writes)
+    }
+
+    func testTheSamePersonsActionDuringACatchUpIsRecordedAndDoesNotCrash() async {
+        let p = await pair(["a", "b"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptop.personClosed("L-a"); p.laptop.personClosed("L-b"); await p.laptop.waitUntilIdle()
+        // While the desktop closes its views, Rod opens b again and closes nothing else.
+        p.deskHost.duringClose = { [weak desk = p.desk] id, _ in if id == "L-a" { desk?.personOpened("L-b") } }
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(p.desk.replica.set.entry(key("b"))?.state, .open, "Rod's own open during the catch-up was recorded")
+        XCTAssertTrue(p.desk.replica.unpublished || p.hub.transport.writes > 0)
+    }
+
+    func testANestedCatchUpIsQueuedNotReentered() async {
+        let p = await pair(["a", "b"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptop.personClosed("L-a"); p.laptop.personClosed("L-b"); await p.laptop.waitUntilIdle()
+        var depth = 0, maxDepth = 0
+        p.deskHost.duringClose = { [weak desk = p.desk] _, _ in
+            depth += 1; maxDepth = max(maxDepth, depth)
+            desk?.catchUp(); desk?.catchUp()
+            depth -= 1
+        }
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(maxDepth, 1)
+        XCTAssertEqual(Set(p.deskHost.closedViews), ["L-a", "L-b"])
+    }
+
+    func testAFailedHostCallIsNotRecordedAsDoneAndIsRetried() async {
+        let p = await pair(["a", "b"], laptopAttached: true)
+        p.desk.personSelected("L-b"); await p.desk.waitUntilIdle()
+        p.laptopHost.selectResult = false
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.selections.isEmpty)
+        p.laptopHost.selectResult = true
+        p.laptop.catchUp()
+        XCTAssertEqual(p.laptopHost.selections, ["L-b"])
+        p.laptop.catchUp()
+        XCTAssertEqual(p.laptopHost.selections, ["L-b"], "once handled it is not applied again")
+    }
+
+    func testANewerSelectionByThePersonIsNotHiddenByTheOneJustHandled() async {
+        let p = await pair(["a", "b"], laptopAttached: true)
+        p.desk.personSelected("L-b"); await p.desk.waitUntilIdle()
+        // Rod selects a on the laptop while the catch-up is selecting b.
+        p.laptopHost.duringSelect = { [weak laptop = p.laptop] _, _ in laptop?.personSelected("L-a") }
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptop.replica.set.selection?.key, key("a"), "Rod's selection stands")
+        p.laptop.catchUp()
+        XCTAssertEqual(p.laptopHost.selections, ["L-b"], "the old selection is not applied again over his")
+    }
+}
