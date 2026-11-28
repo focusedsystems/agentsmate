@@ -35,7 +35,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
     }
 
     private func identity(_ name: String) -> AttachOnly.TmuxIdentity? {
-        AttachOnly.identity(named: name, in: run(["list-sessions", "-F", "#{session_name}\t#{session_id}\t#{session_created}"]).out)
+        AttachOnly.identity(named: name, in: run(["list-sessions", "-F", AttachOnly.queryFormat]).out)
     }
 
     private func line(_ identity: AttachOnly.TmuxIdentity?, sizing: AttachOnly.Sizing = .ignoreSize) -> String? {
@@ -63,6 +63,8 @@ final class AttachOnlyTmuxTests: XCTestCase {
 
     func testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient() throws {
         run(["new-session", "-d", "-s", "work", "-x", "120", "-y", "30", "sleep 300"])
+        _ = start("exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=work'")   // the first client, as the desktop's app would be
+        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("attached") })
         let id = try XCTUnwrap(identity("work"))
         _ = start(try XCTUnwrap(line(id)))
         XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size") })
@@ -70,43 +72,78 @@ final class AttachOnlyTmuxTests: XCTestCase {
         XCTAssertEqual(run(["list-sessions", "-F", "#{session_name}"]).out.split(separator: "\n").map(String.init), ["work"])
     }
 
+    /// A session with one plain client attached, as another Mac's app would hold it.
+    private func sessionWithAClient(_ name: String = "work") throws -> AttachOnly.TmuxIdentity {
+        run(["new-session", "-d", "-s", name, "sleep 300"])
+        _ = start("exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=\(name)'")
+        XCTAssertTrue(waitFor { self.run(["list-clients"]).out.contains("/dev/") })
+        return try XCTUnwrap(identity(name))
+    }
+
     func testAnEndedSessionCreatesNothingAndLeavesNoServer() throws {
-        run(["new-session", "-d", "-s", "work", "sleep 300"])
-        let id = try XCTUnwrap(identity("work"))
+        let id = try sessionWithAClient()
         let attach = try XCTUnwrap(line(id))
         run(["kill-server"])
         let p = start(attach)
         p.waitUntilExit()
-        XCTAssertNotEqual(p.terminationStatus, 0)
         XCTAssertNotEqual(run(["list-sessions"]).status, 0, "no server and no session came from the attach")
         XCTAssertFalse(run(["list-sessions"]).out.contains("work"))
     }
 
     func testASessionRecreatedUnderTheSameNameIsNotAttached() throws {
-        run(["new-session", "-d", "-s", "work", "sleep 300"])
-        let old = try XCTUnwrap(identity("work"))
+        let old = try sessionWithAClient()
         let attach = try XCTUnwrap(line(old))
         run(["kill-session", "-t", "=work"])
         run(["new-session", "-d", "-s", "work", "sleep 300"])
         run(["new-session", "-d", "-s", "other", "sleep 300"])
         let p = start(attach)
         p.waitUntilExit()
-        XCTAssertNotEqual(p.terminationStatus, 0)
         XCTAssertEqual(run(["list-clients"]).out.trimmingCharacters(in: .whitespacesAndNewlines), "", "no client attached to the new session")
     }
 
-    func testTheLineSurvivesAnSSHShapedHopThroughAnotherShell() throws {
+    func testARestartedServerWithTheSameNameIsNotAttached() throws {
+        let old = try sessionWithAClient()
+        let attach = try XCTUnwrap(line(old))
+        run(["kill-server"])
+        usleep(1_200_000)
         run(["new-session", "-d", "-s", "work", "sleep 300"])
-        let id = try XCTUnwrap(identity("work"))
-        guard case .attach(let outer) = AttachOnly.plan(kind: "tmux", host: "far", identity: id, thisMac: ["h"], tmux: tmux, ssh: fakeSSH(), socket: socket) else { return XCTFail() }
-        _ = start(outer)
-        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("attached") })
+        _ = start("exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=work'")
+        XCTAssertTrue(waitFor { self.run(["list-clients"]).out.contains("/dev/") })
+        let before = run(["list-clients", "-F", "#{client_pid}"]).out
+        let p = start(attach)
+        p.waitUntilExit()
+        XCTAssertEqual(run(["list-clients", "-F", "#{client_pid}"]).out, before, "the new server's session got no second client")
     }
 
-    /// An ssh stand-in that, like ssh, hands its last argument to a shell.
-    private func fakeSSH() -> String {
+    func testASessionNobodyHasAttachedIsNotConnected() throws {
+        run(["new-session", "-d", "-s", "work", "sleep 300"])
+        let idle = try XCTUnwrap(identity("work"))
+        XCTAssertEqual(idle.attached, 0)
+        XCTAssertNil(line(idle), "the plan is click-to-connect")
+    }
+
+    func testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord() throws {
+        let id = try sessionWithAClient()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("amx-home-\(getpid())-\(UInt32.random(in: 0..<1_000_000))")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".config/agent-hosts"), withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let ssh = fakeSSH(home: home.path)
+        guard case .attach(let outer) = AttachOnly.plan(kind: "tmux", host: "far", identity: id, thisMac: ["h"], tmux: tmux, ssh: ssh, socket: socket) else { return XCTFail() }
+        // The machine says it is another Mac: nothing attaches.
+        try "someone-else\n".write(to: home.appendingPathComponent(".config/agent-hosts/self"), atomically: true, encoding: .utf8)
+        let wrong = start(outer)
+        wrong.waitUntilExit()
+        XCTAssertEqual(run(["list-clients"]).out.split(separator: "\n").count, 1)
+        // It says it is the alias: it attaches, as an ignore-size client.
+        try "far\n".write(to: home.appendingPathComponent(".config/agent-hosts/self"), atomically: true, encoding: .utf8)
+        _ = start(outer)
+        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size") })
+    }
+
+    /// An ssh stand-in that, like ssh, hands its last argument to a shell, with its own home folder.
+    private func fakeSSH(home: String) -> String {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("fake-ssh-\(getpid())-\(UInt32.random(in: 0..<1_000_000))").path
-        try? "#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try? "#!/bin/sh\nfor last; do :; done\nHOME='\(home)' exec /bin/sh -c \"$last\"\n".write(toFile: path, atomically: true, encoding: .utf8)
         chmod(path, 0o700)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
         return path

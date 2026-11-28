@@ -42,34 +42,46 @@ public enum AttachOnly {
     }
 
     /// What a fresh look at one tmux session found: its name, the id tmux
-    /// gave it (`$12`, never reused while that server runs) and when it was
-    /// created. Attaching is by id, and only while all three still match.
+    /// gave it (`$12`, never reused while that server runs), when it was
+    /// created, which server holds it (process id, start time and socket,
+    /// all of which change when the server restarts) and how many clients
+    /// were attached. Attaching is by id, and only while all of it matches.
     public struct TmuxIdentity: Equatable, Sendable {
         public var name: String
         public var id: String
         public var created: Int64
-        public init?(name: String, id: String, created: Int64) {
+        public var serverPID: Int64
+        public var serverStart: Int64
+        public var socket: String
+        public var attached: Int
+        public init?(name: String, id: String, created: Int64, serverPID: Int64 = 1, serverStart: Int64 = 1,
+                     socket: String = "/tmp/tmux/default", attached: Int = 1) {
             guard AttachOnly.isSafeWord(name), id.hasPrefix("$"), id.count > 1, id.count <= 12,
-                  id.dropFirst().allSatisfy(\.isASCII), id.dropFirst().allSatisfy(\.isNumber), created > 0 else { return nil }
+                  id.dropFirst().allSatisfy(\.isASCII), id.dropFirst().allSatisfy(\.isNumber), created > 0,
+                  serverPID > 0, serverStart > 0, attached >= 0, AttachOnly.isSafePath(socket) else { return nil }
             self.name = name; self.id = id; self.created = created
+            self.serverPID = serverPID; self.serverStart = serverStart; self.socket = socket; self.attached = attached
         }
     }
 
     /// The command for a tmux session on `host`: here when `host` is one of
     /// `thisMac`'s names, else over ssh in batch mode.
     ///
-    /// What the line does, in the host's shell:
-    /// 1. asks the server (with `-f /dev/null`, so a server that has to be
-    ///    started reads no configuration) for the name and creation time of
-    ///    the session with that exact id, and goes on only if they match
-    ///    `identity`;
-    /// 2. attaches by that id, never by name, with the same `-f /dev/null`.
+    /// For another Mac the line first checks that the machine's own record
+    /// (`~/.config/agent-hosts/self`) names the alias it was reached by, so an
+    /// alias that `~/.ssh/config` points at the wrong Mac is refused. That is
+    /// a claim the machine makes about itself, and ssh's host key check is what
+    /// ties the alias to that machine; it is not a proof of either.
     ///
-    /// If the session or server is gone at either step nothing is created:
-    /// `display-message` and `attach-session` only name an existing session,
-    /// and a server started for the question reads no configuration and
-    /// exits with no session. The one gap is a server restarted in between
-    /// that reuses the id and name within the same creation second.
+    /// The attach is one tmux command: `if-shell` tests, inside the server and
+    /// in the same step as the attach, that the session with that exact id
+    /// has the name and creation time seen, that the server is the one seen
+    /// (process id, start time and socket) and that a client is attached
+    /// already. If any of it differs, or the session or server is gone,
+    /// nothing is attached and nothing is created: the server (started with
+    /// `-f /dev/null` if it had to be) reads no configuration, and no command
+    /// here creates a session. A session nobody has attached is not connected
+    /// automatically, because the first client sizes its window.
     /// `socket` is for tests: the socket's name, passed as `-L`.
     public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>,
                             tmux: String = "tmux", ssh: String = "/usr/bin/ssh", sizing: Sizing = .ignoreSize,
@@ -78,44 +90,64 @@ public enum AttachOnly {
             return .clickToConnect(reason: "Attaching a \(kind) session can start it again, so it is not connected automatically.")
         }
         guard let identity else { return .clickToConnect(reason: "The session was not confirmed running on that host, so it was not connected.") }
+        guard identity.attached > 0 else {
+            return .clickToConnect(reason: "Nothing has this session open, so connecting it would resize it.")
+        }
         guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
         }
         let program = ShellQuote.quote(tmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
-        let target = ShellQuote.quote(identity.id)
-        let expected = ShellQuote.quote("\(identity.name)|\(identity.created)")
+        let id = identity.id
         let flags = sizing == .ignoreSize ? " -f ignore-size" : ""
-        let check = "[ \"$(\(program) display-message -p -t \(target) '#{session_name}|#{session_created}' 2>/dev/null)\" = \(expected) ]"
-        let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'; exit 1"
-        let remote = "if \(check); then exec \(program) attach-session\(flags) -t \(target); else \(gone); fi"
-        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return .attach(line: remote) }
+        let name = "#{==:#{session_name},\(identity.name)},#{==:#{session_created},\(identity.created)}"
+        let server = "#{==:#{pid},\(identity.serverPID)},#{==:#{start_time},\(identity.serverStart)}"
+        let place = "#{==:#{socket_path},\(identity.socket)},#{>:#{session_attached},0}"
+        let condition = "#{&&:#{&&:\(name)},#{&&:\(server)},#{&&:\(place)}}"
+        let attach = "attach-session\(flags) -t '\(id)'"
+        let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
+        let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
+            + ShellQuote.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
+        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return .attach(line: run) }
+        let me = ShellQuote.quote(host)
+        let remote = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(run); "
+            + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
         return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t -o BatchMode=yes -o ConnectTimeout=5 -- "
                        + ShellQuote.quote(host) + " " + ShellQuote.quote(remote))
     }
 
     /// The read-only question that finds a tmux session's identity by exact
-    /// name: one line, `id<TAB>created`, or nothing. Asked fresh, here or over
-    /// ssh with the same quoting as the attach.
+    /// name: one line of fields, or nothing. Asked fresh, here or over ssh
+    /// with the same quoting as the attach. `-u` is only for this query: it
+    /// makes tmux print the tab between fields, and the attach does not use it.
     public static func identityQuery(name: String, host: String, thisMac: Set<String>, tmux: String = "tmux",
                                      ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
         let base = ["-u", "-f", "/dev/null"] + (socket.map { ["-L", $0] } ?? [])
-        let args = base + ["list-sessions", "-F", "#{session_name}\t#{session_id}\t#{session_created}"]
+        let args = base + ["list-sessions", "-F", queryFormat]
         if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (tmux, args) }
         let remote = ([ShellQuote.quote(tmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
         return (ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host, remote])
     }
 
+    static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}"
+
     /// The identity of the session named exactly `name` in `list-sessions`
-    /// output (`name<TAB>id<TAB>created` per line). Nil when none matches or
-    /// more than one does.
+    /// output. Nil when none matches or more than one does.
     public static func identity(named name: String, in output: String) -> TmuxIdentity? {
         let found = output.split(separator: "\n").compactMap { line -> TmuxIdentity? in
             let f = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard f.count == 3, String(f[0]) == name, let created = Int64(f[2]) else { return nil }
-            return TmuxIdentity(name: name, id: String(f[1]), created: created)
+            guard f.count == 7, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
+                  let start = Int64(f[4]), let attached = Int(f[6]) else { return nil }
+            return TmuxIdentity(name: name, id: String(f[1]), created: created, serverPID: pid, serverStart: start,
+                                socket: String(f[5]), attached: attached)
         }
         return found.count == 1 ? found[0] : nil
+    }
+
+    static func isSafePath(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= 200 && s.hasPrefix("/") && s.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2F || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
+        }
     }
 
     /// A host alias or session name: letters, digits, dot, underscore and
@@ -155,6 +187,8 @@ public enum AttachResult: Equatable, Sendable {
     case attached
     /// The session ended between the check and the attach; nothing was started.
     case sessionGone
+    /// Authorisation was lost before the line ran; nothing was launched.
+    case cancelled
     case failed
 }
 
@@ -163,10 +197,18 @@ public protocol AttachLauncher: Sendable {
     func launch(line: String, laneID: String) async -> AttachResult
 }
 
+/// One attempt to connect one row. The token is unique, so a result that
+/// arrives late for an attempt that was cancelled or replaced is ignored.
+public struct AttachAttempt: Hashable, Sendable {
+    public var id: String
+    public var token: UInt64
+}
+
 /// Decides which rows to connect, in what order and when, without ever
 /// connecting a row twice: the selected lane first, the rest in a stable
 /// order, at most `limit` at once, a failed one again after a growing wait,
-/// and one that is not running left alone.
+/// and one that is not running left alone. Each start has its own token; only
+/// the current token's result changes anything, and it frees its slot once.
 public struct AttachScheduler: Sendable {
     public enum State: Equatable, Sendable {
         case waiting
@@ -183,10 +225,14 @@ public struct AttachScheduler: Sendable {
     public private(set) var states: [String: State] = [:]
     private var order: [String] = []
     private var tries: [String: Int] = [:]
+    private var current: [String: UInt64] = [:]
+    private var counter: UInt64 = 0
 
     public init(limit: Int = 2, baseDelay: TimeInterval = 5, maximumAttempts: Int = 3) {
         self.limit = limit; self.baseDelay = baseDelay; self.maximumAttempts = maximumAttempts
     }
+
+    public var connectingCount: Int { states.values.filter { $0 == .connecting }.count }
 
     /// Add rows to connect (a row already known is not added again).
     public mutating func want(_ ids: [String], selected: String?) {
@@ -200,46 +246,63 @@ public struct AttachScheduler: Sendable {
         }
     }
 
-    /// The rows to start now, marked connecting.
-    public mutating func next(now: Date) -> [String] {
-        var running = states.values.filter { $0 == .connecting }.count
-        var out: [String] = []
+    /// The rows to start now, marked connecting, each with a new token.
+    public mutating func next(now: Date) -> [AttachAttempt] {
+        var running = connectingCount
+        var out: [AttachAttempt] = []
         for id in order where running < limit {
             switch states[id] {
             case .waiting?: break
             case .retrying(_, let notBefore)? where now >= notBefore: break
             default: continue
             }
+            counter += 1
+            current[id] = counter
             states[id] = .connecting
-            out.append(id)
+            out.append(AttachAttempt(id: id, token: counter))
             running += 1
         }
         return out
     }
 
-    public mutating func finish(_ id: String, _ result: AttachResult, now: Date) {
-        guard states[id] == .connecting else { return }
+    public func isCurrent(_ attempt: AttachAttempt) -> Bool {
+        states[attempt.id] == .connecting && current[attempt.id] == attempt.token
+    }
+
+    /// The result of an attempt. Ignored unless it is the row's current attempt.
+    public mutating func finish(_ attempt: AttachAttempt, _ result: AttachResult, now: Date) {
+        guard isCurrent(attempt) else { return }
+        current.removeValue(forKey: attempt.id)
         switch result {
-        case .attached: states[id] = .connected
-        case .sessionGone: states[id] = .notRunning
+        case .attached: states[attempt.id] = .connected
+        case .sessionGone: states[attempt.id] = .notRunning
+        case .cancelled: states[attempt.id] = .waiting
         case .failed:
-            let tried = (tries[id] ?? 0) + 1
-            tries[id] = tried
-            states[id] = tried >= maximumAttempts ? .gaveUp
+            let tried = (tries[attempt.id] ?? 0) + 1
+            tries[attempt.id] = tried
+            states[attempt.id] = tried >= maximumAttempts ? .gaveUp
                 : .retrying(attempts: tried, notBefore: now.addingTimeInterval(baseDelay * pow(2, Double(tried - 1))))
         }
     }
 
-    /// Rod closed a lane's view, or it left the set: it may be attached again later.
+    /// Rod closed a lane's view, or it left the set, or authorisation was
+    /// lost: any attempt in flight is void and the row may be wanted again later.
     public mutating func forget(_ id: String) {
         states.removeValue(forKey: id)
         order.removeAll { $0 == id }
         tries.removeValue(forKey: id)
+        current.removeValue(forKey: id)
+    }
+
+    /// Void every attempt and every wait (sleep, quit, a switch turned off).
+    public mutating func forgetAll() {
+        states = [:]; order = []; tries = [:]; current = [:]
     }
 }
 
 /// Connects the rows an ``AttachScheduler`` hands out: probes each one's
-/// session fresh, and only a live one is attached.
+/// session fresh, and only a live one is attached, after `stillAuthorised`
+/// is asked once more, just before the line would run.
 public struct AttachRunner: Sendable {
     public var probe: any SessionProbe
     public var launcher: any AttachLauncher
@@ -256,11 +319,16 @@ public struct AttachRunner: Sendable {
         }
     }
 
-    /// Probe, then attach. Anything but live is not attached; an unknown
-    /// answer is a failure to retry, never a reason to start anything.
-    public func connect(_ target: Target, thisMac: Set<String>) async -> AttachResult {
-        guard AttachOnly.provenKinds.contains(target.kind) else { return .failed }
-        switch await probe.liveness(kind: target.kind, host: target.host, session: target.session) {
+    /// Probe, ask `stillAuthorised`, then attach. Anything but a live answer
+    /// is not attached; an unknown answer is a failure to retry, never a
+    /// reason to start anything. A cancelled task launches nothing.
+    public func connect(_ target: Target, thisMac: Set<String>,
+                        stillAuthorised: @Sendable () async -> Bool = { true }) async -> AttachResult {
+        guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
+        guard await stillAuthorised() else { return .cancelled }
+        let answer = await probe.liveness(kind: target.kind, host: target.host, session: target.session)
+        guard !Task.isCancelled, await stillAuthorised() else { return .cancelled }
+        switch answer {
         case .absent: return .sessionGone
         case .unknown: return .failed
         case .live(let identity):

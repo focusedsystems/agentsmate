@@ -7,13 +7,18 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 /// kill or type into a session. The attach-only line is the one thing it lets through.
 final class StrictLauncher: AttachLauncher, @unchecked Sendable {
     static let forbidden = ["new-session", "new ", "kill-", "send-keys", "respawn", "--resume", "--continue", "--bg",
-                            "claude ", "codex", "-remote", "claude-bg-lane", "new-window", "attach -d", "attach-session -d", " -d ", "run-shell", "source-file"]
+                            "claude ", "codex", "-remote", "claude-bg-lane", "new-window", "attach -d", "attach-session -d", " -d ", "source-file"]
     private let lock = NSLock()
     private var recorded: [(line: String, laneID: String)] = []
     var launched: [(line: String, laneID: String)] { lock.withLock { recorded } }
     var results: [String: AttachResult] = [:]
     func launch(line: String, laneID: String) async -> AttachResult {
+        // The one run-shell is the else branch that makes tmux exit with a status.
         for word in Self.forbidden where line.contains(word) { XCTFail("a forbidden command (\(word)): \(line)") }
+        if line.contains("run-shell") {
+            XCTAssertEqual(line.components(separatedBy: "run-shell").count, 2)
+            XCTAssertTrue(line.contains("exit 3"))
+        }
         lock.withLock { recorded.append((line, laneID)) }
         return results[laneID] ?? .attached
     }
@@ -24,7 +29,7 @@ struct FakeProbe: SessionProbe {
     func liveness(kind: String, host: String, session: String) async -> SessionLiveness { answers[session] ?? .unknown }
 }
 
-private let ident = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$7", created: 1_800_000_000)!
+private let ident = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, socket: "/private/tmp/tmux-501/default", attached: 1)!
 
 final class AttachOnlyTests: XCTestCase {
     func testOnlyTmuxIsProvenAndAClaudeBackgroundSessionIsNeverConnectedAutomatically() {
@@ -45,28 +50,38 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7; x", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a b", id: "$7", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 0))
-        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\ny\t$4\t1701\n"), .init(name: "x", id: "$3", created: 1700))
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\nx\t$4\t1701\n"), "two sessions of one name are ambiguous")
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\n"), "never part of a name")
+        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\ny\t$4\t1701\t55\t1600\t/tmp/t/default\t0\n")?.serverPID, 55)
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\nx\t$4\t1701\t55\t1600\t/tmp/t/default\t0\n"), "two sessions of one name are ambiguous")
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\n"), "never part of a name")
     }
 
     func testTheLineChecksTheIdThenAttachesByIdWithBothKindsOfDashFInTheRightPlace() {
         guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], tmux: "/opt/homebrew/bin/tmux") else {
             return XCTFail()
         }
-        XCTAssertTrue(line.contains("'/opt/homebrew/bin/tmux' -f /dev/null display-message -p -t '$7'"))
-        XCTAssertTrue(line.contains("exec '/opt/homebrew/bin/tmux' -f /dev/null attach-session -f ignore-size -t '$7'"),
-                      "the config file is before the subcommand; the client flag is after it")
-        XCTAssertTrue(line.contains("'cx-munki|1800000000'"))
+        XCTAssertTrue(line.contains("'/opt/homebrew/bin/tmux' -f /dev/null if-shell -F -t '$7'"), "one tmux command checks and attaches")
+        XCTAssertTrue(line.contains("attach-session -f ignore-size -t "), "the config file is before the subcommand; the client flag is after it")
+        for needle in ["#{==:#{session_name},cx-munki}", "#{==:#{session_created},1800000000}", "#{==:#{pid},4242}",
+                       "#{==:#{start_time},1799999000}", "#{==:#{socket_path},/private/tmp/tmux-501/default}", "#{>:#{session_attached},0}"] {
+            XCTAssertTrue(line.contains(needle), needle)
+        }
         XCTAssertFalse(line.contains("=cx-munki"), "never by name")
+        XCTAssertFalse(line.contains(" -u "), "-u is only for the query")
         for word in StrictLauncher.forbidden { XCTAssertFalse(line.contains(word), word) }
+        XCTAssertEqual(line.components(separatedBy: "run-shell").count - 1, 1, "only the exit-status branch")
     }
 
     func testARemoteLineGoesOverSSHInBatchModeWithTheSameCheck() {
         guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["laptop"]) else { return XCTFail() }
         XCTAssertTrue(line.hasPrefix("exec '/usr/bin/ssh' -t -o BatchMode=yes -o ConnectTimeout=5 -- 'hub-mac' "))
-        XCTAssertTrue(line.contains("display-message"))
+        XCTAssertTrue(line.contains("if-shell"))
         XCTAssertTrue(line.contains("-f /dev/null"))
+        XCTAssertTrue(line.contains("agent-hosts/self"), "the machine's own record is checked against the alias")
+    }
+
+    func testASessionNobodyHasAttachedIsNotConnectedAutomatically() {
+        let idle = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1, attached: 0)!
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"]) else { return XCTFail() }
     }
 
     func testSharedSizingIsOptIn() {
@@ -101,7 +116,7 @@ final class AttachOnlyTests: XCTestCase {
 
     func testASessionWhoseIdentityChangedSinceItWasLastAttachedIsNotAttached() async {
         let launcher = StrictLauncher()
-        let reused = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$9", created: 1_800_000_500)!
+        let reused = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$9", created: 1_800_000_500, serverPID: 1, serverStart: 1, socket: "/tmp/x", attached: 1)!
         let runner = AttachRunner(probe: FakeProbe(answers: ["s": .live(reused)]), launcher: launcher)
         let result = await runner.connect(.init(laneID: "L", kind: "tmux", host: "h", session: "s", known: ident), thisMac: ["h"])
         XCTAssertEqual(result, .failed)
@@ -116,7 +131,7 @@ final class AttachOnlyTests: XCTestCase {
         let claude = await runner.connect(.init(laneID: "N", kind: "claude-bg", host: "hub-mac", session: "up"), thisMac: ["hub-mac"])
         XCTAssertEqual(gone, .sessionGone)
         XCTAssertEqual(unknown, .failed)
-        XCTAssertEqual(claude, .failed)
+        XCTAssertEqual(claude, .cancelled)
         XCTAssertTrue(launcher.launched.isEmpty)
     }
 
@@ -126,9 +141,9 @@ final class AttachOnlyTests: XCTestCase {
         let runner = AttachRunner(probe: FakeProbe(answers: ["s": .live(ident)]), launcher: launcher)
         var scheduler = AttachScheduler()
         scheduler.want(["L"], selected: "L")
-        let id = scheduler.next(now: t0)[0]
-        let result = await runner.connect(.init(laneID: id, kind: "tmux", host: "h", session: "s"), thisMac: ["h"])
-        scheduler.finish(id, result, now: t0)
+        let attempt = scheduler.next(now: t0)[0]
+        let result = await runner.connect(.init(laneID: attempt.id, kind: "tmux", host: "h", session: "s"), thisMac: ["h"])
+        scheduler.finish(attempt, result, now: t0)
         XCTAssertEqual(scheduler.states["L"], .notRunning)
         XCTAssertTrue(scheduler.next(now: t0.addingTimeInterval(3600)).isEmpty, "an ended session is not retried")
         XCTAssertEqual(launcher.launched.count, 1, "only the attach line was ever run")
@@ -139,10 +154,11 @@ final class AttachOnlyTests: XCTestCase {
     func testTheSelectedLaneComesFirstAndTheLimitHolds() {
         var s = AttachScheduler(limit: 2)
         s.want(["a", "b", "c", "d"], selected: "c")
-        XCTAssertEqual(s.next(now: t0), ["c", "a"])
+        let first = s.next(now: t0)
+        XCTAssertEqual(first.map(\.id), ["c", "a"])
         XCTAssertTrue(s.next(now: t0).isEmpty, "two at once is the limit")
-        s.finish("c", .attached, now: t0)
-        XCTAssertEqual(s.next(now: t0), ["b"])
+        s.finish(first[0], .attached, now: t0)
+        XCTAssertEqual(s.next(now: t0).map(\.id), ["b"])
     }
 
     func testARowIsNeverConnectedTwiceNoMatterHowOftenCatchUpRuns() {
@@ -151,8 +167,8 @@ final class AttachOnlyTests: XCTestCase {
         for _ in 0..<10 {
             s.want(["a", "b"], selected: "a")
             let batch = s.next(now: t0)
-            started += batch
-            for id in batch { s.finish(id, .attached, now: t0) }
+            started += batch.map(\.id)
+            for attempt in batch { s.finish(attempt, .attached, now: t0) }
         }
         XCTAssertEqual(started.sorted(), ["a", "b"])
     }
@@ -161,23 +177,69 @@ final class AttachOnlyTests: XCTestCase {
         var s = AttachScheduler(limit: 1, baseDelay: 5, maximumAttempts: 3)
         s.want(["a"], selected: nil)
         var now = t0
-        XCTAssertEqual(s.next(now: now), ["a"]); s.finish("a", .failed, now: now)
+        var attempt = s.next(now: now)[0]; s.finish(attempt, .failed, now: now)
         XCTAssertTrue(s.next(now: now.addingTimeInterval(4)).isEmpty)
         now = now.addingTimeInterval(5)
-        XCTAssertEqual(s.next(now: now), ["a"]); s.finish("a", .failed, now: now)
+        attempt = s.next(now: now)[0]; s.finish(attempt, .failed, now: now)
         XCTAssertTrue(s.next(now: now.addingTimeInterval(9)).isEmpty, "the wait doubled")
         now = now.addingTimeInterval(10)
-        XCTAssertEqual(s.next(now: now), ["a"]); s.finish("a", .failed, now: now)
+        attempt = s.next(now: now)[0]; s.finish(attempt, .failed, now: now)
         XCTAssertEqual(s.states["a"], .gaveUp)
         XCTAssertTrue(s.next(now: now.addingTimeInterval(100_000)).isEmpty)
+    }
+
+    func testAnOldAttemptsLateResultChangesNothingOfTheNewOne() {
+        var s = AttachScheduler(limit: 1)
+        s.want(["a"], selected: nil)
+        let old = s.next(now: t0)[0]
+        s.forget("a")
+        s.want(["a"], selected: nil)
+        let new = s.next(now: t0)[0]
+        XCTAssertNotEqual(old.token, new.token)
+        s.finish(old, .failed, now: t0)
+        s.finish(old, .sessionGone, now: t0)
+        XCTAssertEqual(s.states["a"], .connecting, "the late results were ignored")
+        XCTAssertEqual(s.connectingCount, 1)
+        s.finish(new, .attached, now: t0)
+        s.finish(new, .failed, now: t0)
+        XCTAssertEqual(s.states["a"], .connected, "a slot is released once")
+        XCTAssertEqual(s.connectingCount, 0)
+    }
+
+    func testForgettingEverythingVoidsEveryAttempt() {
+        var s = AttachScheduler(limit: 3)
+        s.want(["a", "b"], selected: nil)
+        let attempts = s.next(now: t0)
+        s.forgetAll()
+        for a in attempts { s.finish(a, .attached, now: t0) }
+        XCTAssertTrue(s.states.isEmpty)
+        XCTAssertEqual(s.connectingCount, 0)
+    }
+
+    func testAnAttemptCancelledBeforeTheAttachLaunchesNothing() async {
+        let launcher = StrictLauncher()
+        let runner = AttachRunner(probe: FakeProbe(answers: ["s": .live(ident)]), launcher: launcher)
+        let target = AttachRunner.Target(laneID: "L", kind: "tmux", host: "h", session: "s")
+        let first = await runner.connect(target, thisMac: ["h"], stillAuthorised: { false })
+        XCTAssertEqual(first, .cancelled)
+        // Authorised at the start but not after the probe: the last check refuses.
+        let calls = AuthorisationCalls()
+        let second = await runner.connect(target, thisMac: ["h"], stillAuthorised: { await calls.next() < 1 })
+        XCTAssertEqual(second, .cancelled)
+        XCTAssertEqual(launcher.launched.count, 0)
     }
 
     func testForgettingAClosedViewLetsItBeConnectedAgainLater() {
         var s = AttachScheduler()
         s.want(["a"], selected: nil)
-        _ = s.next(now: t0); s.finish("a", .attached, now: t0)
+        let attempt = s.next(now: t0)[0]; s.finish(attempt, .attached, now: t0)
         s.forget("a")
         s.want(["a"], selected: nil)
-        XCTAssertEqual(s.next(now: t0), ["a"])
+        XCTAssertEqual(s.next(now: t0).map(\.id), ["a"])
     }
+}
+
+actor AuthorisationCalls {
+    private var n = 0
+    func next() -> Int { defer { n += 1 }; return n }
 }
