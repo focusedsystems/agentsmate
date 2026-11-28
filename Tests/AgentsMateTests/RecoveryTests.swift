@@ -330,20 +330,24 @@ final class DetachedStoreTests: XCTestCase {
         XCTAssertTrue(store.isDetached(row.id), "syncing the app's lanes keeps Detached rows")
 
         // A row added for the session's folder claims it; closing the row
-        // without stopping, the default, lists the session again.
+        // without stopping keeps the session running and hidden.
         store.add(AgentLane(id: "b", title: "B", directory: URL(fileURLWithPath: "/tmp/b"), backendID: "fake", isClosable: true),
                   open: false)
         XCTAssertTrue(store.detachedIDs.isEmpty)
         store.close("b")
-        XCTAssertEqual(store.detachedIDs, [row.id])
+        XCTAssertTrue(store.detachedIDs.isEmpty, "a closed row's session stays hidden")
 
         // The old option no longer makes closing stop the session.
         store.configuration.closeStopsLane = true
         store.add(AgentLane(id: "c", title: "C", directory: URL(fileURLWithPath: "/tmp/b"), backendID: "fake", isClosable: true),
                   open: false)
         store.close("c")
-        XCTAssertEqual(store.detachedIDs, [row.id], "close never ends the session")
+        XCTAssertTrue(store.detachedIDs.isEmpty, "close never ends the session, and the session stays hidden")
 
+        // Opening it again lists it.
+        var again = AgentLane(id: "d", title: "D", backendID: "fake")
+        again.sessionName = "lane-b"
+        store.unhide(again)
         store.sweepForDetachedSessions()
         await waitFor { !store.detachedIDs.isEmpty }
         XCTAssertTrue(store.canStop(row.id))

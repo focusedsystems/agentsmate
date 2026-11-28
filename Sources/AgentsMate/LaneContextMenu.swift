@@ -193,6 +193,7 @@ struct LaneContextMenu: View {
         case .submenu(.duplicate):
             return store.canDuplicate(lane.id)
                 || store.availableBackends.contains { store.canDuplicate(lane.id, backendID: $0.id) }
+        case .submenu(.mergeInto): return !(store.mergeTargets[lane.id] ?? []).isEmpty
         case .appItems: return rowActions.contains { $0.isEnabled(lane) }
         default: return true
         }
@@ -253,6 +254,13 @@ struct LaneContextMenu: View {
             LaneRunOnMenu(store: store, id: lane.id, reveal: reveal)
         case .submenu(.adopt):
             DetachedAdoptMenu(store: store, id: lane.id)
+        case .submenu(.mergeInto):
+            Menu("Merge Into") {
+                ForEach(store.mergeTargets[lane.id] ?? [], id: \.self) { target in
+                    Button(store.sessions[target]?.title ?? target) { store.merge(lane.id, into: target) }
+                }
+            }
+            .help("Point a saved lane in this folder at this session. The session the lane had keeps running.")
         case .submenu(.moveToSection):
             Menu("Move to Section") {
                 let current = store.layout.section(of: lane)
