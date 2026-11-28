@@ -104,12 +104,18 @@ public struct TerminalLaunch: Equatable, Sendable {
     /// Added to the app's environment, after AgentsMate's own changes.
     public var environment: [String: String]
     public var directory: String
+    /// Where the program this runs ends up, when the launch itself says: an
+    /// ssh the app built names its destination. Anything else, a wrapper
+    /// script included, is worked out from the processes that are running.
+    public var location: LaunchLocation
 
-    public init(executable: String, arguments: [String], environment: [String: String] = [:], directory: String) {
+    public init(executable: String, arguments: [String], environment: [String: String] = [:], directory: String,
+                location: LaunchLocation = .inspect) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.directory = directory
+        self.location = location
     }
 }
 
