@@ -45,7 +45,7 @@ public struct AgentHomeView: View {
     public var body: some View {
         // Read once per update: the grouping walks every row.
         let columns = displayedColumns
-        let totals = AgentHome.totals(allGroups)
+        let totals = AgentHome.totals(columns)
         let stages = store.laneLoadStages
         let progress = store.laneLoadProgress(stages)
         let loading = store.homeLoading
@@ -82,7 +82,8 @@ public struct AgentHomeView: View {
 
     private var sessionsByID: [AgentLane.ID: AgentLaneSession] { store.sessions }
 
-    /// Every section with every row, before search and filters: the totals.
+    /// Every section with every row, before search and filters: whether
+    /// anything is hidden by them.
     private var allGroups: [(section: AgentHomeSection, items: [AgentHomeItem])] {
         AgentHome.grouped(store.homeSessions.map(AgentLaneStore.homeItem))
     }

@@ -28,7 +28,8 @@ public enum ClaudeAgentsList {
     /// permission prompt a hook just recorded.
     public static func parse(_ data: Data, includeInteractive: Bool = false, now: Date = Date(),
                              isResting: (String) -> Bool = { isResting(id: $0) },
-                             hasSubagents: (String) -> Bool = { hasSubagents(id: $0) }) -> [LaneStatus] {
+                             hasSubagents: (String) -> Bool = { hasSubagents(id: $0) },
+                             isIdleAtPrompt: (String) -> Bool = { isIdleAtPrompt(id: $0) }) -> [LaneStatus] {
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
         return entries.compactMap { entry in
             if !includeInteractive, entry.kind != "background" { return nil }
@@ -40,6 +41,10 @@ public enum ClaudeAgentsList {
             case let value where (value == "done" || value == "idle") && entry.kind == "background"
                 && entry.id.map(hasSubagents) == true: state = .running
             case "working", "busy": state = .running
+            // The list says "blocked" for a session sitting at an empty prompt
+            // too (after /clear, or a fresh start); only a question or a
+            // permission prompt needs the person.
+            case "blocked" where entry.kind == "background" && entry.id.map(isIdleAtPrompt) == true: state = .done
             case "blocked": state = .waitingForInput
             case "done", "idle": state = .done
             default: return nil
@@ -54,8 +59,24 @@ public enum ClaudeAgentsList {
 
     struct JobState: Decodable {
         struct InFlight: Decodable { var tasks: Int?; var kinds: [String]? }
+        struct Ask: Decodable { var text: String? }
+        var state: String?
         var tempo: String?
+        var detail: String?
+        var needs: String?
+        var needsAsk: Ask?
         var inFlight: InFlight?
+    }
+
+    /// Whether a background session the list calls blocked is only idle at an
+    /// empty prompt. Its job file then still says `working` (a session that
+    /// really waits says `blocked`) and carries no question (`needsAsk`,
+    /// `needs`), with nothing in flight. A job file that cannot be read
+    /// leaves the list's word standing.
+    public static func isIdleAtPrompt(id: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard let job = jobState(id: id, environment: environment) else { return false }
+        let asks = [job.needsAsk?.text, job.needs].contains { !($0 ?? "").isEmpty }
+        return job.state != "blocked" && !asks && (job.inFlight?.tasks ?? 0) == 0
     }
 
     /// Whether a background session the list calls working has in fact come
