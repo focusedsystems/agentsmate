@@ -180,13 +180,17 @@ struct SessionLedger: Equatable, Sendable {
         for name in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] where !name.hasPrefix(".") {
             let state = folder.appendingPathComponent(name).appendingPathComponent("state.json")
             guard let data = Self.regularFileData(state, limit: Self.maximumJobFile),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  !Self.hasDuplicateKeys(String(decoding: data, as: UTF8.self)) else { continue }
             let short = (object["daemonShort"] as? String) ?? name
             guard Self.isID(short) else { continue }
             func id(_ key: String) -> String? { (object[key] as? String).flatMap { Self.isID($0) ? $0 : nil } }
             var job = Job(short: short, sessionID: id("sessionId"), resumeID: id("resumeSessionId"), lane: Self.laneName(in: object))
             let detail = ((object["detail"] as? String) ?? "").lowercased()
             let unused = detail.contains("send a prompt to start")
+            if let lane = job.lane, !(1...100).contains(lane.count) || !lane.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) {
+                job.lane = nil
+            }
             job.hasHistory = !unused && (object["firstTerminalAt"] is String || (object["linkScanPath"] as? String)?.isEmpty == false)
             let jobState = object["state"] as? String
             job.isWaiting = jobState == "blocked" && !unused
@@ -216,6 +220,39 @@ struct SessionLedger: Equatable, Sendable {
         return shorts.min { key($0) < key($1) }
     }
 
+    /// Whether a JSON text names a key twice in one object. Parsers disagree
+    /// on which one counts, so a record that does is ambiguous and is not used.
+    static func hasDuplicateKeys(_ text: String) -> Bool {
+        var stack: [Set<String>?] = []
+        var expectKey = false
+        let chars = Array(text.unicodeScalars)
+        var i = 0
+        while i < chars.count {
+            switch chars[i] {
+            case "{": stack.append([]); expectKey = true
+            case "[": stack.append(nil); expectKey = false
+            case "}", "]": if !stack.isEmpty { stack.removeLast() }; expectKey = false
+            case ",": expectKey = (stack.last ?? nil) != nil
+            case ":": expectKey = false
+            case "\"":
+                var j = i + 1
+                while j < chars.count, chars[j] != "\"" { if chars[j] == "\\" { j += 1 }; j += 1 }
+                if expectKey, let top = stack.last, var keys = top {
+                    let raw = String(String.UnicodeScalarView(chars[i...min(j, chars.count - 1)]))
+                    guard let data = raw.data(using: .utf8),
+                          let key = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? String else { return true }
+                    if !keys.insert(key).inserted { return true }
+                    stack[stack.count - 1] = keys
+                }
+                expectKey = false
+                i = j
+            default: break
+            }
+            i += 1
+        }
+        return false
+    }
+
     /// The `CLAUDE_LANE` a job was started with: in the `--settings` JSON its
     /// respawn flags carry, or an `env` of its own.
     static func laneName(in object: [String: Any]) -> String? {
@@ -225,7 +262,7 @@ struct SessionLedger: Equatable, Sendable {
         if let name = lane(object["env"]), !name.isEmpty { return name }
         let flags = object["respawnFlags"] as? [String] ?? []
         for (index, flag) in flags.enumerated() where flag == "--settings" && index + 1 < flags.count {
-            guard let data = flags[index + 1].data(using: .utf8),
+            guard let data = flags[index + 1].data(using: .utf8), !hasDuplicateKeys(flags[index + 1]),
                   let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let name = lane(settings["env"]), !name.isEmpty else { continue }
             return name

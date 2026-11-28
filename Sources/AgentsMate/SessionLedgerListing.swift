@@ -19,23 +19,82 @@ extension SessionLedger {
              if (FILENAME ~ /\/by-lane\//) { if (n ~ /\.key$/) { sub(/\.key$/, "", n); print "K\t" n "\t" v } else print "L\t" n "\t" v }
              else print "N\t" n "\t" v }' "$d"/by-lane/* "$d"/* 2>/dev/null
     done
-    for d in "$J"/*/; do
-      f="${d}state.json"; [ -f "$f" ] || continue
-      d="${d%/}"; printf '@@JOB\t%s\n' "${d##*/}"; head -c 400000 "$f"; printf '\n'
-    done | awk '
-      function val(line) { sub(/^[^:]*: */, "", line); sub(/,$/, "", line); gsub(/\t/, "", line); gsub(/^"|"$/, "", line); return line }
-      function flush() { if (dir == "") return
-        printf "J\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", (short != "" ? short : dir), sid, rid, lane, prompted, state, unused, upd }
-      /^@@JOB\t/ { flush(); split($0, p, "\t"); dir = p[2]; short = sid = rid = lane = state = upd = ""; prompted = unused = 0; seenDetail = 0; next }
-      short == "" && /"daemonShort"/ { short = val($0) }
-      sid == "" && /"sessionId"/ { sid = val($0) }
-      rid == "" && /"resumeSessionId"/ { rid = val($0) }
-      state == "" && /^  "state"/ { state = val($0) }
-      upd == "" && /^  "updatedAt"/ { upd = val($0) }
-      !seenDetail && /^  "detail"/ { seenDetail = 1; if (tolower($0) ~ /send a prompt to start/) unused = 1 }
-      /"firstTerminalAt": *"/ || /"linkScanPath": *"/ { prompted = 1 }
-      lane == "" && match($0, /CLAUDE_LANE[^,}]*/) { l = substr($0, RSTART, RLENGTH); sub(/[^A-Za-z0-9._-]*$/, "", l); sub(/.*[^A-Za-z0-9._-]/, "", l); lane = l }
-      END { flush() }'
+    [ -d "$J" ] && JOBS_DIR="$J" /usr/bin/osascript -l JavaScript <<'JXA'
+    ObjC.import('Foundation');
+    function run() {
+      var fm = $.NSFileManager.defaultManager, out = [];
+      var dir = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('JOBS_DIR'));
+      var list = fm.contentsOfDirectoryAtPathError(dir, $());
+      var names = list.isNil() ? [] : ObjC.deepUnwrap(list).sort().slice(0, 2000);
+      var idRe = /^[A-Za-z0-9-]{8,64}$/, laneRe = /^[A-Za-z0-9._-]{1,100}$/;
+      var stateRe = /^[a-z_-]{1,20}$/, dateRe = /^[0-9T:.Z+-]{1,40}$/;
+      function id(v) { return typeof v === 'string' && idRe.test(v) ? v : ''; }
+      // A record that names a key twice is ambiguous: parsers disagree on which one counts.
+      function hasDuplicateKeys(t) {
+        var stack = [], expectKey = false, i = 0, n = t.length;
+        while (i < n) {
+          var c = t.charAt(i);
+          if (c === '{') { stack.push({}); expectKey = true; }
+          else if (c === '[') { stack.push(null); expectKey = false; }
+          else if (c === '}' || c === ']') { stack.pop(); expectKey = false; }
+          else if (c === ',') { expectKey = stack.length > 0 && stack[stack.length - 1] !== null; }
+          else if (c === ':') { expectKey = false; }
+          else if (c === '"') {
+            var j = i + 1;
+            while (j < n && t.charAt(j) !== '"') { if (t.charAt(j) === '\\') j++; j++; }
+            if (expectKey && stack.length > 0 && stack[stack.length - 1] !== null) {
+              var key; try { key = JSON.parse(t.substring(i, j + 1)); } catch (e) { return true; }
+              var seen = stack[stack.length - 1];
+              if (Object.prototype.hasOwnProperty.call(seen, '$' + key)) return true;
+              seen['$' + key] = 1;
+            }
+            expectKey = false; i = j;
+          }
+          i++;
+        }
+        return false;
+      }
+      function plain(o) { return o !== null && typeof o === 'object' && !Array.isArray(o); }
+      function envLane(env) { return plain(env) && typeof env.CLAUDE_LANE === 'string' && env.CLAUDE_LANE !== '' ? env.CLAUDE_LANE : null; }
+      function laneName(o) {
+        var top = envLane(o.env);
+        if (top !== null) return top;
+        var flags = o.respawnFlags;
+        if (!Array.isArray(flags) || !flags.every(function (f) { return typeof f === 'string'; })) return null;
+        for (var i = 0; i + 1 < flags.length; i++) {
+          if (flags[i] !== '--settings') continue;
+          var settings; try { settings = JSON.parse(flags[i + 1]); } catch (e) { continue; }
+          if (hasDuplicateKeys(flags[i + 1])) continue;
+          var found = plain(settings) ? envLane(settings.env) : null;
+          if (found !== null) return found;
+        }
+        return null;
+      }
+      names.forEach(function (name) {
+        if (name.charAt(0) === '.') return;
+        var path = dir + '/' + name + '/state.json';
+        var attrs = fm.attributesOfItemAtPathError(path, $());
+        if (attrs.isNil()) return;
+        var size = ObjC.unwrap(attrs.objectForKey('NSFileSize'));
+        if (!(size > 0 && size <= 2097152)) return;
+        var text = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, $());
+        if (text.isNil()) return;
+        var raw = ObjC.unwrap(text), o;
+        try { o = JSON.parse(raw); } catch (e) { return; }
+        if (!plain(o) || hasDuplicateKeys(raw)) return;
+        var short = typeof o.daemonShort === 'string' ? o.daemonShort : name;
+        if (!idRe.test(short)) return;
+        var lane = laneName(o); if (lane !== null && !laneRe.test(lane)) lane = null;
+        var detail = typeof o.detail === 'string' ? o.detail.toLowerCase() : '';
+        var unused = detail.indexOf('send a prompt to start') >= 0;
+        var prompted = typeof o.firstTerminalAt === 'string' || (typeof o.linkScanPath === 'string' && o.linkScanPath !== '');
+        var state = typeof o.state === 'string' && stateRe.test(o.state) ? o.state : '';
+        var upd = typeof o.updatedAt === 'string' && dateRe.test(o.updatedAt) ? o.updatedAt : '';
+        out.push(['J', short, id(o.sessionId), id(o.resumeSessionId), lane === null ? '' : lane, prompted ? '1' : '0', state, unused ? '1' : '0', upd].join('\t'));
+      });
+      return out.join('\n');
+    }
+    JXA
     } 2>/dev/null | head -n 4000
     """#
 

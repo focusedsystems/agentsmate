@@ -217,9 +217,7 @@ enum CodexHolders {
             process.standardError = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
             guard (try? process.run()) != nil else { return nil }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            guard let data = BoundedProcessOutput.read(process, from: out, limit: 4 << 20, timeout: timeout) else { return nil }
             return parse(String(decoding: data, as: UTF8.self), marks: marks)
         }.value
     }

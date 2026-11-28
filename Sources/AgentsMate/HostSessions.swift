@@ -218,16 +218,17 @@ enum HostSessions {
             process.standardError = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
             guard (try? process.run()) != nil else { return nil }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
-                if process.isRunning { process.terminate() }
+            // A host's answer is untrusted: past the cap it is no answer, and
+            // the ssh this started is ended.
+            guard let data = BoundedProcessOutput.read(process, from: stdout, limit: HostSessions.maximumAnswer, timeout: timeout) else {
+                return nil
             }
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            // A host's answer is untrusted: an absurd one is no answer.
-            guard data.count <= 4 << 20 else { return nil }
             return parse(String(decoding: data, as: UTF8.self), marks: marks)
         }.value
     }
+
+    /// The most a host's answer may be.
+    static let maximumAnswer = 4 << 20
 
     /// A Claude short id: letters, digits and dashes only.
     static func isValidAgentID(_ id: String) -> Bool {

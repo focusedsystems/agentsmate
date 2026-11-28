@@ -405,6 +405,9 @@ public final class AgentLaneStore: ObservableObject {
     /// session.
     func boundSessionLaunch(for session: AgentLaneSession) -> TerminalLaunch? {
         guard let owned = ownedSession(for: session.lane), isLive(owned) else { return nil }
+        // A ledger's choice is a guess until the host's bindings are known.
+        if ledgerSessions[session.lane.id] == owned, mergedSessions[session.lane.id] == nil,
+           !bindingsAllowLedger(host: owned.host) { return nil }
         let config = configuration.hostSessions ?? HostSessionsConfiguration()
         return HostSessions.launch(.claude(id: owned.agentID, host: owned.host), lane: session.lane,
                                    shell: AgentLaneSession.loginShell, config: config)
@@ -1506,6 +1509,8 @@ public final class AgentLaneStore: ObservableObject {
     private(set) var ledgerSessions: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// What each other Mac's ledger files and job records said at its last answer.
     private(set) var hostLedgers: [String: SessionLedger] = [:]
+    /// The hosts whose latest answer could not say which lanes are bound.
+    private(set) var bindingsFailing: Set<String> = []
     /// The session the person merged each row into (Merge Into), by short
     /// id. It outranks the bindings and the ledger.
     private(set) var mergedSessions: [AgentLane.ID: String] = [:]
@@ -1854,10 +1859,13 @@ public final class AgentLaneStore: ObservableObject {
         for lane in lanes where !detachedIDs.contains(lane.id) && mergedSessions[lane.id] == nil {
             guard let backend = backends[lane.backendID], DetachedSessions.runsClaude(backend),
                   boundSession(for: lane) == nil, let place = ledgerPlace(for: lane, backend: backend) else { continue }
-            // A host that has not answered, or has sent no ledger, says nothing:
-            // the grouping it last gave stands, and nothing moves.
+            // A host that has not answered, has sent no ledger, has not yet said
+            // which lanes are bound (when the app has a bindings command), or
+            // whose running sessions are not known says nothing: the grouping
+            // it last gave stands, and nothing moves.
             guard let source = place.host == nil ? ledger : hostLedgers[place.host!],
-                  !(place.host.map { unknownHosts.contains($0) } ?? false) else {
+                  !(place.host.map { unknownHosts.contains($0) } ?? false),
+                  bindingsAllowLedger(host: place.host), sessionsKnown(on: place.host, records: records) else {
                 if let held = ledgerSessions[lane.id] { next[lane.id] = held }
                 if let held = laneSiblings[lane.id] { siblings[lane.id] = held }
                 continue
@@ -1897,6 +1905,31 @@ public final class AgentLaneStore: ObservableObject {
         let kept = siblings.filter { next[$0.key] != nil }
         if kept != laneSiblings { laneSiblings = kept }
     }
+
+    /// Whether a ledger may choose an owner on `host` (nil is this Mac): not
+    /// while the app has a bindings command and that host's bindings have not
+    /// been read successfully, because a lane the bindings would tie to a
+    /// session is not yet told from a lane that has none. Hosts with no
+    /// bindings command are always allowed.
+    func bindingsAllowLedger(host: String?) -> Bool {
+        guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false else { return true }
+        let key = host ?? (listingHosts?.selfName ?? "")
+        return knownBindings[key] != nil && !bindingsFailing.contains(key)
+    }
+
+    /// Whether the running sessions on `host` are known: some session of its
+    /// is listed. A list that came back empty may be a list that failed (the
+    /// ask hides errors), so it never makes a session count as gone.
+    private func sessionsKnown(on host: String?, records: [LaneStatus]) -> Bool {
+        if let host {
+            return hostListings[host]?.claude.contains { $0.state != .ended } == true
+        }
+        return records.contains(where: \.isPolled) || discovered.contains { $0.session.host == nil && $0.session.kind == ClaudeBackgroundLaneBackend.kind }
+    }
+
+    /// The Macs whose last good ledger grouping is being kept because they
+    /// have not answered lately.
+    var staleLedgerHosts: Set<String> { Set(hostLedgers.keys).intersection(unknownHosts) }
 
     /// The Mac whose ledger a lane's session is on (nil for this one), when
     /// it can be told: through the hosts registry, else only a lane that
@@ -2425,7 +2458,7 @@ public final class AgentLaneStore: ObservableObject {
             hostListings[host] = listing
             if host != listingHosts?.selfName, let ledger = listing.ledger { hostLedgers[host] = ledger }
             unknownHosts.remove(host)
-            if listing.bindingsKnown { knownBindings[host] = listing.bindings }
+            if listing.bindingsKnown { knownBindings[host] = listing.bindings; bindingsFailing.remove(host) } else { bindingsFailing.insert(host) }
         } else {
             hostListings[host] = nil
             unknownHosts.insert(host)
@@ -2439,7 +2472,8 @@ public final class AgentLaneStore: ObservableObject {
     func receivedLocal(_ listing: HostSessionListing?) {
         hostAsksGoing.remove("")
         localListing = listing ?? localListing
-        if let listing, listing.bindingsKnown { knownBindings[""] = listing.bindings }
+        if let listing, listing.bindingsKnown { knownBindings[""] = listing.bindings; bindingsFailing.remove("") }
+        else if listing != nil { bindingsFailing.insert("") }
         bindingsChanged()
     }
 
