@@ -62,6 +62,13 @@ struct SessionLedger: Equatable, Sendable {
         var resumeID: String?
         /// The lane the session was started for (`CLAUDE_LANE`).
         var lane: String?
+        /// The session was prompted at some point, so it has a conversation.
+        var hasHistory = false
+        /// It is working a turn now.
+        var isWorking = false
+        /// It is blocked on a question.
+        var isWaiting = false
+        var updatedAt: Date?
 
         var ids: [String] { [short, sessionID, resumeID].compactMap { $0 } }
     }
@@ -177,10 +184,36 @@ struct SessionLedger: Equatable, Sendable {
             let short = (object["daemonShort"] as? String) ?? name
             guard Self.isID(short) else { continue }
             func id(_ key: String) -> String? { (object[key] as? String).flatMap { Self.isID($0) ? $0 : nil } }
-            let job = Job(short: short, sessionID: id("sessionId"), resumeID: id("resumeSessionId"), lane: Self.laneName(in: object))
+            var job = Job(short: short, sessionID: id("sessionId"), resumeID: id("resumeSessionId"), lane: Self.laneName(in: object))
+            let detail = ((object["detail"] as? String) ?? "").lowercased()
+            let unused = detail.contains("send a prompt to start")
+            job.hasHistory = !unused && (object["firstTerminalAt"] is String || (object["linkScanPath"] as? String)?.isEmpty == false)
+            let jobState = object["state"] as? String
+            job.isWaiting = jobState == "blocked" && !unused
+            job.isWorking = jobState == "working" && !unused
+            job.updatedAt = (object["updatedAt"] as? String).flatMap(Self.parseDate)
             jobs[short] = job
             if let lane = job.lane { jobsByLane[lane, default: []].append(short) }
         }
+    }
+
+    private static func parseDate(_ text: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+
+    /// The session of `shorts` a lane shows first: one with a conversation
+    /// before one nobody has prompted, then one working, then one waiting on
+    /// a question, then the most recently active. A session no job record
+    /// describes ranks last, so it never replaces one that is described.
+    func primary(of shorts: [String]) -> String? {
+        func key(_ short: String) -> (Int, Int, TimeInterval, String) {
+            guard let job = jobs[short] else { return (2, 3, 0, short) }
+            let activity = job.isWorking ? 0 : job.isWaiting ? 1 : 2
+            return (job.hasHistory ? 0 : 1, activity, -(job.updatedAt?.timeIntervalSince1970 ?? 0), short)
+        }
+        return shorts.min { key($0) < key($1) }
     }
 
     /// The `CLAUDE_LANE` a job was started with: in the `--settings` JSON its

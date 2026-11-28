@@ -194,6 +194,7 @@ struct LaneContextMenu: View {
             return store.canDuplicate(lane.id)
                 || store.availableBackends.contains { store.canDuplicate(lane.id, backendID: $0.id) }
         case .submenu(.mergeInto): return !(store.mergeTargets[lane.id] ?? []).isEmpty
+        case .submenu(.otherSessions): return !(store.siblingRows[lane.id] ?? []).isEmpty
         case .appItems: return rowActions.contains { $0.isEnabled(lane) }
         default: return true
         }
@@ -254,6 +255,17 @@ struct LaneContextMenu: View {
             LaneRunOnMenu(store: store, id: lane.id, reveal: reveal)
         case .submenu(.adopt):
             DetachedAdoptMenu(store: store, id: lane.id)
+        case .submenu(.otherSessions):
+            let rows = store.siblingRows[lane.id] ?? []
+            Menu("Other Sessions (\(rows.count))") {
+                ForEach(rows, id: \.self) { id in
+                    Button(store.sessions[id]?.title ?? id) { reveal(); store.open(id) }
+                }
+                Divider()
+                let shown = store.expandedSiblings.contains(lane.id)
+                Button(shown ? "Collapse in List" : "Show in List") { store.setSiblingsExpanded(!shown, for: lane.id) }
+            }
+            .help("The lane's other running sessions. Nothing is stopped or merged; each is its own conversation.")
         case .submenu(.mergeInto):
             Menu("Merge Into") {
                 ForEach(store.mergeTargets[lane.id] ?? [], id: \.self) { target in

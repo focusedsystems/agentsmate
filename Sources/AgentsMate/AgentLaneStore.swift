@@ -458,6 +458,7 @@ public final class AgentLaneStore: ObservableObject {
         for backend in backends { self.backends[backend.id] = backend }
         self.selectedID = defaults.string(forKey: keys.selectedLane)
         self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
+        self.expandedSiblings = Set(defaults.stringArray(forKey: keys.expandedSiblings) ?? [])
         self.mergedSessions = defaults.dictionary(forKey: keys.mergedSessions) as? [String: String] ?? [:]
         self.showingHome = configuration.showsHome && defaults.bool(forKey: keys.showingHome)
         if configuration.showsHome, configuration.opensActiveOnly { defaults.set(true, forKey: keys.filterOpen) }
@@ -1215,6 +1216,10 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Whether another lane resolves to the same backend session as `id`.
     func sharesBackendSession(_ id: AgentLane.ID) -> Bool {
+        // Rows that show one Claude session each take no title from it and
+        // send none to it, or they would rename it back and forth.
+        if let short = sessions[id]?.record?.agentID,
+           sessions.values.contains(where: { $0.id != id && $0.record?.agentID == short }) { return true }
         guard let lane = lanes.first(where: { $0.id == id }), let backend = backends[lane.backendID],
               let name = backend.sessionName(for: lane) else { return false }
         return lanes.contains { other in
@@ -1503,6 +1508,16 @@ public final class AgentLaneStore: ObservableObject {
     /// Sessions the person closed that keep running, hidden until they open
     /// one again: `id:<short id>` or `key:<found key>`, oldest first.
     private(set) var hiddenSessions: [String] = []
+    /// The owner each row's session resolved to (``SessionIdentity/resolve(_:)``).
+    private(set) var resolvedOwners: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
+    /// Each lane's other live sessions by short id: those started for the same
+    /// lane name that the lane does not show first.
+    private(set) var laneSiblings: [AgentLane.ID: [String]] = [:]
+    /// The found rows of those sessions, by lane.
+    private(set) var siblingRows: [AgentLane.ID: [AgentLane.ID]] = [:]
+    /// Lanes whose other sessions are listed under them; the rest are
+    /// collapsed into the lane's Other Sessions menu.
+    @Published private(set) var expandedSiblings: Set<AgentLane.ID> = []
     /// The rows a found row can be merged into: the Claude rows on this Mac
     /// whose folder holds the found session's. Worked out when found rows
     /// are placed, so a menu never reads the disk.
@@ -1746,6 +1761,31 @@ public final class AgentLaneStore: ObservableObject {
             if !ids.isEmpty { targets[id] = ids }
         }
         if targets != mergeTargets { mergeTargets = targets }
+        var siblingIDs: [AgentLane.ID: [AgentLane.ID]] = [:]
+        for (owner, shorts) in laneSiblings {
+            let ids = detachedIDs.filter { id in DetachedSessions.ownAgentID(ofLaneID: id).map(shorts.contains) ?? false }.sorted()
+            if !ids.isEmpty { siblingIDs[owner] = ids }
+        }
+        if siblingIDs != siblingRows { siblingRows = siblingIDs }
+    }
+
+    /// Show or hide a lane's other sessions in the list. Hidden, they are
+    /// reached from the lane's Other Sessions menu, and a row that is open
+    /// stays in the list.
+    func setSiblingsExpanded(_ expanded: Bool, for lane: AgentLane.ID) {
+        if expanded { expandedSiblings.insert(lane) } else { expandedSiblings.remove(lane) }
+        defaults.set(expandedSiblings.sorted(), forKey: keys.expandedSiblings)
+        objectWillChange.send()
+    }
+
+    /// The found rows kept out of the list because their lane's other
+    /// sessions are collapsed.
+    private var collapsedSiblingRows: Set<AgentLane.ID> {
+        var hidden = Set<AgentLane.ID>()
+        for (owner, ids) in siblingRows where !expandedSiblings.contains(owner) {
+            for id in ids where id != selectedID && id != splitID && sessions[id]?.isAttached != true { hidden.insert(id) }
+        }
+        return hidden
     }
 
     private func normalizedPath(_ path: String) -> String {
@@ -1786,9 +1826,10 @@ public final class AgentLaneStore: ObservableObject {
     /// files (read at the last sweep): the row's own file, then the file
     /// for its session name, then the one running session started for its
     /// lane name. Rows with a binding or a merge keep that. A session two
-    /// rows would own goes to the one with the stronger claim, and to
-    /// neither when the claims tie. Nothing here touches the disk.
+    /// rows would own goes to the one with the stronger file, and rows that
+    /// tie are settled by ``SessionIdentity/resolve(_:)``. Nothing here touches the disk.
     private func refreshLedgerSessions(records: [LaneStatus]) {
+        defer { resolveOwners() }
         guard !ledger.isEmpty || !ledgerSessions.isEmpty else { return }
         var live = Set<String>()
         for record in records where record.state != .ended { if let id = record.agentID { live.insert(id) } }
@@ -1796,6 +1837,7 @@ public final class AgentLaneStore: ObservableObject {
             if let id = item.session.agentID { live.insert(id) }
         }
         var claims: [String: [(lane: AgentLane.ID, rank: Int)]] = [:]
+        var siblings: [AgentLane.ID: [String]] = [:]
         for lane in lanes where !detachedIDs.contains(lane.id) && lane.host == nil && mergedSessions[lane.id] == nil {
             guard let backend = backends[lane.backendID], DetachedSessions.laneHost(backend) == nil,
                   DetachedSessions.runsClaude(backend), boundSession(for: lane) == nil else { continue }
@@ -1805,17 +1847,32 @@ public final class AgentLaneStore: ObservableObject {
                 let shorts = ledger.jobs(forLaneName: name).map(\.short).filter(live.contains)
                 if shorts.count == 1 { pick = (shorts[0], .job) }
             }
-            guard let pick, live.contains(pick.short) else { continue }
+            guard var pick, live.contains(pick.short) else { continue }
+            // A lane started more than once has several sessions. It shows
+            // the one with the most to show, never an empty one over one with
+            // history, and keeps the one it has while it is open here.
+            if pick.source != .job, let name {
+                let group = Array(Set([pick.short] + ledger.jobs(forLaneName: name).map(\.short).filter(live.contains)))
+                if group.count > 1 {
+                    var primary = ledger.primary(of: group) ?? pick.short
+                    if sessions[lane.id]?.isAttached == true, let held = ledgerSessions[lane.id], group.contains(held) { primary = held }
+                    siblings[lane.id] = group.filter { $0 != primary }.sorted()
+                    pick.short = primary
+                }
+            }
             let rank = pick.source == .byLane ? 0 : pick.source == .name ? 1 : 2
             claims[pick.short, default: []].append((lane.id, rank))
         }
         var next: [AgentLane.ID: String] = [:]
         for (short, list) in claims {
             let best = list.map(\.rank).min() ?? 0
-            let strongest = list.filter { $0.rank == best }
-            if strongest.count == 1 { next[strongest[0].lane] = short }
+            // Rows that tie both name the session; ``SessionIdentity/resolve(_:)``
+            // lets one of them keep it.
+            for claim in list where claim.rank == best { next[claim.lane] = short }
         }
         if next != ledgerSessions { ledgerSessions = next }
+        let kept = siblings.filter { next[$0.key] != nil }
+        if kept != laneSiblings { laneSiblings = kept }
     }
 
     /// Fold a found row into the row that owns its session: the owner keeps
@@ -2358,9 +2415,34 @@ public final class AgentLaneStore: ObservableObject {
     /// has no binding, or when its host's bindings have never been known.
     func ownedSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
         guard !detachedIDs.contains(lane.id) else { return nil }
-        if let merged = mergedSessions[lane.id] { return .init(host: nil, agentID: merged) }
-        if let bound = boundSession(for: lane) { return bound }
-        return ledgerSessions[lane.id].map { .init(host: nil, agentID: $0) }
+        return resolvedOwners[lane.id]
+    }
+
+    /// What each row claims before two rows that name one session are
+    /// settled (``SessionIdentity/resolve(_:)``).
+    private func resolveOwners() {
+        var claims: [SessionIdentity.Claim] = []
+        for lane in lanes where !detachedIDs.contains(lane.id) {
+            let owned: DetachedSessions.OwnedSession
+            let source: SessionIdentity.Source
+            if let merged = mergedSessions[lane.id] {
+                owned = .init(host: nil, agentID: merged)
+                source = .merged
+            } else if let bound = boundSession(for: lane) {
+                owned = bound
+                source = lane.agentSessionID == bound.agentID ? .saved : .bound
+            } else if let id = ledgerSessions[lane.id] {
+                owned = .init(host: nil, agentID: id)
+                source = lane.agentSessionID == id ? .saved : .ledger
+            } else {
+                continue
+            }
+            claims.append(.init(lane: lane.id, owned: owned, source: source,
+                                agent: backends[lane.backendID].flatMap(SessionIdentity.agentName(of:)),
+                                isClosable: lane.isClosable))
+        }
+        let resolved = SessionIdentity.resolve(claims)
+        if resolved != resolvedOwners { resolvedOwners = resolved }
     }
 
     /// The session the hosts' bindings tie a lane to.
@@ -3170,6 +3252,7 @@ public final class AgentLaneStore: ObservableObject {
         var repositoryOrder: [String]
         var detached: Set<AgentLane.ID>
         var owners: [AgentLane.ID: AgentLane.ID]
+        var collapsed: Set<AgentLane.ID>
         var placesDetached: Bool
         var activity: [Date?]
     }
@@ -3181,7 +3264,7 @@ public final class AgentLaneStore: ObservableObject {
     /// The list as it stands; see ``ListSnapshot``.
     public var listSnapshot: ListSnapshot {
         let key = ListSnapshotKey(lanes: lanes, layout: layout, repositoryOrder: defaultRepositoryOrder,
-                                  detached: detachedIDs, owners: detachedOwners,
+                                  detached: detachedIDs, owners: detachedOwners, collapsed: collapsedSiblingRows,
                                   placesDetached: configuration.placesDetachedSessions,
                                   activity: layout.sort == .manual ? [] : lanes.map { sessions[$0.id]?.lastActivity })
         if let cached = cachedListSnapshot, cached.key == key { return cached.value }
@@ -3208,6 +3291,7 @@ public final class AgentLaneStore: ObservableObject {
 
     private func computeGroups(_ orderedLanes: [AgentLane]) -> [LaneGroup] {
         let detached = detachedIDs
+        let collapsed = collapsedSiblingRows
         var groups = layout.groups(for: orderedLanes.filter { !detached.contains($0.id) }) { [sessions] lane in
             sessions[lane.id]?.lastActivity
         }
@@ -3215,7 +3299,7 @@ public final class AgentLaneStore: ObservableObject {
         // Each found session goes just under the row whose folder holds it,
         // after any found before it; the rest make the Detached group.
         var loose: [AgentLane] = []
-        for lane in lanes where detached.contains(lane.id) {
+        for lane in lanes where detached.contains(lane.id) && !collapsed.contains(lane.id) {
             guard configuration.placesDetachedSessions, let owner = detachedOwners[lane.id],
                   let g = groups.firstIndex(where: { $0.lanes.contains { $0.id == owner } }),
                   let index = groups[g].lanes.firstIndex(where: { $0.id == owner }) else {
@@ -3399,7 +3483,16 @@ public final class AgentLaneStore: ObservableObject {
     /// Every section a lane can be moved to.
     public var sectionNames: [String] { listSnapshot.sectionNames }
 
-    public func detach(_ id: AgentLane.ID) { sessions[id]?.detach() }
+    public func detach(_ id: AgentLane.ID) {
+        guard let session = sessions[id], session.isAttached else { return }
+        session.detach()
+        // Detaching leaves the pane as it was on a row that is not on show, so
+        // the row says what happened.
+        session.showRenameNotice(session.backend.keepsRunningWhenDetached
+            ? "Detached. The session keeps running; Reattach brings it back."
+            : "Detached. This lane's agent ended with its terminal.")
+        objectWillChange.send()
+    }
 
     public func reattach(_ id: AgentLane.ID) {
         guard let session = sessions[id] else { return }
@@ -3611,10 +3704,26 @@ public final class AgentLaneStore: ObservableObject {
         var owned: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
         let listed = records.filter(\.isPolled)
         let now = Date()
+        // The Claude sessions rows own on this Mac, by short id.
+        var ownerOfShort: [String: AgentLane.ID] = [:]
+        for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
             var record = match.find(in: records)
             var polled = record?.isPolled == true ? record : match.find(in: listed)
+            if !detachedIDs.contains(session.id) {
+                // A status record never colours a row of the other agent, and a
+                // row that does not own a session never takes one another row owns.
+                let agent = SessionIdentity.agentName(of: session.backend)
+                func allowed(_ r: LaneStatus?) -> LaneStatus? {
+                    guard let r else { return nil }
+                    guard SessionIdentity.accepts(rowAgent: agent, recordAgent: r.agent) else { return nil }
+                    if let short = r.agentID, let owner = ownerOfShort[short], owner != session.id { return nil }
+                    return r
+                }
+                record = allowed(record)
+                polled = allowed(polled)
+            }
             var remote: AgentLaneSession.RemoteStatus?
             if !detachedIDs.contains(session.id), let host = remoteStatusHost(for: session.lane) {
                 (record, polled, remote) = remoteView(of: session, on: host, match: match, local: record,
@@ -3967,6 +4076,8 @@ public struct AgentsModeKeys: Sendable {
     public var hiddenSessions: String { prefix + "hiddenSessions" }
     /// The session each saved lane was merged into, by lane id.
     public var mergedSessions: String { prefix + "mergedSessions" }
+    /// The lanes whose other sessions the person left expanded in the list.
+    public var expandedSiblings: String { prefix + "expandedSiblings" }
     /// The person's sidebar shape, over the app's defaults
     /// (``AgentSidebarSettingsSection``).
     public var showsSectionHeadings: String { prefix + "showsSectionHeadings" }
