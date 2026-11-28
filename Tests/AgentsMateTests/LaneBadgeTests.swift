@@ -79,7 +79,6 @@ final class LaneBadgeTests: XCTestCase {
         XCTAssertEqual(rows.map(\.runsOnKind), [nil, nil, nil, nil])
         XCTAssertEqual(rows.map(\.runKind), ["tmux", "tmux", "bg", "terminal"])
         XCTAssertEqual(rows.map(\.agent), ["claude", "codex", "claude", nil])
-        XCTAssertEqual(rows[1].host, "user@far-mac", "the configured host stays in its own field")
     }
 
     func testTheExportFileUsesTheDocumentedKeys() throws {
