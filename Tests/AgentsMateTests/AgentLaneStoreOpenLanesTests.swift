@@ -63,6 +63,20 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
         XCTAssertEqual(s.openLaneKey(forLane: "g")?.host, "laptop", "this Mac's own name, in any case, is this Mac")
     }
 
+    /// An automatic attach runs through the same governed terminal as a click, and its image paste goes nowhere guessed.
+    func testAnAutomaticAttachUsesTheGovernedTerminalAndTheSafePasteTarget() {
+        let view = store.sessions["a"]!.view
+        let cutsBefore = view.scrollback.cuts
+        XCTAssertTrue(store.startAttach(laneID: "a", line: "exec sleep 30", size: (columns: 300, rows: 80), operation: OpenLaneOperation(id: 1)))
+        XCTAssertEqual(view.scrollback.cuts, cutsBefore, "a size hint on a view that never ran cuts no history")
+        XCTAssertEqual(view.pasteConfiguration.target, .uncertain, "no guessed place for an image")
+        // A view that has run is not resized directly: its layout does that, through the governor.
+        store.sessions["a"]?.detach()
+        let before = view.getTerminal().cols
+        XCTAssertTrue(store.startAttach(laneID: "a", line: "exec sleep 30", size: (columns: 120, rows: 40), operation: OpenLaneOperation(id: 2)))
+        XCTAssertEqual(view.getTerminal().cols, before)
+    }
+
     func testRowsCarryTheKeyAndWhetherTheTerminalIsAttached() {
         let rows = store.openLaneRows()
         XCTAssertEqual(rows.map(\.laneID).sorted(), ["a", "r", "s", "w"])
