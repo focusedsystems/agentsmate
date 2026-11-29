@@ -110,7 +110,7 @@ extension AgentLaneStore {
     /// attached, a stopped one is resumed in a new row. Nothing is stopped.
     @discardableResult
     func resume(_ choice: ResumableSession, from origin: AgentLane.ID) -> AgentLane.ID? {
-        if choice.isRunning, let short = choice.shortID { return openRunningSession(short, near: origin) }
+        if choice.isRunning, let short = choice.shortID { return openRunningSession(short, near: origin, origin: .person) }
         return resumeStopped(choice, near: origin)
     }
 
@@ -123,15 +123,15 @@ extension AgentLaneStore {
     /// with `claude attach <id>` on the Mac it runs on (the one `origin`
     /// runs on). The row `origin` is left as it was.
     @discardableResult
-    func openRunningSession(_ id: String, near origin: AgentLane.ID?) -> AgentLane.ID? {
+    func openRunningSession(_ id: String, near anchor: AgentLane.ID?, origin: LaneChangeOrigin) -> AgentLane.ID? {
         guard HostSessions.isValidAgentID(id), let backend = claudeBackgroundBackend else { return nil }
-        let section = section(near: origin)
+        let section = section(near: anchor)
         if let existing = laneHolding(sessionID: id) {
             if isDetached(existing) { adopt(existing, into: section, attach: false) }
-            open(existing, origin: .person)   // Resume Session is Rod's command
+            open(existing, origin: origin)
             return existing
         }
-        let originSession = origin.flatMap { sessions[$0] }
+        let originSession = anchor.flatMap { sessions[$0] }
         let host = originSession.flatMap(remoteAgentHost(for:))
         let records: [LaneStatus]
         if let host {
@@ -158,9 +158,9 @@ extension AgentLaneStore {
             guard launch != nil else { return nil }
         }
         layout.move(lane.id, to: section)
-        guard let session = add(lane, focus: true, open: false, after: origin, origin: .person) else { return nil }
+        guard let session = add(lane, focus: true, open: false, after: anchor, origin: origin) else { return nil }
         session.attachOnlyLaunch = launch
-        open(lane.id, origin: .person)
+        open(lane.id, origin: origin)
         return lane.id
     }
 

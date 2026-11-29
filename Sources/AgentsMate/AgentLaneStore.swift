@@ -3259,7 +3259,7 @@ public final class AgentLaneStore: ObservableObject {
         session.shortcutResolver = { [weak self] event in self?.shortcuts.terminalShortcut(for: event) }
         session.onOpenLink = { [weak self] url in self?.onOpenLink?(url, id) ?? false }
         session.onBackgroundSessionRefusal = { [weak self] sessionID in
-            self?.openRunningSession(sessionID, near: id)
+            self?.openRunningSession(sessionID, near: id, origin: .system)
         }
         session.onSectionFromAgent = { [weak self] section in
             guard let self, self.layout.assignments[id] == nil, self.layout.section(of: lane) != section else { return }
