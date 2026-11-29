@@ -37,10 +37,14 @@ struct LaneTitleSync: Equatable {
     /// A title read once that is neither the old one nor the new: the session's
     /// own rename wins only once the same one has been read twice in a row.
     private var rival: String?
+    /// A queued rename came back from a relaunch with the title it was measured
+    /// against, and no title has been read since: until one is, a session
+    /// renamed meanwhile cannot be told apart, so nothing is typed.
+    private var unverified = false
 
     /// A different title has been read once while a rename is queued, so
     /// nothing is typed until a second read settles it.
-    var isWeighingSessionTitle: Bool { pending != nil && rival != nil }
+    var isWeighingSessionTitle: Bool { pending != nil && (rival != nil || unverified) }
 
     /// What is saved with a queued rename, so a relaunch can still tell a
     /// session renamed meanwhile from the title the row was measured against.
@@ -54,6 +58,7 @@ struct LaneTitleSync: Equatable {
         self.pending = pending
         self.gaveUp = gaveUp
         self.baseline = pending != nil ? baseline : nil
+        self.unverified = self.baseline != nil
     }
 
     /// The row's name changed some other way than the person renaming it (it
@@ -77,6 +82,7 @@ struct LaneTitleSync: Equatable {
 
     /// The person named the row.
     mutating func rowRenamed(to name: String) {
+        unverified = false
         baseline = seen ?? acknowledged
         baselineReadSince = false
         rival = nil
@@ -91,6 +97,7 @@ struct LaneTitleSync: Equatable {
     /// about the old one applies: a rename the person made for it is never
     /// typed into this one, and this one's title is read afresh.
     mutating func sessionChanged() {
+        unverified = false
         baseline = nil
         baselineReadSince = false
         rival = nil
@@ -107,6 +114,7 @@ struct LaneTitleSync: Equatable {
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
     mutating func rowReset(sessionTitle: String?) {
+        unverified = false
         baseline = nil
         baselineReadSince = false
         rival = nil
@@ -121,6 +129,7 @@ struct LaneTitleSync: Equatable {
     /// The rename was typed into the agent.
     mutating func typed(now: Date = Date()) {
         guard let name = pending else { return }
+        unverified = false
         awaiting = (name, now.addingTimeInterval(Self.awaitingWindow), seen ?? acknowledged)
         baseline = nil
         baselineReadSince = false
@@ -142,6 +151,11 @@ struct LaneTitleSync: Equatable {
             if let clean, Self.same(clean, waiting.before), !Self.same(clean, waiting.name) {
                 if attempts < Self.maxAttempts {
                     pending = waiting.name
+                    // The old title just read is what this retry is measured against,
+                    // and it has been read: a different one read twice wins.
+                    baseline = clean
+                    baselineReadSince = true
+                    rival = nil
                 } else {
                     // The old title that is still showing is settled: the row
                     // keeps the person's name until someone renames it there.
@@ -152,6 +166,19 @@ struct LaneTitleSync: Equatable {
             }
         }
         guard let clean else { candidate = nil; rival = nil; return nil }
+        if pending != nil, unverified {
+            unverified = false
+            if Self.same(clean, baseline) {
+                baselineReadSince = true
+            } else if !Self.same(clean, pending) {
+                // Something else than the title the rename was measured against, and
+                // not read before: the first of the two reads that decide it.
+                baselineReadSince = true
+                rival = clean
+                candidate = nil
+                return nil
+            }
+        }
         if let wanted = pending ?? awaiting?.name {
             // A title that is neither the old one nor the new, read after the
             // old one was read again, is the session's own rename, made after

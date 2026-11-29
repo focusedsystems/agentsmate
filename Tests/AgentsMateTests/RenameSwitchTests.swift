@@ -98,6 +98,7 @@ final class SwitchSiteTests: XCTestCase {
 
     func testThisMacUnderAnotherOfItsNamesIsNotAnotherMac() throws {
         let store = store()
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "mac-a", role: .hub, platform: "mac")], selfName: "mac-a"))
         store.liveSelfNameOverride = "mac-a"
         store.add(lane("a", "one", session: "cx-one"), focus: false, open: false, origin: .system)
         let session = try queued(store)
@@ -107,15 +108,15 @@ final class SwitchSiteTests: XCTestCase {
         XCTAssertNil(session.titleSync.pending, "another Mac is another session")
     }
 
-    func testReopeningAsAnotherAgentStartsFromTheRowsNameForTheNewSession() throws {
+    func testReopeningAsAnotherAgentQueuesNothingForTheNewSession() throws {
         let store = store()
         store.add(lane("a", "one", session: "cx-one"), focus: false, open: false, origin: .system)
         let session = try queued(store)
         let before = session.renameBinding
         store.reopen("a", as: "other")
         XCTAssertGreaterThan(session.renameBinding, before, "anything started for the old agent no longer applies")
-        XCTAssertEqual(session.titleSync.pending, "Mine", "the row's name is queued for the new session")
-        XCTAssertNil(session.titleSync.acknowledged, "and what was settled with the old one is gone")
+        XCTAssertNil(session.titleSync.pending, "the old queued rename is not for the new session")
+        XCTAssertEqual(session.titleSync, LaneTitleSync(), "and nothing settled or queued is left")
     }
 
     func testSwitchingBackendDoesTheSame() throws {
@@ -145,6 +146,8 @@ final class SwitchSiteTests: XCTestCase {
 
     func testFoldingARowCarriesItsQueuedNameOrSaysItWasDropped() throws {
         let store = store()
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac"))
+        store.liveSelfNameOverride = "hub-mac"
         store.add(lane("viewer", "view", session: "cx-view"), focus: false, open: false, origin: .system)
         store.add(lane("ownerA", "a", session: "cx-owner"), focus: false, open: false, origin: .system)
         store.add(lane("ownerB", "b", session: "cx-owner"), focus: false, open: false, origin: .system)

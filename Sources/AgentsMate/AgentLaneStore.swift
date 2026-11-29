@@ -391,17 +391,47 @@ public final class AgentLaneStore: ObservableObject {
         configuration.sessionFileDirectory?.appendingPathComponent(AgentLaneSession.fileName(id) + ".json")
     }
 
-    /// How an app's preparation of a lane changed what it attaches: another
+    /// Whether an app's preparation of a lane changed what it attaches: another
     /// agent, another Mac, or another session than one the row already had. A
     /// name or id the row did not have yet is the row finding out, not a switch.
-    enum PreparedChange { case backend, session }
+    func sessionChange(from old: AgentLane, to new: AgentLane) -> Bool {
+        if old.backendID != new.backendID { return true }
+        if old.host != new.host, !samePlace(old, new) { return true }
+        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return true }
+        if let a = old.sessionName, let b = new.sessionName, a != b { return true }
+        return false
+    }
 
-    func sessionChange(from old: AgentLane, to new: AgentLane) -> PreparedChange? {
-        if old.backendID != new.backendID { return .backend }
-        if old.host != new.host, !(isThisMac(old.host) && isThisMac(new.host)) { return .session }
-        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return .session }
-        if let a = old.sessionName, let b = new.sessionName, a != b { return .session }
-        return nil
+    /// Where a lane's session really runs, as its backend runs it: a Claude
+    /// background session where its host says (none is this Mac); a lane
+    /// wrapper on its host, else the hub, which is another Mac on a Mac that is
+    /// not the hub; any other program here. Unknown when the registry needed to
+    /// say is missing, and an unknown place is never taken to be this Mac.
+    enum RunPlace: Equatable { case thisMac, host(String), unknown }
+
+    func runPlace(of lane: AgentLane) -> RunPlace {
+        guard let backend = backends[lane.backendID] else { return .unknown }
+        func place(_ name: String) -> RunPlace { isThisMac(name) ? .thisMac : .host(name) }
+        if let command = backend as? CommandLaneBackend {
+            if let host = command.tmuxSessions?.host { return place(host) }
+            if command.passesDirectory {
+                guard let chosen = lane.host ?? (agentHosts ?? listingHosts)?.hub?.name, !chosen.isEmpty else { return .unknown }
+                return place(chosen)
+            }
+            return .thisMac
+        }
+        if backend is ClaudeBackgroundLaneBackend {
+            guard let host = lane.host, !host.isEmpty else { return .thisMac }
+            return place(host)
+        }
+        return .thisMac
+    }
+
+    /// Whether two lanes (or one before and after a change) really run in the
+    /// same place; a place that cannot be confirmed is not the same.
+    func samePlace(_ a: AgentLane, _ b: AgentLane) -> Bool {
+        let (x, y) = (runPlace(of: a), runPlace(of: b))
+        return x != .unknown && x == y
     }
 
     /// Start a lane's process, letting the app prepare it first.
@@ -413,9 +443,7 @@ public final class AgentLaneStore: ObservableObject {
                 lanes[index] = prepared
                 session.update(lane: prepared)
                 if let backend = backends[prepared.backendID] { session.update(backend: backend) }
-                if let change = sessionChange(from: was, to: prepared) {
-                    rowSessionChanged(session.id, .another, requeueRowName: change == .backend)
-                }
+                if sessionChange(from: was, to: prepared) { rowSessionChanged(session.id) }
             }
         }
         if !session.isAttached, session.attachOnlyLaunch == nil, let launch = boundSessionLaunch(for: session) {
@@ -1211,12 +1239,13 @@ public final class AgentLaneStore: ObservableObject {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         let value = host.flatMap { $0.isEmpty || $0 == agentHosts?.hub?.name ? nil : $0 }
         guard lanes[index].host != value else { return }
-        let was = lanes[index].host
+        let was = lanes[index]
         lanes[index].host = value
         guard let session = sessions[id] else { return }
         session.update(lane: lanes[index])
-        // This Mac under another of its names is the same place, not another session.
-        if !(isThisMac(was) && isThisMac(value)) { rowSessionChanged(id) }
+        // Moving a row to the place it already runs, by another name for it, is not
+        // another session; a move that cannot be confirmed as that is.
+        if !samePlace(was, lanes[index]) { rowSessionChanged(id) }
         if shouldReattach, session.isAttached { reattach(id, origin: .system) }
     }
 
@@ -1300,7 +1329,7 @@ public final class AgentLaneStore: ObservableObject {
             guard remote.known, remote.at != nil else { return .unknown }
             return isThisMac(remote.host) ? .thisMac : .other(remote.host)
         }
-        return isThisMac(session.lane.host) ? .thisMac : .unknown
+        return runPlace(of: session.lane) == .thisMac ? .thisMac : .unknown
     }
 
     /// Whether another lane resolves to the same backend session as `id`.
@@ -2089,14 +2118,24 @@ public final class AgentLaneStore: ObservableObject {
     private func fold(foundRow id: AgentLane.ID, into owner: AgentLane.ID) {
         guard detachedIDs.contains(id), id != owner else { return }
         let queued = sessions[id]?.titleSync.pending
+        // The found row's queued name was for the session its own id names, and
+        // goes on only to an owner that holds that exact session in the same place.
+        let foundShort = DetachedSessions.ownAgentID(ofLaneID: id)
+        var sameSession = false
+        if let ownerLane = lanes.first(where: { $0.id == owner }), let foundLane = lanes.first(where: { $0.id == id }),
+           let foundShort {
+            sameSession = (ownerLane.agentSessionID ?? ownedSession(for: ownerLane)?.agentID) == foundShort
+                && samePlace(foundLane, ownerLane)
+        }
         if let name = layout.names[id], layout.names[owner] == nil {
             setName(owner, to: name)
             // Its queued rename is for the session the owner now shows too.
-            if queued == name, let ownerSession = sessions[owner] {
+            if queued == name, sameSession, let ownerSession = sessions[owner] {
                 ownerSession.titleSync.rowRenamed(to: name)
                 saveTitleSync(owner)
             }
-        } else if queued != nil {
+        }
+        if queued != nil, !(sameSession && layout.names[owner] == layout.names[id]) {
             sessions[owner]?.showRenameNotice("A rename queued on a row that was folded in was not kept")
         }
         let wasSelected = selectedID == id
@@ -2213,7 +2252,13 @@ public final class AgentLaneStore: ObservableObject {
             ?? discovered.first(where: { DetachedSessions.laneID($0) == foundID })?.session.sessionID
         mergedSessions[laneID] = short
         defaults.set(mergedSessions, forKey: keys.mergedSessions)
-        let oldConversation = lanes[index].agentConversationID ?? sessions[laneID]?.record?.sessionID
+        // A record matched by folder proves nothing about which conversation the row
+        // had: only the one the row learned for its own id, or a record it is bound
+        // to by id on a Mac that is confirmed.
+        var oldConversation = lanes[index].agentConversationID
+        if oldConversation == nil, let held = sessions[laneID], isBoundBySession(held), recordMac(of: held) != .unknown {
+            oldConversation = held.record?.sessionID
+        }
         lanes[index].agentSessionID = short
         lanes[index].agentConversationID = full.flatMap { ClaudeBackgroundLaneBackend.isValidConversationID($0) ? $0 : nil }
         sessions[laneID]?.update(lane: lanes[index])
@@ -2906,17 +2951,15 @@ public final class AgentLaneStore: ObservableObject {
     /// started for it can touch the new one. The same conversation under a
     /// new short id keeps its state but still ends anything started for the old
     /// id. A refresh of the row, or a row learning its own id or name, is not
-    /// this. With `requeueRowName` the row's own name is queued for the new
-    /// session, as for a row reopened as another agent that keeps its name.
-    /// Everything is saved here, before anything can attach.
-    func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another, requeueRowName: Bool = false) {
+    /// this. Nothing is queued for the new session: only a rename made after
+    /// the change is. Everything is saved here, before anything can attach.
+    func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another) {
         guard let session = sessions[id] else { return }
         session.renameBinding += 1
         headlessRuns[id] = nil
         if change == .another {
             session.titleSync.sessionChanged()
             session.showRenameNotice(nil)
-            if requeueRowName, let name = session.customTitle { session.titleSync.rowRenamed(to: name) }
         }
         saveTitleSync(id)
     }
@@ -3386,7 +3429,7 @@ public final class AgentLaneStore: ObservableObject {
             lanes[index].backendID = backendID
             session.update(lane: lanes[index])
             session.update(backend: backend)
-            rowSessionChanged(id, .another, requeueRowName: true)
+            rowSessionChanged(id)
             apply(statusFeed?.records ?? [])
         }
         open(id, origin: .person)
@@ -3434,7 +3477,7 @@ public final class AgentLaneStore: ObservableObject {
         lanes[index].backendID = backendID
         session.update(lane: lanes[index])
         session.update(backend: backend)
-        rowSessionChanged(id, .another, requeueRowName: true)
+        rowSessionChanged(id)
         if wasAttached { reattach(id, origin: .system) }
         apply(statusFeed?.records ?? [])
     }

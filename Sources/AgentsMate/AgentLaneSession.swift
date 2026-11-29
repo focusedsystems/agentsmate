@@ -207,6 +207,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     public var isAttached: Bool { isStarted && !hasExited }
 
+    #if DEBUG
+    /// For tests: read as open here without starting anything.
+    func markStartedForTests() { isStarted = true }
+    #endif
+
     /// Start by resuming the agent's last conversation, once. Set for lanes
     /// brought back at launch.
     public var resumeOnStart = false
