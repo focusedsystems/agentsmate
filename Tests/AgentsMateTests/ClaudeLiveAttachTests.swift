@@ -5,7 +5,7 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
 final class ClaudeLiveAttachTests: XCTestCase {
     override func setUp() { ClaudeLiveAttach.enabled = true }
-    override func tearDown() { ClaudeLiveAttach.enabled = false }
+    override func tearDown() { ClaudeLiveAttach.enabled = false; ClaudeLiveAttach.attachesIdleAtPrompt = false }
 
     private let expected = ClaudeLiveAttach.Expected(host: "hub-mac", id: "abc12345", sessionID: "11111111-2222-3333-4444-555555555555", startedAt: 1000)
     private func good(_ change: (inout ClaudeLiveAttach.Evidence) -> Void = { _ in }) -> ClaudeLiveAttach.Evidence {
@@ -46,6 +46,7 @@ final class ClaudeLiveAttachTests: XCTestCase {
         XCTAssertTrue(isClick(plan(good { $0.pid = 1 })))
         XCTAssertTrue(isClick(plan(good { $0.state = "done" })), "done is not running, whatever its pid says")
         XCTAssertTrue(isClick(plan(good { $0.state = "stopped" })))
+        XCTAssertTrue(isClick(plan(good { $0.state = "blocked"; $0.idleAtPrompt = true })), "idle at its prompt does not qualify while the second switch is off")
         XCTAssertTrue(isClick(plan(good { $0.state = "blocked" })), "a session waiting for the person is not attached")
         XCTAssertTrue(isClick(plan(good { $0.state = nil })))
         XCTAssertTrue(isClick(plan(good { $0.processMatches = false })))
@@ -79,6 +80,20 @@ final class ClaudeLiveAttachTests: XCTestCase {
         let q = ClaudeLiveAttach.listQuery(host: "far", thisMac: ["hub-mac"])
         XCTAssertTrue(q?.arguments.contains("ClearAllForwardings=yes") ?? false)
         XCTAssertNil(ClaudeLiveAttach.processQuery(pid: 1, host: "far", thisMac: []))
+    }
+
+    func testAnIdleAtPromptSessionQualifiesOnlyWithTheSecondSwitchAndNeverWhileAsking() {
+        ClaudeLiveAttach.attachesIdleAtPrompt = true
+        guard case .attach = plan(good { $0.state = "blocked"; $0.idleAtPrompt = true }) else { return XCTFail() }
+        XCTAssertTrue(isClick(plan(good { $0.state = "blocked"; $0.idleAtPrompt = false })), "really waiting on a question or permission")
+        XCTAssertTrue(isClick(plan(good { $0.state = "done"; $0.idleAtPrompt = true })), "done stays excluded")
+        XCTAssertTrue(isClick(plan(good { $0.state = "stopped"; $0.idleAtPrompt = true })))
+        XCTAssertTrue(ClaudeLiveAttach.idleAtPrompt(jobRecord: Data("{\"state\":\"working\",\"tempo\":\"blocked\"}".utf8)))
+        XCTAssertFalse(ClaudeLiveAttach.idleAtPrompt(jobRecord: Data("{\"state\":\"blocked\"}".utf8)))
+        XCTAssertFalse(ClaudeLiveAttach.idleAtPrompt(jobRecord: Data("{\"state\":\"working\",\"needsAsk\":{\"text\":\"ok?\"}}".utf8)))
+        XCTAssertFalse(ClaudeLiveAttach.idleAtPrompt(jobRecord: Data("{\"state\":\"working\",\"inFlight\":{\"tasks\":2}}".utf8)))
+        XCTAssertFalse(ClaudeLiveAttach.idleAtPrompt(jobRecord: nil))
+        XCTAssertFalse(ClaudeLiveAttach.idleAtPrompt(jobRecord: Data("not json".utf8)))
     }
 
     func testTheAttachChecksTheMachinesOwnRecord() {

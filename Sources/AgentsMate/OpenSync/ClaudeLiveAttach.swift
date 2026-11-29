@@ -12,6 +12,12 @@ import Foundation
 /// here starts, resumes, forks or respawns a session on purpose, and it never
 /// retries one that ended.
 public enum ClaudeLiveAttach {
+    /// A second switch, off: whether a session the list calls `blocked` but whose job record shows it idle at its
+    /// prompt (nothing asked, nothing in flight) also qualifies. Only for after the test in `docs/open-lanes.md`
+    /// shows that attaching a second terminal to such a session changes nothing about it. A session really
+    /// waiting on a question or permission never qualifies here.
+    nonisolated(unsafe) public static var attachesIdleAtPrompt = false
+
     /// Off until the test that proves what attaching to a session that ended
     /// in between does (see `docs/open-lanes.md`) has been run and reviewed.
     nonisolated(unsafe) public static var enabled = false
@@ -33,6 +39,9 @@ public enum ClaudeLiveAttach {
         public var listedAt: Date
         /// How many entries in the list had this id.
         public var entriesWithID: Int
+        /// The job record on the host shows the session idle at its prompt: state not `blocked`, no question,
+        /// nothing in flight (the same reading as the status feed's).
+        public var idleAtPrompt: Bool = false
 
         public init(host: String, id: String, kind: String, state: String?, pid: Int?, sessionID: String?,
                     startedAt: Int64?, processMatches: Bool, listedAt: Date, entriesWithID: Int) {
@@ -82,7 +91,12 @@ public enum ClaudeLiveAttach {
         guard e.host == expected.host, e.id == expected.id, e.kind == "background" else { return click("The list does not show this session on this host.") }
         guard e.entriesWithID == 1 else { return click("More than one entry has this id.") }
         guard now.timeIntervalSince(e.listedAt) <= maximumListAge, e.listedAt <= now.addingTimeInterval(2) else { return click("The list is too old.") }
-        guard let state = e.state, runningStates.contains(state) else { return click("The session is not running.") }
+        guard let state = e.state else { return click("The session is not running.") }
+        if state == "blocked" {
+            guard attachesIdleAtPrompt, e.idleAtPrompt else { return click("The session is waiting for you, so it is not attached.") }
+        } else {
+            guard runningStates.contains(state) else { return click("The session is not running.") }
+        }
         guard let pid = e.pid, pid > 1, e.processMatches else { return click("No running process was found for the session.") }
         if let want = expected.sessionID, e.sessionID != want { return click("The session's conversation is not the one this lane had.") }
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
@@ -118,20 +132,35 @@ public enum ClaudeLiveAttach {
         return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(ShellQuote.quote).joined(separator: " ")])
     }
 
+    /// Whether a job record (`~/.claude/jobs/<id>/state.json`, read from the host) shows an idle session at its
+    /// prompt: not itself blocked, no question asked, nothing in flight. Unreadable or oversized: not idle.
+    public static func idleAtPrompt(jobRecord: Data?) -> Bool {
+        struct Job: Decodable {
+            struct InFlight: Decodable { var tasks: Int? }
+            struct Ask: Decodable { var text: String? }
+            var state: String?; var needs: String?; var needsAsk: Ask?; var inFlight: InFlight?
+        }
+        guard let jobRecord, jobRecord.count < 1_000_000, let job = try? JSONDecoder().decode(Job.self, from: jobRecord) else { return false }
+        let asks = [job.needsAsk?.text, job.needs].contains { !($0 ?? "").isEmpty }
+        return job.state != nil && job.state != "blocked" && !asks && (job.inFlight?.tasks ?? 0) == 0
+    }
+
     /// The evidence for `id` from the list and the `ps` answer for its pid. Nil
     /// when the list is too large or not a list. `processMatches` holds only if
     /// that exact pid is a Claude process that began when the entry's start time says.
-    public static func evidence(host: String, id: String, list: Data, processLine: String?, listedAt: Date) -> Evidence? {
+    public static func evidence(host: String, id: String, list: Data, processLine: String?, jobRecord: Data? = nil, listedAt: Date) -> Evidence? {
         guard list.count <= maximumListBytes,
               let entries = (try? JSONSerialization.jsonObject(with: list)) as? [[String: Any]] else { return nil }
         let found = entries.filter { ($0["id"] as? String) == id }
         guard let e = found.first else { return nil }
         let pid = (e["pid"] as? Int)
         let started = (e["startedAt"] as? NSNumber)?.int64Value
-        return Evidence(host: host, id: id, kind: (e["kind"] as? String) ?? "", state: e["state"] as? String, pid: pid,
-                        sessionID: e["sessionId"] as? String, startedAt: started,
-                        processMatches: processMatches(processLine, startedAtMilliseconds: started),
-                        listedAt: listedAt, entriesWithID: found.count)
+        var evidence = Evidence(host: host, id: id, kind: (e["kind"] as? String) ?? "", state: e["state"] as? String, pid: pid,
+                                sessionID: e["sessionId"] as? String, startedAt: started,
+                                processMatches: processMatches(processLine, startedAtMilliseconds: started),
+                                listedAt: listedAt, entriesWithID: found.count)
+        evidence.idleAtPrompt = idleAtPrompt(jobRecord: jobRecord)
+        return evidence
     }
 
     /// `ps -o lstart=,command=`: "Sat Nov 28 16:00:00 2026 /path/claude ...".
