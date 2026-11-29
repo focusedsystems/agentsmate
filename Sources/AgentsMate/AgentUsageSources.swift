@@ -37,13 +37,14 @@ public enum AgentUsageSources {
         return remotes.isEmpty ? local : FallbackUsageSource(primary: local, fallbacks: remotes)
     }
 
-    static func remoteHosts(_ host: String?, fallbackHosts: [String]?, selfNames: Set<String>?) -> [String] {
-        let registry = AgentHosts.load()
-        let own = selfNames ?? AgentHosts.thisMacNames.union(registry.map { [$0.selfName] } ?? [])
+    static func remoteHosts(_ host: String?, fallbackHosts: [String]?, selfNames: Set<String>?,
+                            registry: AgentHosts? = AgentHosts.loadCached()) -> [String] {
+        let own = selfNames ?? AgentHosts.localNames(registry: registry)
         let named = fallbackHosts ?? registry?.hub.map { [$0.name] } ?? []
         var seen = Set<String>()
         return ([host ?? ""] + named).map { $0.trimmingCharacters(in: .whitespaces) }.filter { name in
-            TmuxLaneSessions.isValidHost(name) && !own.contains(name) && seen.insert(name).inserted
+            TmuxLaneSessions.isValidHost(name)
+                && !AgentHosts.namesThisMac(name, names: own, registryNames: registry?.selfNames ?? []) && seen.insert(name.lowercased()).inserted
         }
     }
 
