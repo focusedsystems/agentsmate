@@ -277,6 +277,18 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(mac.hubBoard?.openKeys, [y])
     }
 
+    func testASessionRecordIsKeptForAnOpenLaneOnlyAndReachesTheOtherMac() {
+        let hub = FakeHub()
+        var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
+        let x = laneKey("x")
+        let rec = OpenLaneBoard.SessionRecord(id: "$3", created: 1_700_000_000, serverPID: 55, serverStart: 1_699_000_000, columns: 100, rows: 40)!
+        desk.act { XCTAssertFalse($0.recordIdentity(x, rec), "a lane that is not open has none") }
+        desk.act { $0.recordOpen(x) }
+        desk.act { XCTAssertTrue($0.recordIdentity(x, rec)); XCTAssertFalse($0.recordIdentity(x, rec)) }
+        desk.sync(); laptop.sync()
+        XCTAssertEqual(laptop.replica.board.lane(x)?.session, rec)
+    }
+
     // MARK: Catch-up planning
 
     func testCatchUpMatchesByKeyOnlyAndIgnoresAmbiguousUnknownAndOutOfScopeRows() {

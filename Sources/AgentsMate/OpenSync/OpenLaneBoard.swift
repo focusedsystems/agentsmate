@@ -17,15 +17,49 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
     public static let maximumBytes = 64 * 1024
     public static let maximumRevision: UInt64 = 1 << 40
 
+    /// What the Mac that had a tmux lane open saw of its session: only ids, times and numbers. A later automatic
+    /// attach with no client is allowed only while every one of them still matches (see ``AttachOnly``).
+    public struct SessionRecord: Equatable, Codable, Sendable {
+        public var id: String
+        public var created: Int64
+        public var serverPID: Int64
+        public var serverStart: Int64
+        public var columns: Int?
+        public var rows: Int?
+
+        public init?(id: String, created: Int64, serverPID: Int64, serverStart: Int64, columns: Int? = nil, rows: Int? = nil) {
+            guard id.hasPrefix("$"), id.count > 1, id.count <= 12, id.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }),
+                  created > 0, serverPID > 1, serverStart > 0, (columns ?? 1) > 0, (columns ?? 1) <= 1000,
+                  (rows ?? 1) > 0, (rows ?? 1) <= 1000 else { return nil }
+            self.id = id; self.created = created; self.serverPID = serverPID; self.serverStart = serverStart
+            self.columns = columns; self.rows = rows
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, created, serverPID, serverStart, columns, rows }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            guard let record = SessionRecord(id: try c.decode(String.self, forKey: .id), created: try c.decode(Int64.self, forKey: .created),
+                                             serverPID: try c.decode(Int64.self, forKey: .serverPID), serverStart: try c.decode(Int64.self, forKey: .serverStart),
+                                             columns: try c.decodeIfPresent(Int.self, forKey: .columns), rows: try c.decodeIfPresent(Int.self, forKey: .rows)) else {
+                throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "not a session record")
+            }
+            self = record
+        }
+    }
+
     public struct Lane: Equatable, Codable, Sendable {
         public var key: OpenLaneKey
+        /// The tmux session as the Mac that opened the lane saw it, when it did.
+        public var session: SessionRecord?
         /// The revision at which this lane was opened.
         public var n: UInt64
         public var extra: [String: JSONValue]
 
-        public init(key: OpenLaneKey, n: UInt64, extra: [String: JSONValue] = [:]) { self.key = key; self.n = n; self.extra = extra }
+        public init(key: OpenLaneKey, n: UInt64, session: SessionRecord? = nil, extra: [String: JSONValue] = [:]) {
+            self.key = key; self.n = n; self.session = session; self.extra = extra
+        }
 
-        private enum Known: String, CaseIterable { case key, n }
+        private enum Known: String, CaseIterable { case key, n, session }
         private struct AnyKey: CodingKey {
             var stringValue: String; var intValue: Int? { nil }
             init(_ s: String) { stringValue = s }
@@ -36,6 +70,8 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             let c = try decoder.container(keyedBy: AnyKey.self)
             key = try c.decode(OpenLaneKey.self, forKey: AnyKey("key"))
             n = try c.decode(UInt64.self, forKey: AnyKey("n"))
+            // A record that does not validate is dropped, not the lane: the lane then needs a client to attach.
+            session = (try? c.decodeIfPresent(SessionRecord.self, forKey: AnyKey("session"))) ?? nil
             var extra: [String: JSONValue] = [:]
             for k in c.allKeys where Known(rawValue: k.stringValue) == nil { extra[k.stringValue] = try c.decode(JSONValue.self, forKey: k) }
             self.extra = extra
@@ -45,6 +81,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             for (k, v) in extra where Known(rawValue: k) == nil { try c.encode(v, forKey: AnyKey(k)) }
             try c.encode(key, forKey: AnyKey("key"))
             try c.encode(n, forKey: AnyKey("n"))
+            try c.encodeIfPresent(session, forKey: AnyKey("session"))
         }
     }
 
@@ -56,7 +93,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
 
     /// One thing the person did on a Mac, kept until the hub has it.
     public struct Action: Equatable, Codable, Sendable {
-        public enum Kind: String, Codable, Sendable { case open, close, select }
+        public enum Kind: String, Codable, Sendable { case open, close, select, identify }
         public var kind: Kind
         public var key: OpenLaneKey
         /// For a close or a selection: the change number of that lane (or of
@@ -64,16 +101,19 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         public var seenN: UInt64
         /// Told apart within one Mac's queue, so a sync in flight can say which actions it carried.
         public var id: UInt64
-        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0) {
-            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id
+        /// For an open or an identify: the session as seen when the lane was opened.
+        public var session: SessionRecord?
+        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0, session: SessionRecord? = nil) {
+            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id; self.session = session
         }
 
-        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id }
+        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id, session }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             kind = try c.decode(Kind.self, forKey: .kind); key = try c.decode(OpenLaneKey.self, forKey: .key)
             seenN = try c.decodeIfPresent(UInt64.self, forKey: .seenN) ?? 0
             id = try c.decodeIfPresent(UInt64.self, forKey: .id) ?? 0
+            session = try? c.decodeIfPresent(SessionRecord.self, forKey: .session)
         }
     }
 
@@ -111,12 +151,15 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             let slot = action.key.canonical
             switch action.kind {
             case .open:
-                if lanes[slot] == nil, lanes.count < Self.maximumLanes { lanes[slot] = Lane(key: action.key, n: n); changed = true }
+                if lanes[slot] == nil, lanes.count < Self.maximumLanes { lanes[slot] = Lane(key: action.key, n: n, session: action.session); changed = true }
             case .close:
                 if let held = lanes[slot], held.n == action.seenN {
                     lanes.removeValue(forKey: slot); changed = true
                     if selection?.key == action.key { selection = nil }
                 }
+            case .identify:
+                // Not a change to the lane (its number stays), only to what is known of its session.
+                if var held = lanes[slot], held.session != action.session { held.session = action.session; lanes[slot] = held; changed = true }
             case .select:
                 if (selection?.n ?? 0) == action.seenN, lanes[slot] != nil {
                     selection = Selection(key: action.key, n: n); changed = true
