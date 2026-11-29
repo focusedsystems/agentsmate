@@ -133,7 +133,7 @@ public final class OpenLaneCoordinator {
     }
 
     func newOperation() -> OpenLaneOperation {
-        nextOperation += 1
+        nextOperation &+= 1
         return OpenLaneOperation(id: nextOperation)
     }
 
