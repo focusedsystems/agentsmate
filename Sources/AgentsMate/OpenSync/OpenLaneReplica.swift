@@ -33,9 +33,9 @@ public struct OpenLaneReplica: Equatable, Sendable {
         self.lastActionID = queue.map(\.id).max() ?? 0
     }
 
-    private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0) {
+    private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil) {
         lastActionID += 1
-        queue.append(Action(kind, key, seenN: seenN, id: lastActionID))
+        queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session))
     }
 
     public var unpublished: Bool { !queue.isEmpty }
@@ -54,6 +54,16 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func recordOpen(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         guard effective.lane(key) == nil else { return false }
         enqueue(.open, key)
+        return true
+    }
+
+    /// What this Mac saw of a lane's tmux session while Rod had the lane open, so another Mac can attach it with no
+    /// client later. Nothing is recorded for a lane that is not open.
+    @discardableResult
+    public mutating func recordIdentity(_ key: OpenLaneKey, _ session: OpenLaneBoard.SessionRecord) -> Bool {
+        guard let lane = effective.lane(key), lane.session != session else { return false }
+        queue.removeAll { $0.kind == .identify && $0.key == key }
+        enqueue(.identify, key, session: session)
         return true
     }
 

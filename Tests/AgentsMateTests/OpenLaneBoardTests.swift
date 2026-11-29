@@ -83,6 +83,38 @@ final class OpenLaneBoardTests: XCTestCase {
         XCTAssertFalse(decodes("{\"version\":1,\"revision\":5,\"lanes\":[{\"key\":{\"kind\":\"tmux\",\"host\":\"h;x\",\"session\":\"x\"},\"n\":1}]}"), "a hostile key")
     }
 
+    func testASessionRecordIsOnlyIdsTimesAndNumbersAndAnInvalidOneIsDropped() throws {
+        XCTAssertNotNil(OpenLaneBoard.SessionRecord(id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, columns: 120, rows: 30))
+        for bad in [("7", Int64(1)), ("$7;x", Int64(1)), ("$", Int64(1)), ("$7", Int64(0)), ("$7", Int64(-5))] as [(String, Int64)] {
+            XCTAssertNil(OpenLaneBoard.SessionRecord(id: bad.0, created: bad.1, serverPID: 4242, serverStart: 1), "\(bad)")
+        }
+        XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$7", created: 1, serverPID: 1, serverStart: 1), "pid 1 is not a tmux server")
+        XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$7", created: 1, serverPID: 4242, serverStart: 1, columns: 99_999))
+        let k = "{\"kind\":\"tmux\",\"host\":\"h\",\"session\":\"x\"}"
+        let hostile = "{\"version\":1,\"revision\":2,\"lanes\":[{\"key\":\(k),\"n\":1,\"session\":{\"id\":\"$7; rm\",\"created\":1,\"serverPID\":5,\"serverStart\":1}}]}"
+        let b = try OpenLaneBoard.decode(Data(hostile.utf8))
+        XCTAssertEqual(b.openKeys.count, 1, "the lane survives")
+        XCTAssertNil(b.lanes.values.first?.session, "the invalid record does not")
+        let old = "{\"version\":1,\"revision\":2,\"lanes\":[{\"key\":\(k),\"n\":1}]}"
+        XCTAssertNil(try OpenLaneBoard.decode(Data(old.utf8)).lanes.values.first?.session, "a board from before the field")
+        let good = OpenLaneBoard.SessionRecord(id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, columns: 120, rows: 30)!
+        var board = OpenLaneBoard()
+        board.replay([.init(.open, laneKey("x"), session: good)])
+        XCTAssertEqual(try OpenLaneBoard.decode(board.encoded()).lane(laneKey("x"))?.session, good)
+    }
+
+    func testIdentifyChangesTheRecordWithoutChangingTheLanesNumber() {
+        var b = OpenLaneBoard()
+        b.replay([.init(.open, laneKey("x"))])
+        let n = b.lane(laneKey("x"))!.n
+        let rec = OpenLaneBoard.SessionRecord(id: "$1", created: 5, serverPID: 9, serverStart: 7)!
+        XCTAssertTrue(b.replay([.init(.identify, laneKey("x"), session: rec)]))
+        XCTAssertEqual(b.lane(laneKey("x"))?.n, n, "so a close that saw the open still applies")
+        XCTAssertEqual(b.lane(laneKey("x"))?.session, rec)
+        XCTAssertFalse(b.replay([.init(.identify, laneKey("x"), session: rec)]))
+        XCTAssertFalse(b.replay([.init(.identify, laneKey("never-open"), session: rec)]), "a lane that is not open gets none")
+    }
+
     func testTheFileHoldsNoTitlePathPromptOrCommand() throws {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"))])
