@@ -1,0 +1,84 @@
+import AppKit
+
+/// The lane store as the open-lane coordinator's host. Nothing creates a coordinator yet, so nothing here runs.
+///
+/// What each call does, and what it never does:
+/// - It reads rows and keys only; a row has a key only when its host (the lane's, else the hub's, from the
+///   registry) and its session (a tmux name, or a Claude session's short id) are known.
+/// - `startAttach` starts a terminal on an attach-only line without selecting the lane, taking focus, claiming
+///   ownership, running the app's start hook, or reading the app's bindings.
+/// - `closeView` ends this Mac's terminal only, never the session, and only the view a given operation started
+///   when asked to.
+/// - `selectLane` only assigns the selection; it never opens the lane.
+extension AgentLaneStore: OpenLaneHost {
+    /// How recently the person must have typed for a synced selection to wait.
+    static let typingHold: TimeInterval = 20
+
+    private func openLaneKind(of lane: AgentLane) -> String? {
+        guard let backend = sessions[lane.id]?.backend else { return nil }
+        if let command = backend as? CommandLaneBackend, command.keepsRunningWhenDetached, let tmux = command.tmuxSessions, tmux.host == nil { return "tmux" }
+        if backend is ClaudeBackgroundLaneBackend { return "claude-bg" }
+        return nil
+    }
+
+    public func openLaneKey(forLane id: String) -> OpenLaneKey? {
+        guard let lane = lanes.first(where: { $0.id == id }), lane.accessory == nil, let kind = openLaneKind(of: lane),
+              let hub = agentHosts?.hub?.name, let session = sessions[id] else { return nil }
+        let host = lane.host.flatMap { $0.isEmpty ? nil : $0 } ?? hub
+        switch kind {
+        case "tmux":
+            guard let name = session.backend.sessionName(for: lane) else { return nil }
+            return OpenLaneKey(kind: kind, host: host, session: name)
+        default:
+            guard let agent = lane.agentSessionID, HostSessions.isValidAgentID(agent) else { return nil }
+            return OpenLaneKey(kind: kind, host: host, session: agent)
+        }
+    }
+
+    public func openLaneRows() -> [OpenLaneRow] {
+        lanes.filter { $0.accessory == nil }.map { lane in
+            OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true)
+        }
+    }
+
+    public func laneIsInScope(_ id: String) -> Bool {
+        guard let lane = lanes.first(where: { $0.id == id }) else { return false }
+        if let scope = configuration.sessionScope { return scope(lane.directory?.path, lane.host) }
+        return true
+    }
+
+    public var hasUnsentText: Bool {
+        guard let last = lastUserInteraction else { return false }
+        return Date().timeIntervalSince(last) < Self.typingHold
+    }
+
+    public var isLoadingRows: Bool {
+        awaitingFirstBindings || (configuration.findsDetachedSessions && !firstSweepFinished)
+    }
+
+    public var reopensLanes: Bool { defaults.object(forKey: keys.reopenLast) as? Bool ?? true }
+
+    public func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {
+        guard let session = sessions[laneID], !session.isAttached, let lane = lanes.first(where: { $0.id == laneID }) else { return false }
+        session.resumeOnStart = false
+        session.attachOnlyLaunch = TerminalLaunch(executable: AgentLaneSession.loginShell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
+        automaticViewOperations[laneID] = operation
+        // Straight to the session: not the app's start hook, not its bindings, no selection, no focus, no ownership.
+        session.start(configuration: configuration, font: font)
+        return session.isAttached
+    }
+
+    public func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy started: OpenLaneOperation?) -> Bool {
+        guard let session = sessions[laneID], session.isAttached else { return false }
+        if let started, automaticViewOperations[laneID] != started { return false }
+        automaticViewOperations.removeValue(forKey: laneID)
+        session.detach()
+        return true
+    }
+
+    public func selectLane(_ id: String, operation: OpenLaneOperation) -> Bool {
+        guard lanes.contains(where: { $0.id == id }) else { return false }
+        if selectedID != id { selectedID = id }
+        return true
+    }
+}

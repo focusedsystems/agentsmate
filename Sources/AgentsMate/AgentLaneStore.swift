@@ -1499,6 +1499,10 @@ public final class AgentLaneStore: ObservableObject {
     private(set) var lastSweep = Date.distantPast
     /// The first sweep since launch has come back. Later sweeps refresh the
     /// list quietly, so they never put the rows back into a loading state.
+    /// When the person last typed or clicked in a terminal here, for holding a synced selection back while they work.
+    var lastUserInteraction: Date?
+    /// The operation that started each lane's current automatic view, so a late close ends only that view.
+    var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false
     /// The shortest wait between sweeps the status feed asks for.
     static let liveSweepSpacing: TimeInterval = 20
@@ -3233,7 +3237,10 @@ public final class AgentLaneStore: ObservableObject {
         session.watchesCodexLock = agentKind(ofBackend: lane.backendID)?.agent == "codex"
         session.onWantsAttention = { [weak self] session in self?.laneWantsAttention(session) }
         session.onAttentionChange = { [weak self] _ in self?.updateBadge() }
-        session.onUserInteraction = { [weak self] session in self?.claimOwnership(of: session) }
+        session.onUserInteraction = { [weak self] session in
+            self?.lastUserInteraction = Date()
+            self?.claimOwnership(of: session)
+        }
         session.customTitle = layout.names[id]
         session.titleSync = LaneTitleSync(acknowledged: (defaults.dictionary(forKey: keys.titleSync) as? [String: String])?[id],
                                           pending: session.customTitle.flatMap { name in
