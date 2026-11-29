@@ -44,8 +44,9 @@ final class AttachOnlyTmuxTests: XCTestCase {
     }
 
     /// Run `line` in a pseudo-terminal, as a terminal pane would.
-    private func start(_ line: String) -> Process {
+    private func start(_ line: String, environment: [String: String] = [:]) -> Process {
         let p = Process()
+        if !environment.isEmpty { p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
         p.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         p.arguments = ["-q", "/dev/null", "/bin/sh", "-c", line]
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
@@ -113,6 +114,21 @@ final class AttachOnlyTmuxTests: XCTestCase {
         let p = start(attach)
         p.waitUntilExit()
         XCTAssertEqual(run(["list-clients", "-F", "#{client_pid}"]).out, before, "the new server's session got no second client")
+    }
+
+    func testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone() throws {
+        run(["new-session", "-d", "-s", "work", "sleep 300"])
+        run(["set-environment", "-t", "=work", "SSH_AUTH_SOCK", "/original/agent"])
+        _ = start("exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=work'", environment: ["SSH_AUTH_SOCK": "/original/agent"])
+        XCTAssertTrue(waitFor { self.run(["list-clients"]).out.contains("/dev/") })
+        let id = try XCTUnwrap(identity("work"))
+        let attach = try XCTUnwrap(line(id))
+        _ = start(attach, environment: ["SSH_AUTH_SOCK": "/forwarded/by/the/second/client"])
+        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size") })
+        XCTAssertTrue(run(["show-environment", "-t", "=work", "SSH_AUTH_SOCK"]).out.contains("/original/agent"), "unchanged by the automatic attach")
+        // Without -E the second client's value would replace it.
+        _ = start("exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=work'", environment: ["SSH_AUTH_SOCK": "/forwarded/by/a/plain/attach"])
+        XCTAssertTrue(waitFor { self.run(["show-environment", "-t", "=work", "SSH_AUTH_SOCK"]).out.contains("/forwarded/by/a/plain/attach") })
     }
 
     func testASessionNobodyHasAttachedIsNotConnected() throws {
