@@ -31,24 +31,24 @@ final class OpenLaneBoardTests: XCTestCase {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("a"))])
         let seen = b.lane(laneKey("a"))!.n
-        XCTAssertTrue(OpenLaneBoard.replayed(b, [.init(.close, laneKey("a"), seenN: seen)]).openKeys.isEmpty)
+        XCTAssertTrue(OpenLaneBoard.replayed(b, [.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)]).openKeys.isEmpty)
         // The other Mac closed and reopened it meanwhile: this close is stale and loses.
         var other = b
-        other.replay([.init(.close, laneKey("a"), seenN: seen)])
+        other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)])
         other.replay([.init(.open, laneKey("a"))])
         XCTAssertNotEqual(other.lane(laneKey("a"))?.n, seen, "a change number is never reused")
-        XCTAssertFalse(other.replay([.init(.close, laneKey("a"), seenN: seen)]))
+        XCTAssertFalse(other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)]))
         XCTAssertEqual(other.openKeys, [laneKey("a")])
     }
 
     func testASelectionAppliesOnlyIfTheSelectionIsUnchangedSinceItWasSeen() {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))])
-        XCTAssertTrue(b.replay([.init(.select, laneKey("a"), seenN: 0)]))
+        XCTAssertTrue(b.replay([.init(.select, laneKey("a"), seenN: 0, epoch: b.epoch)]))
         let n = b.selection!.n
-        XCTAssertFalse(b.replay([.init(.select, laneKey("b"), seenN: 0)]), "stale: someone selected since")
-        XCTAssertTrue(b.replay([.init(.select, laneKey("b"), seenN: n)]))
-        XCTAssertFalse(b.replay([.init(.select, laneKey("zzz"), seenN: b.selection!.n)]), "only an open lane can be selected")
+        XCTAssertFalse(b.replay([.init(.select, laneKey("b"), seenN: 0, epoch: b.epoch)]), "stale: someone selected since")
+        XCTAssertTrue(b.replay([.init(.select, laneKey("b"), seenN: n, epoch: b.epoch)]))
+        XCTAssertFalse(b.replay([.init(.select, laneKey("zzz"), seenN: b.selection!.n, epoch: b.epoch)]), "only an open lane can be selected")
     }
 
     func testTheBoardStaysWithinItsLimits() {
@@ -127,7 +127,7 @@ final class OpenLaneBoardTests: XCTestCase {
 
     func testTheFileHoldsNoTitlePathPromptOrCommand() throws {
         var b = OpenLaneBoard()
-        b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"))])
+        b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"), epoch: b.epoch)])
         let text = String(decoding: try b.encoded(), as: UTF8.self)
         for word in ["title", "path", "directory", "prompt", "command", "env", "/Users"] { XCTAssertFalse(text.contains(word), word) }
     }

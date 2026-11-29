@@ -12,26 +12,31 @@ public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
     public var contacted: Bool
     public var knownEpoch: String?
     public var knownRevision: UInt64
+    public var needsSeed: Bool
 
     public init(_ replica: OpenLaneReplica) {
         installID = replica.installID; board = replica.board; queue = replica.queue; confirmed = replica.confirmed
         appliedSelectionN = replica.appliedSelectionN; contacted = replica.contacted
-        knownEpoch = replica.knownEpoch; knownRevision = replica.knownRevision
+        knownEpoch = replica.knownEpoch; knownRevision = replica.knownRevision; needsSeed = replica.needsSeed
     }
 
-    private enum CodingKeys: String, CodingKey { case version, installID, board, queue, confirmed, appliedSelectionN, contacted, knownEpoch, knownRevision }
+    private enum CodingKeys: String, CodingKey { case version, installID, board, queue, confirmed, appliedSelectionN, contacted, knownEpoch, knownRevision, needsSeed }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         installID = try c.decode(String.self, forKey: .installID); board = try c.decode(OpenLaneBoard.self, forKey: .board)
         queue = try c.decode([OpenLaneBoard.Action].self, forKey: .queue); confirmed = try c.decode([String: UInt64].self, forKey: .confirmed)
         appliedSelectionN = try c.decodeIfPresent(UInt64.self, forKey: .appliedSelectionN); contacted = try c.decode(Bool.self, forKey: .contacted)
-        knownEpoch = try c.decodeIfPresent(String.self, forKey: .knownEpoch); knownRevision = try c.decodeIfPresent(UInt64.self, forKey: .knownRevision) ?? 0
+        // A snapshot from before these fields: what it had read is the board it saved.
+        let older = !c.contains(.knownRevision)
+        knownEpoch = older ? (contacted ? board.epoch : nil) : try c.decodeIfPresent(String.self, forKey: .knownEpoch)
+        knownRevision = older ? (contacted ? board.revision : 0) : try c.decode(UInt64.self, forKey: .knownRevision)
+        needsSeed = try c.decodeIfPresent(Bool.self, forKey: .needsSeed) ?? false
     }
 
     public var replica: OpenLaneReplica? {
         OpenLaneReplica(actor: installID, board: board, queue: queue, confirmed: confirmed,
-                        appliedSelectionN: appliedSelectionN, contacted: contacted, knownEpoch: knownEpoch, knownRevision: knownRevision)
+                        appliedSelectionN: appliedSelectionN, contacted: contacted, knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed)
     }
 }
 
@@ -41,14 +46,47 @@ public protocol OpenLaneCache: Sendable {
     func save(_ snapshot: OpenLaneSnapshot) throws
 }
 
-/// A cache that saves only while `allowed` says so. A round carries one whose check is the setting and the
-/// generation it started under, so a round still running when sharing is turned off cannot write the saved queue back.
+/// The one place a cache is saved through while sharing can be turned off. A round saves under the generation it
+/// started in; turning sharing off advances the generation and writes the cleared snapshot under the same lock, so a
+/// save from a round still running cannot land after it, and the check and the save cannot be split by the disable.
+public final class OpenLaneCacheGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private let base: any OpenLaneCache
+
+    public init(base: any OpenLaneCache) { self.base = base }
+
+    public var current: UInt64 { lock.withLock { generation } }
+
+    /// A cache for a round that starts now: it saves only while the generation is still this one.
+    public func cache() -> GuardedOpenLaneCache { GuardedOpenLaneCache(gate: self, generation: current) }
+
+    func save(_ snapshot: OpenLaneSnapshot, generation round: UInt64) throws {
+        try lock.withLock {
+            guard round == generation else { return }
+            try base.save(snapshot)
+        }
+    }
+
+    /// Sharing was turned off: from here no round started earlier saves, and `cleared` is what stays.
+    @discardableResult
+    public func disable(saving cleared: OpenLaneSnapshot?) throws -> UInt64 {
+        try lock.withLock {
+            generation &+= 1
+            if let cleared { try base.save(cleared) }
+            return generation
+        }
+    }
+
+    public func load() -> OpenLaneSnapshot? { lock.withLock { base.load() } }
+}
+
+/// A cache bound to the generation a round started in.
 public struct GuardedOpenLaneCache: OpenLaneCache {
-    public var base: any OpenLaneCache
-    public var allowed: @Sendable () -> Bool
-    public init(base: any OpenLaneCache, allowed: @escaping @Sendable () -> Bool) { self.base = base; self.allowed = allowed }
-    public func load() -> OpenLaneSnapshot? { base.load() }
-    public func save(_ snapshot: OpenLaneSnapshot) throws { guard allowed() else { return }; try base.save(snapshot) }
+    let gate: OpenLaneCacheGate
+    let generation: UInt64
+    public func load() -> OpenLaneSnapshot? { gate.load() }
+    public func save(_ snapshot: OpenLaneSnapshot) throws { try gate.save(snapshot, generation: generation) }
 }
 
 /// The snapshot as a private file under the app's caches folder.
@@ -115,6 +153,8 @@ public struct OpenLaneSyncEngine: Sendable {
             var hub = OpenLaneBoard()
             if let raw {
                 do { hub = try OpenLaneBoard.decode(raw) } catch { return .paused("\(error)") }
+                // A replaced file is never taken as a continuation, in a newer format or not.
+                if replica.isReplacement(by: hub) { replica.hubWasReplaced() }
                 if hub.isNewerThanKnown {
                     replica.absorb(hub)
                     save(replica)
@@ -132,11 +172,10 @@ public struct OpenLaneSyncEngine: Sendable {
             // A file that went backwards, was restored, or is another file says nothing about a lane being closed:
             // the old board is dropped (no view closes for it), the new one is read afresh, and what this Mac has open
             // is added to it.
-            let replaced = raw != nil && replica.isReplacement(by: hub)
-            if replaced { replica.hubWasReplaced() }
             if raw != nil { replica.absorb(hub) }
-            if !seeded, firstContact || raw == nil || replaced {
+            if !seeded, firstContact || raw == nil || replica.needsSeed {
                 seed?(&replica)
+                replica.seeded()
                 seeded = true
             }
             var next = hub
