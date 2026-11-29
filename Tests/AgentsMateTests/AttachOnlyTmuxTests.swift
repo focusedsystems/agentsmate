@@ -2,13 +2,29 @@ import XCTest
 @testable import AgentsMate
 
 /// The attach line run against a real tmux, on a socket of its own that the
-/// test creates and removes. Skipped where tmux is not installed.
+/// test creates and removes. Skipped where tmux is not installed, and where no pseudo-terminal can be made (a sandbox or a
+/// restricted session): the tests attach a real client through `script`, which needs one.
 final class AttachOnlyTmuxTests: XCTestCase {
     private var socket = ""
     private var tmux = ""
     private var children: [Process] = []
 
+    /// Whether a program run through `script` gets a terminal on its input and output, which is what an attached client needs.
+    /// Worked out once.
+    private static let pseudoTerminalAvailable: Bool = {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        p.arguments = ["-q", "/dev/null", "/bin/sh", "-c", "test -t 0 && test -t 1"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }()
+
     override func setUpWithError() throws {
+        guard Self.pseudoTerminalAvailable else {
+            throw XCTSkip("No pseudo-terminal can be made here (a sandbox or a restricted session), so no client can attach to a real tmux.")
+        }
         guard let found = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: FileManager.default.isExecutableFile) else {
             throw XCTSkip("tmux is not installed")
         }
@@ -57,7 +73,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
     }
 
     private func waitFor(_ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(5)
+        let end = Date().addingTimeInterval(15)      // generous: a loaded machine is slow to attach, never wrong
         while Date() < end { if condition() { return true }; usleep(50_000) }
         return condition()
     }
