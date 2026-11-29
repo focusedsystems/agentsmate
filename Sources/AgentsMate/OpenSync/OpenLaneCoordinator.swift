@@ -38,7 +38,10 @@ public protocol OpenLaneHost: AnyObject, Sendable {
     /// before it. The coordinator's last authorisation check and this call are
     /// one main-actor step, and a host that suspended first would reopen the
     /// gap between them. False when it could not start.
-    func startAttach(laneID: String, line: String, operation: OpenLaneOperation) -> Bool
+    ///
+    /// `size` is the window's size (columns, rows with the status line) the terminal should have before it runs, so
+    /// the first client of a session nobody has open does not give it a size nobody chose. Nil when not known.
+    func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool
     /// End this Mac's view of a lane. Never stops or touches the session. When
     /// `ifStartedBy` is set, only if the view on screen is the one that
     /// operation started. False when it could not.
@@ -169,7 +172,22 @@ public final class OpenLaneCoordinator {
         for id in openedHere.sorted() {
             guard let key = host.openLaneKey(forLane: id) else { continue }
             openedHere.remove(id)
-            if replica.recordOpen(key, now: now()) { changed() }
+            if replica.recordOpen(key, now: now()) { changed(); captureSession(key) }
+        }
+    }
+
+    /// While the person has a tmux lane open, note what this Mac sees of its session (ids, times, numbers), so
+    /// another Mac can attach it later with no client if it is still exactly that session. One bounded question,
+    /// off the main actor; if it is not answered, nothing is recorded and the lane needs a client to attach.
+    private func captureSession(_ key: OpenLaneKey) {
+        guard key.kind == "tmux", let session = key.session else { return }
+        let probe = self.probe
+        Task { @MainActor [weak self] in
+            guard case .live(let identity) = await probe.liveness(kind: key.kind, host: key.host, session: session),
+                  let record = OpenLaneBoard.SessionRecord(id: identity.id, created: identity.created, serverPID: identity.serverPID,
+                                                           serverStart: identity.serverStart, columns: identity.columns, rows: identity.rows),
+                  let self, !self.stopped, self.replica.recordIdentity(key, record) else { return }
+            self.changed()
         }
     }
 
@@ -177,7 +195,7 @@ public final class OpenLaneCoordinator {
     public func personOpened(_ laneID: String, origin: OpenLaneOrigin = .person) {
         guard !isEcho(origin, lane: laneID, .open), OpenLaneSync.recordingEnabled else { return }
         guard let key = host?.openLaneKey(forLane: laneID) else { openedHere.insert(laneID); return }
-        if replica.recordOpen(key, now: now()) { changed() }
+        if replica.recordOpen(key, now: now()) { changed(); captureSession(key) }
     }
 
     /// The person closed a lane's terminal. Whatever was about to connect it is void.
@@ -427,7 +445,8 @@ public final class OpenLaneCoordinator {
         guard isAuthorised(attempt) else { return .cancelled }
         // For a session on the hub's own host one reply answers both the session and the board.
         let combined = await probe.livenessAndBoard(kind: target.kind, host: target.host, session: target.session)
-        let prepared = await runner.prepare(target, thisMac: thisMac, answer: combined?.liveness)
+        let recorded = authorised[attempt.id].flatMap { combined?.board.lane($0.key)?.session }
+        let prepared = await runner.prepare(target, thisMac: thisMac, answer: combined?.liveness, recorded: recorded)
         guard !Task.isCancelled, isAuthorised(attempt) else { return .cancelled }
         switch prepared {
         case .cancelled: return .cancelled
@@ -444,7 +463,8 @@ public final class OpenLaneCoordinator {
             guard !Task.isCancelled, isAuthorised(attempt), let host, let auth = authorised[attempt.id] else { return .cancelled }
             let operation = newOperation()
             expect(operation, lane: attempt.id, .open)
-            guard host.startAttach(laneID: attempt.id, line: line, operation: operation) else { return .failed }
+            guard host.startAttach(laneID: attempt.id, line: line, size: AttachOnly.windowSize(identity: identity, recorded: recorded),
+                                   operation: operation) else { return .failed }
             launched[attempt.id] = (attempt, operation, auth.n)
             knownIdentity[attempt.id] = identity
             checkAfterAttach(laneID: attempt.id, key: auth.key, n: auth.n, operation: operation)

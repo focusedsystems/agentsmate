@@ -37,7 +37,9 @@ final class FakeHost: OpenLaneHost {
     func openLaneKey(forLane id: String) -> OpenLaneKey? { rows.first { $0.laneID == id }?.key }
     func laneIsInScope(_ id: String) -> Bool { !outOfScope.contains(id) }
     var lines: [String] = []
-    func startAttach(laneID: String, line: String, operation: OpenLaneOperation) -> Bool {
+    var sizes: [(columns: Int, rows: Int)?] = []
+    func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {
+        sizes.append(size)
         attached.append(laneID)
         lines.append(line)
         startedBy[laneID] = operation
@@ -676,5 +678,57 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         hub.transport.unreachable = true
         laptop.catchUp(); await laptop.waitUntilIdle()
         XCTAssertTrue(laptopHost.attached.isEmpty)
+    }
+
+    /// Combined answers about a session nobody has attached, as the host would report it.
+    struct Unviewed: SessionProbe {
+        var hub: SharedHub
+        var identity: AttachOnly.TmuxIdentity
+        func liveness(kind: String, host: String, session: String) async -> SessionLiveness { .live(identity) }
+        func livenessAndBoard(kind: String, host: String, session: String) async -> CombinedAnswer? {
+            guard let board = await hub.read() else { return nil }
+            return CombinedAnswer(liveness: .live(identity), board: board)
+        }
+    }
+
+    func testASessionRodHadOpenIsRecordedAndConnectsWithNoClientOnlyWhileItIsStillThatSession() async {
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        let k = laneKey("a")
+        deskHost.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: true)]
+        laptopHost.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: false)]
+        let clock = TestClock()
+        func mac(_ actor: String, _ host: FakeHost, _ probe: any SessionProbe) -> OpenLaneCoordinator {
+            OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: actor)!, probe: probe, thisMac: ["hub-mac"], now: { clock.now },
+                                readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        }
+        let seen = AttachOnly.TmuxIdentity(name: "a", id: "$4", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 1, columns: 100, rows: 40)!
+        let desk = mac("desk", deskHost, FakeProbe(answers: ["a": .live(seen)]))
+        desk.personOpened("L-a"); await desk.waitUntilIdle(); await desk.waitUntilIdle()
+        XCTAssertEqual(desk.replica.board.lane(k)?.session?.id, "$4", "recorded while Rod had it open")
+        XCTAssertEqual(desk.replica.board.lane(k)?.session?.columns, 100)
+        // The desktop's app quits: nobody has the session attached. The same session still matches.
+        let idle = AttachOnly.TmuxIdentity(name: "a", id: "$4", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 0, columns: 100, rows: 40)!
+        let laptop = mac("laptop", laptopHost, Unviewed(hub: hub, identity: idle))
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertEqual(laptopHost.attached, ["L-a"])
+        XCTAssertEqual(laptopHost.sizes.first??.columns, 100)
+        XCTAssertEqual(laptopHost.sizes.first??.rows, 41)
+        // The session is recreated under the same name: it is no longer the one recorded.
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        let recreated = AttachOnly.TmuxIdentity(name: "a", id: "$9", created: 1_800_050_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 0)!
+        let laptop2 = mac("laptop2", laptopHost, Unviewed(hub: hub, identity: recreated))
+        laptop2.sync(); await laptop2.waitUntilIdle()
+        XCTAssertTrue(laptopHost.attached.isEmpty)
+        // A lane Rod never had open in this app has no record, so it is not attached with no client.
+        let hub2 = SharedHub(); let h1 = FakeHost(), h2 = FakeHost()
+        h1.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: true)]; h2.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: false)]
+        let d = OpenLaneCoordinator(host: h1, replica: OpenLaneReplica(actor: "d")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"], now: { clock.now },
+                                    readIO: { await hub2.read() }, syncIO: hub2.io(cache: MemoryCache()))
+        d.personOpened("L-a"); await d.waitUntilIdle()
+        XCTAssertNil(d.replica.board.lane(k)?.session)
+        let l = OpenLaneCoordinator(host: h2, replica: OpenLaneReplica(actor: "l")!, probe: Unviewed(hub: hub2, identity: idle), thisMac: ["hub-mac"], now: { clock.now },
+                                    readIO: { await hub2.read() }, syncIO: hub2.io(cache: MemoryCache()))
+        l.sync(); await l.waitUntilIdle()
+        XCTAssertTrue(h2.attached.isEmpty, "no record, no client: a click")
     }
 }
