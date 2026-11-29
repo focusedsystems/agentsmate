@@ -249,6 +249,28 @@ final class OpenLaneReplacementTests: XCTestCase {
         XCTAssertEqual(loaded?.openedByPerson, [key("again").canonical])
     }
 
+    /// Turning sharing off withdraws everything: after a discard, a reload and turning it back on, what was opened before is
+    /// never seeded or written.
+    func testADiscardedOpenIsNeverSeededWhenSharingIsTurnedBackOn() throws {
+        let hub = FakeHub(), cache = MemoryCache()
+        let engine = OpenLaneSyncEngine(transport: hub, cache: cache)
+        var r = OpenLaneReplica(actor: "laptop")!
+        r.recordOpen(key("before"))
+        r.discardUnsent()
+        XCTAssertTrue(r.openedByPerson.isEmpty)
+        engine.persist(r)
+        var reloaded = try XCTUnwrap(cache.snapshot?.replica)
+        XCTAssertTrue(reloaded.openedByPerson.isEmpty)
+        let candidates = [key("before"), key("after")]
+        // Sharing back on: the seed callback publishes what is in the person's set.
+        reloaded.recordOpen(key("after"))
+        _ = engine.sync(&reloaded, now: t0, seed: { replica in
+            replica.seed(confirmedOpen: candidates.filter { replica.openedByPerson.contains($0.canonical) })
+        })
+        let written = hub.data.flatMap { try? OpenLaneBoard.decode($0) }
+        XCTAssertEqual(written?.openKeys ?? [], [key("after")], "only what was opened after, never the discarded one")
+    }
+
     func testDiscardAndSeededSetEveryField() {
         var r = busyReplica(); r.hubWasMissing()
         let before = Fields(r); r.seeded(); let s = Fields(r)
@@ -257,6 +279,7 @@ final class OpenLaneReplacementTests: XCTestCase {
         XCTAssertTrue(f.queue.isEmpty); XCTAssertTrue(f.confirmed.isEmpty)
         XCTAssertEqual(f.board, b.board); XCTAssertEqual(f.applied, b.applied); XCTAssertEqual(f.contacted, b.contacted)
         XCTAssertEqual(f.epoch, b.epoch); XCTAssertEqual(f.revision, b.revision); XCTAssertEqual(f.needsSeed, b.needsSeed); XCTAssertEqual(f.lineage, b.lineage)
+        XCTAssertTrue(f.person.isEmpty, "turning sharing off withdraws what the person had opened")
     }
 
     func testRebaseSetsEveryFieldFromTheResultAndDropsFileBoundActionsOnAReplacement() {

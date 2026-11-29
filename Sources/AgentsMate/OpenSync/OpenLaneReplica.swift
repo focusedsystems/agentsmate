@@ -189,11 +189,11 @@ public struct OpenLaneReplica: Equatable, Sendable {
             needsSeed: seed, lineage: result.lineage, openedByPerson: openedByPerson)
     }
 
-    /// Sharing was turned off: what the person did and had not yet sent is dropped, so it is not uploaded if sharing is
-    /// turned on again later. The board last read and the lanes seen on it stay, and no view is closed for them.
+    /// Sharing was turned off: what the person did and had not yet sent is dropped, and so is the set of lanes they opened,
+    /// so none of it is uploaded or seeded if sharing is turned on again later; only what they open from then on is. The board last read and the lanes seen on it stay, and no view is closed for them.
     public mutating func discardUnsent() {
         set(board: board, confirmed: [:], queue: [], appliedSelectionN: appliedSelectionN, contacted: contacted,
-            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage, openedByPerson: openedByPerson)
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage, openedByPerson: [])
     }
 
     /// Whether `hub` is not the file this Mac has been reading: another id, or a revision lower than one already seen
