@@ -128,6 +128,10 @@ public final class OpenLaneCoordinator {
     static let firstBackoff: TimeInterval = 30
     static let longestBackoff: TimeInterval = 900
     private var rerun = false
+    /// A hub file was found replaced outside a sync: the next sync must read it, whatever the backoff says.
+    private var needsResync = false
+    /// For each lane, the open (by its change number) that has been connected once already this run.
+    private var connectedOnce: [String: UInt64] = [:]
     private var syncTask: Task<Void, Never>?
     private var lastSyncOK: Date?
     private var authorised: [String: Authorisation] = [:]
@@ -205,8 +209,7 @@ public final class OpenLaneCoordinator {
         let probe = self.probe
         Task { @MainActor [weak self] in
             guard case .live(let identity) = await probe.liveness(kind: key.kind, host: key.host, session: session),
-                  let record = OpenLaneBoard.SessionRecord(id: identity.id, created: identity.created, serverPID: identity.serverPID,
-                                                           serverStart: identity.serverStart, columns: identity.columns, rows: identity.rows),
+                  let record = identity.record,
                   let self, self.recordingAllowed, self.replica.recordIdentity(key, record) else { return }
             self.changed()
         }
@@ -268,6 +271,9 @@ public final class OpenLaneCoordinator {
         knownIdentity = [:]
     }
 
+    /// For tests that stand in for a lane connecting for the first time again.
+    func forgetConnectedForTesting() { connectedOnce = [:] }
+
     public func systemWillSleep() { asleep = true; invalidateAll() }
     public func systemDidWake() { asleep = false; sync() }
 
@@ -300,6 +306,7 @@ public final class OpenLaneCoordinator {
         syncing = false; rerun = false
         invalidateAll()
         openedHere = []
+        connectedOnce = [:]
         // First, so no save made before this point, queued or in a round, lands after the cleared snapshot.
         gate?.advance()
         replica.discardUnsent()
@@ -314,13 +321,17 @@ public final class OpenLaneCoordinator {
     /// never a view body.
     public func sync() {
         guard recordingAllowed else { return }
+        // A file found replaced is read at once, whatever the wait after an earlier failure.
+        if needsResync { needsResync = false; notBefore = nil }
         if let notBefore, now() < notBefore { return }
         if syncing { rerun = true; return }
         syncing = true
         status = .syncing
         let snapshot = replica, time = now(), carried = replica.queue
         let roundCache: (any OpenLaneCache)? = gate?.cache()
-        let seed = replica.contacted ? [] : (host?.openLaneRows().filter(\.isAttached).compactMap(\.key) ?? [])
+        // What the person has open here, for the engine to add on first contact and again if the file is replaced or gone.
+        // A view the sync itself attached is not the person's action, so it is never published back.
+        let seed = host?.openLaneRows().filter { $0.isAttached && !$0.startedBySync }.compactMap(\.key) ?? []
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let flag = self.sharing
@@ -404,7 +415,9 @@ public final class OpenLaneCoordinator {
                 // A lane that was connected (or found not running) under an older open is wanted again under a new one,
                 // and a connected one whose view has gone is wanted again.
                 if let known = authorised[id], known.n != lane.n { scheduler.forget(id) }
-                if scheduler.states[id] == .connected { scheduler.forget(id) }
+                // A lane connects once for each open of it. A view that has since ended (an exit, a detach, a dropped ssh,
+                // the session ending) is never attached again by itself: it shows click-to-connect, as it does today.
+                if connectedOnce[id] == lane.n { continue }
                 authorised[id] = Authorisation(key: key, n: lane.n)
                 wanted.append(id)
                 if key == planned.selection?.key { selectedLane = id }
@@ -421,12 +434,14 @@ public final class OpenLaneCoordinator {
         if !closes.isEmpty || !selects.isEmpty {
             var selected: [UInt64] = []
             hostCalls += closes.count + selects.count
+            var closed: [OpenLaneKey] = []
             host.performBatch {
-                for c in closes { _ = host.closeView(laneID: c.id, operation: c.operation, ifStartedBy: nil) }
+                for c in closes where host.closeView(laneID: c.id, operation: c.operation, ifStartedBy: nil) { closed.append(c.key) }
                 for s in selects where host.selectLane(s.id, operation: s.operation) { selected.append(s.n) }
             }
             for n in selected { replica.markSelectionApplied(n) }
-            for c in closes { replica.acknowledgeClosed(c.key) }
+            // Only a view that was really closed stops being watched; one that was held (typing) is looked at again.
+            for key in closed { replica.acknowledgeClosed(key) }
         }
         scheduler.want(wanted, selected: selectedLane)
         connectNext()
@@ -504,7 +519,7 @@ public final class OpenLaneCoordinator {
         guard isAuthorised(attempt) else { return .cancelled }
         // For a session on the hub's own host one reply answers both the session and the board.
         let combined = await probe.livenessAndBoard(kind: target.kind, host: target.host, session: target.session)
-        let recorded = authorised[attempt.id].flatMap { combined?.board.lane($0.key)?.session }
+        let recorded = authorised[attempt.id].flatMap { (combined?.board ?? replica.board).lane($0.key)?.session }
         let prepared = await runner.prepare(target, thisMac: thisMac, answer: combined?.liveness, recorded: recorded)
         guard !Task.isCancelled, isAuthorised(attempt) else { return .cancelled }
         switch prepared {
@@ -516,7 +531,9 @@ public final class OpenLaneCoordinator {
             let fresh: OpenLaneBoard
             if let combined { fresh = combined.board } else if let read = await readIO() { fresh = read } else { return .failed }
             guard !Task.isCancelled else { return .cancelled }
-            replica.absorb(fresh)
+            // A file that was replaced, restored or lost while this attempt ran says nothing about this lane: nothing is
+            // attached from the old copy, and the next sync reads the new file and adds what this Mac has open.
+            if replica.take(fresh) { needsResync = true; sync(); return .cancelled }
             lastSyncOK = now()
             // ---- the last step: no suspension from here to the launch ----
             guard !Task.isCancelled, isAuthorised(attempt), let host, let auth = authorised[attempt.id] else { return .cancelled }
@@ -525,6 +542,7 @@ public final class OpenLaneCoordinator {
             guard host.startAttach(laneID: attempt.id, line: line, size: AttachOnly.windowSize(identity: identity, recorded: recorded),
                                    operation: operation) else { return .failed }
             launched[attempt.id] = (attempt, operation, auth.n)
+            connectedOnce[attempt.id] = auth.n
             knownIdentity[attempt.id] = identity
             checkAfterAttach(laneID: attempt.id, key: auth.key, n: auth.n, operation: operation)
             return .attached
@@ -538,7 +556,8 @@ public final class OpenLaneCoordinator {
         Task { @MainActor [weak self] in
             guard let self, self.allowed, let fresh = await self.readIO() else { return }
             guard self.allowed, self.launched[laneID]?.operation == operation else { return }
-            self.replica.absorb(fresh)
+            // A replaced file is not a close: nothing is closed for what the old one listed.
+            if self.replica.take(fresh) { self.needsResync = true; self.sync(); return }
             // Gone from the hub since this attach was authorised, and not opened again here.
             guard fresh.lane(key) == nil, self.replica.effective.lane(key) == nil else { return }
             self.launched.removeValue(forKey: laneID)

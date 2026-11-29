@@ -2,7 +2,7 @@ import XCTest
 @testable import AgentsMate
 
 private let base = Date(timeIntervalSince1970: 1_800_000_000)
-private let ident = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000)!
+private let ident = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000)!
 
 final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -28,6 +28,7 @@ final class FakeHost: OpenLaneHost {
     var batching = false
     func performBatch(_ changes: () -> Void) { batching = true; changes(); batching = false; publishes += 1 }
     var closeResult = true
+    var duringAttach: ((String) -> Void)?
     var selectResult = true
     /// Called inside closeView / selectLane, as a store whose own hooks fire would.
     var closedBy: [String: OpenLaneOperation?] = [:]
@@ -41,10 +42,11 @@ final class FakeHost: OpenLaneHost {
     var sizes: [(columns: Int, rows: Int)?] = []
     func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {
         sizes.append(size)
+        duringAttach?(laneID)
         attached.append(laneID)
         lines.append(line)
         startedBy[laneID] = operation
-        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true }
+        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true; rows[i].startedBySync = true }
         return true
     }
     func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy: OpenLaneOperation?) -> Bool {
@@ -150,10 +152,10 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
         deskHost.rows = names.map { row($0, attached: true) }
         laptopHost.rows = names.map { row($0, attached: laptopAttached) }
-        let desk = mac("desk", hub: hub, host: deskHost)
+        let desk = mac("desk", hub: hub, host: deskHost, live: names)     // the desk sees the sessions, so it records their identity
         let laptop = mac("laptop", hub: hub, host: laptopHost, probe: probe, live: names)
         for n in names { desk.personOpened("L-" + n) }
-        await desk.waitUntilIdle()
+        for _ in 0..<4 { await desk.waitUntilIdle() }      // the opens, then each session's recorded identity
         return (desk, laptop, laptopHost, deskHost, hub)
     }
 
@@ -189,6 +191,70 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.desk.sync(); await p.desk.waitUntilIdle()
         XCTAssertEqual(p.deskHost.closedViews, ["L-a"])
         XCTAssertTrue(p.deskHost.attached.isEmpty)
+    }
+
+    private func replacedFile() throws -> Data { try OpenLaneBoard(revision: 3, lanes: [], epoch: OpenLaneBoard.newEpoch()).encoded() }
+
+    /// The file is replaced while an attempt runs: its fresh read is a replacement, so nothing is attached from the old copy.
+    func testAFileReplacedDuringAnAttemptAttachesAndClosesNothing() async throws {
+        let probe = GatedProbe(.live(ident))
+        let p = await pair(["a"], probe: probe)
+        await probe.hold()
+        p.laptop.sync()
+        await probe.waitUntilAsked(1)
+        let before = p.laptop.replica.knownEpoch
+        XCTAssertNotNil(before)
+        p.hub.transport.data = try replacedFile()
+        await probe.release()
+        await p.laptop.waitUntilIdle()
+        await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+        XCTAssertTrue(p.laptopHost.closedViews.isEmpty)
+        XCTAssertNotEqual(p.laptop.replica.knownEpoch, before)
+        XCTAssertTrue(p.laptop.replica.confirmed.isEmpty, "no lane is remembered from the old file")
+    }
+
+    /// The same, found by the read after an attach: a view that was just attached is not closed because the file changed under it.
+    func testAFileReplacedAfterAnAttachDoesNotCloseTheViewJustAttached() async throws {
+        let p = await pair(["a"])
+        let data = try replacedFile()
+        p.laptopHost.duringAttach = { _ in p.hub.transport.data = data }
+        p.laptop.sync(); await p.laptop.waitUntilIdle(); await p.laptop.waitUntilIdle()
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))      // the read after an attach runs on its own task
+        await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"])
+        XCTAssertTrue(p.laptopHost.closedViews.isEmpty, "a replaced file closes nothing")
+        XCTAssertTrue(p.laptop.replica.confirmed.isEmpty)
+        XCTAssertEqual(p.laptop.replica.knownEpoch, (try? OpenLaneBoard.decode(data))?.epoch, "and the replacement is not forgotten")
+    }
+
+    /// Only a view that was really closed stops being watched.
+    func testAViewThatWasNotClosedIsStillWatchedAndClosedOnTheNextCatchUp() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
+        p.laptopHost.closeResult = false
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertNotNil(p.laptop.replica.confirmed[key("a").canonical], "closeView refused: still watched")
+        p.laptopHost.closeResult = true
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertNil(p.laptop.replica.confirmed[key("a").canonical])
+    }
+
+    /// A hub file that was lost is made again from what the person opened here, never from views a sync attached.
+    func testTheReSeedPublishesOnlyViewsThePersonOpened() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.rows[0].startedBySync)
+        p.laptopHost.rows.append(OpenLaneRow(key: key("c"), laneID: "L-c", isAttached: true))
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+        await p.laptop.waitUntilIdle()
+        p.hub.transport.data = nil
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        let board = p.hub.transport.data.flatMap { try? OpenLaneBoard.decode($0) }
+        XCTAssertEqual(board?.openKeys ?? [], [key("c")], "only the person's own view, not the one the sync attached")
     }
 
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
@@ -301,7 +367,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         // The sync already caught up; wipe that attempt and run a controlled one.
         p.laptopHost.attached.removeAll()
         p.laptopHost.rows[0].isAttached = false
-        p.laptop.invalidateAll()
+        p.laptop.invalidateAll(); p.laptop.forgetConnectedForTesting()
         switch stage {
         case .beforeTheCheck:
             p.laptop.catchUp()
@@ -348,7 +414,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let probe = GatedProbe(.live(ident))
         let p = await pair(["a"], probe: probe)
         p.laptop.sync(); await p.laptop.waitUntilIdle()
-        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll(); p.laptop.forgetConnectedForTesting()
         await probe.hold()
         p.laptop.catchUp()
         await probe.waitUntilAsked(2)
@@ -362,15 +428,15 @@ final class OpenLaneCoordinatorTests: XCTestCase {
     func testAnOldCheckFinishingAfterANewAttemptStartedLaunchesNothingForItself() async {
         let probe = GatedProbe(.live(ident))
         let p = await pair(["a"], probe: probe)
-        p.laptop.sync(); await p.laptop.waitUntilIdle()
-        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
         await probe.hold()
-        p.laptop.catchUp()
-        await probe.waitUntilAsked(2)
+        p.laptop.sync()
+        await probe.waitUntilAsked(1)
         // Close and reopen on the other Mac's say-so: a new record, a new attempt.
-        p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle(); p.desk.personOpened("L-a")
+        for _ in 0..<4 { await p.desk.waitUntilIdle() }
+        p.laptop.sync()
         await p.laptop.waitForSync()
-        await probe.waitUntilAsked(3)
+        await probe.waitUntilAsked(2)
         await probe.release()
         await p.laptop.waitUntilIdle()
         XCTAssertEqual(p.laptopHost.attached, ["L-a"], "exactly one attach, for the new authorisation")
@@ -466,7 +532,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let probe = GatedProbe(.live(ident))
         let p = await pair(["a"], probe: probe)
         p.laptop.sync(); await p.laptop.waitUntilIdle()
-        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll(); p.laptop.forgetConnectedForTesting()
         let gate = GatedRead()
         p.hub.gate = gate
         p.laptop.catchUp()
@@ -480,7 +546,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
     func testAFailedOrMissingHubCopyIsAClickNotAnAttach() async {
         let p = await pair(["a"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()
-        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll(); p.laptop.forgetConnectedForTesting()
         p.hub.transport.unreachable = true
         // The last sync was good, so the attempt starts; the fresh read fails.
         p.laptop.catchUp()
@@ -646,7 +712,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         func liveness(kind: String, host: String, session: String) async -> SessionLiveness { .unknown }
         func livenessAndBoard(kind: String, host: String, session: String) async -> CombinedAnswer? {
             guard let board = await hub.read() else { return nil }
-            return CombinedAnswer(liveness: .live(AttachOnly.TmuxIdentity(name: session, id: "$1", created: 1_800_000_000)!), board: board)
+            return CombinedAnswer(liveness: .live(AttachOnly.TmuxIdentity(name: session, id: "$1", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000)!), board: board)
         }
     }
 
@@ -667,7 +733,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
             OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: actor)!, probe: probe, thisMac: ["hub-mac"], now: { clock.now },
                                 readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
         }
-        let desk = mac("desk", deskHost, FakeProbe(answers: [:]))
+        let desk = mac("desk", deskHost, FakeProbe(answers: ["a": .live(ident)]))
         desk.personOpened("L-a")
         for _ in 0..<4 { await desk.waitUntilIdle() }      // the open, then its session record
         let readsBefore = hub.transport.reads
@@ -680,7 +746,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         for _ in 0..<200 where hub.transport.reads - readsBefore < 3 { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(hub.transport.reads - readsBefore, 3)
         // Half missing: the hub cannot be read for the combined reply, so nothing attaches.
-        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll(); laptop.forgetConnectedForTesting()
         hub.transport.unreachable = true
         laptop.catchUp(); await laptop.waitUntilIdle()
         XCTAssertTrue(laptopHost.attached.isEmpty)
@@ -720,7 +786,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         XCTAssertEqual(laptopHost.sizes.first??.columns, 100)
         XCTAssertEqual(laptopHost.sizes.first??.rows, 41)
         // The session is recreated under the same name: it is no longer the one recorded.
-        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll(); laptop.forgetConnectedForTesting()
         let recreated = AttachOnly.TmuxIdentity(name: "a", id: "$9", created: 1_800_050_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 0)!
         let laptop2 = mac("laptop2", laptopHost, Unviewed(hub: hub, identity: recreated))
         laptop2.sync(); await laptop2.waitUntilIdle()
@@ -870,7 +936,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         let desk = mac("desk", deskHost, FakeProbe(answers: [:])), laptop = mac("laptop", laptopHost, probe)
         desk.personOpened("L-a"); for _ in 0..<4 { await desk.waitUntilIdle() }
         laptop.sync(); await laptop.waitUntilIdle()
-        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll(); laptop.forgetConnectedForTesting()
         await probe.hold()
         laptop.catchUp()
         await probe.waitUntilAsked(2)
