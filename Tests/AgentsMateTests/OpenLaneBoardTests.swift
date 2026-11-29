@@ -127,7 +127,7 @@ final class OpenLaneBoardTests: XCTestCase {
 
     func testTheFileHoldsNoTitlePathPromptOrCommand() throws {
         var b = OpenLaneBoard()
-        b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"), epoch: b.epoch, laneToken: b.lane(laneKey("cx-munki"))?.token)])
+        b.replay([.init(.open, laneKey("cx-sample"))]); b.replay([.init(.select, laneKey("cx-sample"), epoch: b.epoch, laneToken: b.lane(laneKey("cx-sample"))?.token)])
         let text = String(decoding: try b.encoded(), as: UTF8.self)
         for word in ["title", "path", "directory", "prompt", "command", "env", "/Users"] { XCTAssertFalse(text.contains(word), word) }
     }

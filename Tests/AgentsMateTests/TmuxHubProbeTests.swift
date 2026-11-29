@@ -57,7 +57,7 @@ final class TmuxHubProbeTests: XCTestCase {
         let probe = TmuxHubProbe(appID: "ca.example.app", hub: "hub-mac", thisMac: ["laptop"], runner: Scripted(answer: reply(sessions: line, board: board())), nonce: { nonce })
         let ok = await probe.livenessAndBoard(kind: "tmux", host: "hub-mac", session: "work")
         XCTAssertNotNil(ok)
-        let other = await probe.livenessAndBoard(kind: "tmux", host: "win-desktop", session: "work")
+        let other = await probe.livenessAndBoard(kind: "tmux", host: "lane-host", session: "work")
         XCTAssertNil(other, "a session on another host is asked separately")
         let claude = await probe.livenessAndBoard(kind: "claude-bg", host: "hub-mac", session: "work")
         XCTAssertNil(claude)

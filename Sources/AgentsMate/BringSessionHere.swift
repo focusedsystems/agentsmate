@@ -378,7 +378,7 @@ extension AgentLaneStore {
         guard let session = sessions[id] else { return }
         session.attachOnlyLaunch = launch
         cancelBringSession()
-        reattach(id, origin: .person)   // Bring Session Here is Rod's command
+        reattach(id, origin: .person)   // Bring Session Here is the person's command
     }
 
     private func sessionLabel(for id: AgentLane.ID) -> String { sessions[id]?.title ?? "This row" }
@@ -474,7 +474,7 @@ extension AgentLaneStore {
         if let old = undo.previousLane.sessionName {
             launch(undo.rowID, attaching: old, host: undo.previousLane.host)
         } else if bringSession.startsTerminals {
-            reattach(undo.rowID, origin: .person)   // Undo is Rod's command
+            reattach(undo.rowID, origin: .person)   // Undo is the person's command
         }
         bringSession.undo = nil
         bringSession.notice = nil

@@ -115,7 +115,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         /// For an open or an identify: the session as seen when the lane was opened.
         public var session: SessionRecord?
         /// For a close or a selection: the id of the file whose change numbers `seenN` refers to. Such an action
-        /// applies only to that file; an open is Rod's intent and carries over to any file.
+        /// applies only to that file; an open is the person's intent and carries over to any file.
         public var epoch: String?
         /// For a close or a selection: the lane's token when it was seen. For an open: the token the lane is given.
         public var laneToken: String?

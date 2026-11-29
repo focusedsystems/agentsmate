@@ -36,7 +36,7 @@ extension AgentLaneStore {
         guard let id = Self.sessionID(in: text) else { return .invalid }
         if let existing = laneHolding(sessionID: id) {
             if isDetached(existing) { adopt(existing, into: section, attach: false) }
-            open(existing, origin: .person)   // Open Session by ID is Rod's command
+            open(existing, origin: .person)   // Open Session by ID is the person's command
             return .opened(existing)
         }
         guard let backend = availableBackends.compactMap({ $0 as? ClaudeBackgroundLaneBackend }).first else {

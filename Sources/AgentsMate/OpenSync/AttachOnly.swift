@@ -409,7 +409,7 @@ public struct AttachScheduler: Sendable {
         }
     }
 
-    /// Rod closed a lane's view, or it left the set, or authorisation was
+    /// The person closed a lane's view, or it left the set, or authorisation was
     /// lost: any attempt in flight is void and the row may be wanted again later.
     public mutating func forget(_ id: String) {
         states.removeValue(forKey: id)

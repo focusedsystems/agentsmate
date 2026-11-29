@@ -218,7 +218,7 @@ public struct OpenLaneSyncEngine: Sendable {
         return .contended
     }
 
-    /// Save the replica at once: call it right after Rod's change, so a
+    /// Save the replica at once: call it right after the person's change, so a
     /// SIGKILL a second later still leaves the change to publish.
     public func persist(_ replica: OpenLaneReplica) { save(replica) }
 

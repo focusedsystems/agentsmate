@@ -64,7 +64,7 @@ final class OpenLaneSyncTests: XCTestCase {
     func testDesktopToLaptopAndBackWithSelection() {
         let hub = FakeHub()
         var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
-        let a = laneKey("inventory-2"), b = laneKey("cx-munki"), c = laneKey("claude-found", kind: "claude-bg")
+        let a = laneKey("inventory-2"), b = laneKey("cx-sample"), c = laneKey("claude-found", kind: "claude-bg")
         desk.act { for k in [a, b, c] { $0.recordOpen(k) }; $0.recordSelection(b) }
         desk.sync(); laptop.sync()
         XCTAssertEqual(Set(laptop.replica.board.openKeys), [a, b, c])
@@ -82,12 +82,12 @@ final class OpenLaneSyncTests: XCTestCase {
         desk.act { $0.recordOpen(x) }; desk.sync(); laptop.sync()
         hub.unreachable = true
         desk.act { $0.recordClose(x) }
-        laptop.act { $0.recordClose(x); $0.recordOpen(x) }       // Rod closes and reopens it on the offline laptop
+        laptop.act { $0.recordClose(x); $0.recordOpen(x) }       // The person closes and reopens it on the offline laptop
         hub.unreachable = false
         desk.sync(); laptop.sync()
         XCTAssertEqual(hub.data.flatMap { try? OpenLaneBoard.decode($0) }?.openKeys, [x])
         let plan = laptop.replica.catchUp(rows: rows([x], attached: true), canSwitchSelection: true)
-        XCTAssertTrue(plan.actions.isEmpty, "the view Rod just opened is not closed")
+        XCTAssertTrue(plan.actions.isEmpty, "the view the person just opened is not closed")
         desk.sync()
         XCTAssertEqual(desk.replica.board.openKeys, [x])
     }
@@ -236,7 +236,7 @@ final class OpenLaneSyncTests: XCTestCase {
             XCTAssertEqual(hub.data, raw)
             XCTAssertEqual(desk.replica.queue, queued, "the queue in memory is intact")
             XCTAssertEqual(desk.cache.snapshot?.queue, queued, "and the one saved")
-            XCTAssertEqual(desk.replica.effective.openKeys, [laneKey("a")], "the lanes shown still reflect what Rod did")
+            XCTAssertEqual(desk.replica.effective.openKeys, [laneKey("a")], "the lanes shown still reflect what the person did")
         }
         var board = OpenLaneBoard(revision: OpenLaneBoard.maximumRevision - 1)
         XCTAssertFalse(board.canBeChanged)
@@ -286,7 +286,7 @@ final class OpenLaneSyncTests: XCTestCase {
         let x = laneKey("x"), y = laneKey("y")
         var mac = SimMac("laptop", hub: hub)
         mac.act { $0.recordOpen(x) }
-        // A sync starts on a copy that carries the open; meanwhile Rod takes x back and opens y.
+        // A sync starts on a copy that carries the open; meanwhile the person takes x back and opens y.
         var copy = mac.replica
         let carried = copy.queue
         mac.act { $0.recordClose(x); $0.recordOpen(y) }
@@ -395,11 +395,11 @@ final class OpenLaneSyncTests: XCTestCase {
     }
 
     func testAFoundRowMatchesASavedRowOnlyThroughTheSameProvenSession() {
-        var hub = OpenLaneBoard(); hub.replay([.init(.open, laneKey("cx-munki"))])
+        var hub = OpenLaneBoard(); hub.replay([.init(.open, laneKey("cx-sample"))])
         var laptop = OpenLaneReplica(actor: "laptop")!
         laptop.take(hub)
-        XCTAssertEqual(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-munki"), laneID: "detached:1", isAttached: false)], canSwitchSelection: true).actions.count, 1)
-        XCTAssertTrue(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-munki", host: "win"), laneID: "x", isAttached: false)], canSwitchSelection: true).actions.isEmpty)
+        XCTAssertEqual(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-sample"), laneID: "detached:1", isAttached: false)], canSwitchSelection: true).actions.count, 1)
+        XCTAssertTrue(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-sample", host: "win"), laneID: "x", isAttached: false)], canSwitchSelection: true).actions.isEmpty)
     }
 
     func testSelectionMovesOnceNotWhileTypingAndNotToAnUnattachedLane() {

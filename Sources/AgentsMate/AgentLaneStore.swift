@@ -4220,7 +4220,7 @@ public final class AgentLaneStore: ObservableObject {
 
 /// Who made a change to which lanes are open here. The open-lane coordinator records only the person's.
 ///
-/// `person` is an explicit command of Rod's: a click or key on a row, a menu or shortcut, the palette, the
+/// `person` is an explicit command of the person's: a click or key on a row, a menu or shortcut, the palette, the
 /// dashboard, Bring Session Here, Resume Session, Duplicate, New Lane, a notification he opened. `system` is
 /// everything else: restore at launch, a sync from another Mac, the single-lane auto-open, adopting a found
 /// session, folding or merging rows, filters, teardown, quit, an update, recovery after a crash, a process

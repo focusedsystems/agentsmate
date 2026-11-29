@@ -6,7 +6,7 @@ import os
 /// nothing in the package reads the open set unless they are on.
 @MainActor
 public enum OpenLaneSync {
-    /// Whether an app records the lanes Rod opens, closes and selects into
+    /// Whether an app records the lanes the person opens, closes and selects into
     /// the shared open set. Recording changes no lane and starts nothing.
     public static var recordingEnabled = false
     /// Whether a catch-up may attach a lane because another Mac has it open.

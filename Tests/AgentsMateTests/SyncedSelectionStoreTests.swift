@@ -30,7 +30,7 @@ final class SyncedSelectionStoreTests: XCTestCase {
         store.selectedID = "r"
         XCTAssertFalse(store.sessions["r"]?.isAttached ?? true)
         store.open("r")
-        XCTAssertTrue(store.sessions["r"]?.isAttached ?? false, "Rod selecting a lane himself opens it")
+        XCTAssertTrue(store.sessions["r"]?.isAttached ?? false, "the person selecting a lane themselves opens it")
         XCTAssertFalse(store.sessions["s"]?.isStarted ?? true)
         store.detachAll()
     }

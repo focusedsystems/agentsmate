@@ -5,6 +5,17 @@ another Mac can show the same ones. It is separate from the lane list
 (`lanes.json`), which holds what lanes exist. It is off: `OpenLaneSync` holds
 the switches, and nothing reads or writes the set until an app turns them on.
 
+## What is off, and what a live-test launch changes
+
+Every switch is off by default and no app turns one on: in a normal launch nothing here reads, writes, records or attaches.
+A launch started with `--agentsmate-open-lanes-live-test` is the one exception, and "every switch off" does not describe it:
+for that launch of that app only, it turns on recording, automatic opening of tmux lanes (and only tmux) and the sync setting.
+Restore at launch and the Claude attach stay off. The next launch without the argument is a normal one again.
+
+The Claude attach path stays off and unwired, and is not part of any test. Its own notes say why: `claude attach` can restart a
+session that has stopped, so attaching to one that ended between the check and the attach could start it again. It is off until the
+test in this document that settles what attach does has been run and reviewed, and nothing calls it.
+
 ## File
 
 One file per app on the hub, `~/.local/state/agentsmate/<app id>/open-lanes.v1.json`,
@@ -68,7 +79,7 @@ Every automatic ssh command carries `-a -x` and options that turn off agent
 and X11 forwarding, all forwardings, a shared control connection, a local
 command and a remote command, and a tmux attach uses `-E` so the session's
 environment is not updated from the attaching client. A lane opened by the
-person himself still goes the normal way. The difference for a lane that was
+person themselves still goes the normal way. The difference for a lane that was
 connected automatically: no agent forwarding, and no `update-environment`,
 until it is reconnected by hand.
 
@@ -129,7 +140,7 @@ session leaves under `~/.claude/projects` (`claude rm` removes the list entry, n
 ## What an automatic Claude attach does that a click does not
 
 A click on a Claude background row already runs the same command, `claude attach <exact id>`
-(`ClaudeBackgroundLaneBackend`), and Rod's apps do that while another Mac has the same lane open. The click
+(`ClaudeBackgroundLaneBackend`), and the person's apps do that while another Mac has the same lane open. The click
 path also refuses a session its cached list shows stopped. So an automatic attach does nothing a click does not
 already do to the session, with these differences only:
 
@@ -169,6 +180,8 @@ Two inferences are made and are not changed here. A fresh lane under a host wrap
 
 Which host is this Mac is decided by the app's one rule (`AgentHosts.namesThisMac`), the same in the lane list, the Claude backend, the usage sources and here: this Mac's own names exactly (the kernel's host name and the names the system last gave the app), and the registry's name for it also with `.local` or a tailnet `.ts.net` ending. Any other domain is another machine, and nothing is looked up on the network. For the sync this means a Claude background lane whose host is the registry's name for this Mac with `.local` or `.ts.net` is this Mac's, where only the exact name was before; a tmux lane is placed by the paste route, which takes the registry's name exactly, so one named with `.local` is not placed and not shared; and a host named by the name a reverse lookup once gave (an internet provider's, for instance) is no longer taken to be this Mac.
 
+A tmux session's name comes from the lane's folder: it is lowercased with spaces and dots turned into dashes, so an ordinary folder passes the allow-list. A folder name with non-ASCII characters, or with `+`, `@` or `&`, gives a name outside the list; that lane is left unshared and nothing says so in the app.
+
 A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
 
 ## What is and is not the person's act
@@ -190,7 +203,7 @@ Turning the setting off cancels the round and stops anything from being written 
 The first test is a person's decision and is not run by the package, the tests or CI. It uses throwaway lanes only: new lanes made for the test, in a folder of no value, which can be closed and whose sessions can be stopped afterwards. It never starts from a lane someone is working in.
 
 - tmux, on both Macs: at the same version and path. On the two Macs checked on 2026-11-28 both have `/opt/homebrew/bin/tmux`, version 3.8, which is the version tested. The package resolves tmux once, from `/opt/homebrew/bin/tmux`, `/usr/local/bin/tmux` and `/usr/bin/tmux` in that order, takes only an absolute path that is executable and uses no unusual character, and uses the same one for the check and the attach on this Mac. For the other Mac it uses the first of those on its side, so where it differs, resolve and validate it there before the test instead of assuming it.
-- `~/.config/agent-hosts/self` on both Macs, holding that Mac's name exactly as the registry has it (here `mac-desktop` and `mac-laptop`). An attach over ssh refuses to run unless the file on the target says the alias is that Mac.
+- `~/.config/agent-hosts/self` on both Macs, holding that Mac's name exactly as the registry has it (for example `hub-mac` and `client-mac`). An attach over ssh refuses to run unless the file on the target says the alias is that Mac.
 - `~/.config/agent-hosts/hosts.conf` on both Macs with the same hosts, each Mac's platform column `mac`, and the hub named. Without the platform column the paste route does not place the lane, so it is not shared.
 - ssh in batch mode from each Mac to the other, with host keys already accepted (`StrictHostKeyChecking=yes` is used, so an unknown key fails rather than asks) and a key that needs no passphrase prompt. Test it with `ssh -o BatchMode=yes <alias> true` from each Mac.
 - How the switches are turned on: no app sets them in code. For a test, start the app with a launch argument, on each Mac, for one app at a time. Quit the app first (an argument is only seen by a new launch), then run:

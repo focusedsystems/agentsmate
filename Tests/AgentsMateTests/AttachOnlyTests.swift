@@ -29,7 +29,7 @@ struct FakeProbe: SessionProbe {
     func liveness(kind: String, host: String, session: String) async -> SessionLiveness { answers[session] ?? .unknown }
 }
 
-private let ident = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, socket: "/private/tmp/tmux-501/default", attached: 1)!
+private let ident = AttachOnly.TmuxIdentity(name: "cx-sample", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, socket: "/private/tmp/tmux-501/default", attached: 1)!
 
 final class AttachOnlyTests: XCTestCase {
     func testOnlyTmuxIsProvenAndAClaudeBackgroundSessionIsNeverConnectedAutomatically() {
@@ -61,11 +61,11 @@ final class AttachOnlyTests: XCTestCase {
         }
         XCTAssertTrue(line.contains("'/opt/homebrew/bin/tmux' -f /dev/null if-shell -F -t '$7'"), "one tmux command checks and attaches")
         XCTAssertTrue(line.contains("attach-session -E -f ignore-size -t "), "the config file is before the subcommand; the client flag is after it")
-        for needle in ["#{==:#{session_name},cx-munki}", "#{==:#{session_created},1800000000}", "#{==:#{pid},4242}",
+        for needle in ["#{==:#{session_name},cx-sample}", "#{==:#{session_created},1800000000}", "#{==:#{pid},4242}",
                        "#{==:#{start_time},1799999000}", "#{==:#{socket_path},/private/tmp/tmux-501/default}"] {
             XCTAssertTrue(line.contains(needle), needle)
         }
-        XCTAssertFalse(line.contains("=cx-munki"), "never by name")
+        XCTAssertFalse(line.contains("=cx-sample"), "never by name")
         XCTAssertFalse(line.contains(" -u "), "-u is only for the query")
         XCTAssertTrue(line.contains("attach-session -E "), "the session's environment is left alone")
         for word in StrictLauncher.forbidden { XCTAssertFalse(line.contains(word), word) }
@@ -192,7 +192,7 @@ final class AttachOnlyTests: XCTestCase {
 
     func testASessionWhoseIdentityChangedSinceItWasLastAttachedIsNotAttached() async {
         let launcher = StrictLauncher()
-        let reused = AttachOnly.TmuxIdentity(name: "cx-munki", id: "$9", created: 1_800_000_500, serverPID: 1, serverStart: 1, socket: "/tmp/x", attached: 1)!
+        let reused = AttachOnly.TmuxIdentity(name: "cx-sample", id: "$9", created: 1_800_000_500, serverPID: 1, serverStart: 1, socket: "/tmp/x", attached: 1)!
         let runner = AttachRunner(probe: FakeProbe(answers: ["s": .live(reused)]), launcher: launcher)
         let result = await runner.connect(.init(laneID: "L", kind: "tmux", host: "h", session: "s", known: ident), thisMac: ["h"])
         XCTAssertEqual(result, .failed)
@@ -323,13 +323,13 @@ actor AuthorisationCalls {
 /// One answer to "is this host this Mac": the app's own rule, not a copy of it.
 final class AttachThisMacRuleTests: XCTestCase {
     func testTheAttachUsesTheAppsOneRuleForThisMac() {
-        let names: Set<String> = ["Rod-Desktop"], registry: Set<String> = ["mac-desktop"]
-        for host in ["Rod-Desktop", "rod-desktop", "mac-desktop", "mac-desktop.local", "MAC-DESKTOP.ts.net", "mac-desktop.tail1234.ts.net"] {
+        let names: Set<String> = ["Desk-Mac"], registry: Set<String> = ["hub-mac"]
+        for host in ["Desk-Mac", "desk-mac", "hub-mac", "hub-mac.local", "HUB-MAC.ts.net", "hub-mac.tail1234.ts.net"] {
             XCTAssertEqual(AttachOnly.isThisMac(host, names.union(registry), registryNames: registry), AgentHosts.namesThisMac(host, names: names.union(registry), registryNames: registry), host)
         }
-        XCTAssertTrue(AttachOnly.isThisMac("mac-desktop.local", names.union(registry), registryNames: registry))
-        XCTAssertFalse(AttachOnly.isThisMac("mac-desktop.other.example", names.union(registry), registryNames: registry), "another domain is another machine")
-        XCTAssertFalse(AttachOnly.isThisMac("mac-laptop", names.union(registry), registryNames: registry))
-        XCTAssertFalse(AttachOnly.isThisMac("rod-desktop.example.net", names.union(registry), registryNames: registry), "a generic name's first label matches nothing")
+        XCTAssertTrue(AttachOnly.isThisMac("hub-mac.local", names.union(registry), registryNames: registry))
+        XCTAssertFalse(AttachOnly.isThisMac("hub-mac.other.example", names.union(registry), registryNames: registry), "another domain is another machine")
+        XCTAssertFalse(AttachOnly.isThisMac("client-mac", names.union(registry), registryNames: registry))
+        XCTAssertFalse(AttachOnly.isThisMac("desk-mac.example.net", names.union(registry), registryNames: registry), "a generic name's first label matches nothing")
     }
 }

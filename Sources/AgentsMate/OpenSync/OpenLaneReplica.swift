@@ -4,7 +4,7 @@ import Foundation
 /// person's own actions made since the hub last had them, and which lanes this
 /// Mac has seen on the hub.
 ///
-/// The only way anything is recorded is Rod opening, closing or selecting a
+/// The only way anything is recorded is the person opening, closing or selecting a
 /// lane, so an empty or half-loaded app has nothing to publish and nothing to
 /// erase. It is saved with every action, so a crash or SIGKILL loses none.
 public struct OpenLaneReplica: Equatable, Sendable {
@@ -74,9 +74,9 @@ public struct OpenLaneReplica: Equatable, Sendable {
         return b
     }
 
-    // MARK: Rod's changes
+    // MARK: The person's changes
 
-    /// Rod opened a lane (here or from the dashboard). False when nothing was recorded.
+    /// The person opened a lane (here or from the dashboard). False when nothing was recorded.
     @discardableResult
     public mutating func recordOpen(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         // The person opened it here, whether or not the hub already lists it: only these are ever published by a re-seed.
@@ -86,7 +86,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
         return true
     }
 
-    /// What this Mac saw of a lane's tmux session while Rod had the lane open, so another Mac can attach it with no
+    /// What this Mac saw of a lane's tmux session while the person had the lane open, so another Mac can attach it with no
     /// client later. Nothing is recorded for a lane that is not open.
     @discardableResult
     public mutating func recordIdentity(_ key: OpenLaneKey, _ session: OpenLaneBoard.SessionRecord) -> Bool {
@@ -96,7 +96,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
         return true
     }
 
-    /// Rod closed a lane's terminal here. Only this: quitting, sleeping, a network loss, a crash,
+    /// The person closed a lane's terminal here. Only this: quitting, sleeping, a network loss, a crash,
     /// a process ending, a filter or a merge are not it.
     @discardableResult
     public mutating func recordClose(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
@@ -111,7 +111,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
         return true
     }
 
-    /// Rod selected a lane.
+    /// The person selected a lane.
     @discardableResult
     public mutating func recordSelection(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         if effective.selection?.key == key { return false }
@@ -205,7 +205,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     }
 
     /// The hub's file is a different one: no view is closed for what the old one listed, and this Mac starts reading afresh.
-    /// What was queued against the old file's change numbers is dropped; opens are Rod's intent and stay.
+    /// What was queued against the old file's change numbers is dropped; opens are the person's intent and stay.
     public mutating func hubWasReplaced() { forgetFile() }
 
     /// The hub file was not there although this Mac had read one: nothing it held says a lane was
@@ -290,7 +290,7 @@ public extension OpenLaneReplica {
     /// - A lane is matched to a row by its key only. Two rows with one key (ambiguous), or none, match nothing.
     /// - A lane to attach is one the hub lists and this Mac has not queued a close for.
     /// - A view is closed only for a lane this Mac saw on the hub and the hub no longer lists, with no open
-    ///   of Rod's queued for it: a lane Rod opened here is never closed by a catch-up unless the hub shows a
+    ///   of the person's queued for it: a lane the person opened here is never closed by a catch-up unless the hub shows a
     ///   change to it after this Mac's open was confirmed there.
     /// - The selection moves only when `canSwitchSelection` (nothing unsent is typed), only to an attached
     ///   lane the hub lists, and only once per change.

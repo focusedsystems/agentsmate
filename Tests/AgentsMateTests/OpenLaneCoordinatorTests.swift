@@ -248,7 +248,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let p = await pair(["a"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()          // "a" was attached by the sync
         p.laptopHost.rows.append(OpenLaneRow(key: key("c"), laneID: "L-c", isAttached: true))
-        p.laptop.personOpened("L-c")                              // the person opened this one here
+        p.laptop.personOpened("L-c")                              // The person opened this one here
         p.laptopHost.rows.append(OpenLaneRow(key: key("d"), laneID: "L-d", isAttached: true))   // restored at launch: never the person's act
         p.laptopHost.rows.append(OpenLaneRow(key: key("e"), laneID: "L-e", isAttached: true))
         for _ in 0..<50 { await Task.yield() }
@@ -575,7 +575,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.desk.personClosed("L-a", origin: .sync(token!))
         XCTAssertEqual(p.desk.echoesIgnored, 1)
         XCTAssertEqual(p.hub.transport.writes, writes)
-        // The same token again, a token for another lane or action, and one never issued: all Rod's.
+        // The same token again, a token for another lane or action, and one never issued: all the person's.
         p.desk.personOpened("L-a", origin: .sync(token!))
         XCTAssertEqual(p.desk.echoesIgnored, 1, "consumed once")
         XCTAssertNotNil(p.desk.replica.effective.lane(key("a")), "recorded as the person's open")
@@ -587,10 +587,10 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let p = await pair(["a", "b"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         p.laptop.personClosed("L-a"); p.laptop.personClosed("L-b"); await p.laptop.waitUntilIdle()
-        // While the desktop closes its views, Rod opens b again and closes nothing else.
+        // While the desktop closes its views, the person opens b again and closes nothing else.
         p.deskHost.duringClose = { [weak desk = p.desk] id, _ in if id == "L-a" { desk?.personOpened("L-b") } }
         p.desk.sync(); await p.desk.waitUntilIdle()
-        XCTAssertNotNil(p.desk.replica.effective.lane(key("b")), "Rod's own open during the catch-up was recorded")
+        XCTAssertNotNil(p.desk.replica.effective.lane(key("b")), "the person's own open during the catch-up was recorded")
         XCTAssertTrue(p.desk.replica.unpublished || p.hub.transport.writes > 0)
     }
 
@@ -625,10 +625,10 @@ final class OpenLaneCoordinatorTests: XCTestCase {
     func testANewerSelectionByThePersonIsNotHiddenByTheOneJustHandled() async {
         let p = await pair(["a", "b"], laptopAttached: true)
         p.desk.personSelected("L-b"); await p.desk.waitUntilIdle()
-        // Rod selects a on the laptop while the catch-up is selecting b.
+        // The person selects a on the laptop while the catch-up is selecting b.
         p.laptopHost.duringSelect = { [weak laptop = p.laptop] _, _ in laptop?.personSelected("L-a") }
         p.laptop.sync(); await p.laptop.waitUntilIdle()
-        XCTAssertEqual(p.laptop.replica.effective.selection?.key, key("a"), "Rod's selection stands")
+        XCTAssertEqual(p.laptop.replica.effective.selection?.key, key("a"), "the person's selection stands")
         p.laptop.catchUp()
         XCTAssertEqual(p.laptopHost.selections, ["L-b"], "the old selection is not applied again over his")
     }
@@ -687,7 +687,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let p = await pair(["a"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
-        p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")   // Rod reopens it here after the close
+        p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")   // The person reopens it here after the close
         await p.laptop.waitForSync()
         XCTAssertNotNil(p.laptop.replica.effective.lane(key("a")))
         XCTAssertTrue(p.laptopHost.closedViews.isEmpty)
@@ -752,7 +752,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         XCTAssertTrue(p.laptopHost.selections.isEmpty)
     }
-    // MARK: Rod's own open is never undone
+    // MARK: The person's own open is never undone
 
     func testAnOpenRodMadeWhileOfflineSurvivesAnOlderCloseFromTheOtherMacAndTheFirstCatchUp() async {
         let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
@@ -762,7 +762,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let laptop = mac("laptop", hub: hub, host: laptopHost, live: ["a"])
         desk.personOpened("L-a"); await desk.waitUntilIdle()
         laptop.sync(); await laptop.waitUntilIdle()
-        // The laptop goes offline. The desktop closes it and the laptop's Rod opens it again, unseen by the desktop.
+        // The laptop goes offline. The desktop closes it and the person opens it again on the laptop, unseen by the desktop.
         hub.transport.unreachable = true
         deskHost.rows[0].isAttached = true
         desk.personClosed("L-a"); desk.personOpened("L-a"); desk.personClosed("L-a")
@@ -771,7 +771,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         hub.transport.unreachable = false
         await desk.waitUntilIdle()
         laptop.sync(); await laptop.waitUntilIdle()
-        XCTAssertTrue(laptopHost.closedViews.isEmpty, "the view Rod just opened is not closed")
+        XCTAssertTrue(laptopHost.closedViews.isEmpty, "the view the person just opened is not closed")
         XCTAssertNotNil(laptop.replica.effective.lane(key("a")))
         desk.sync(); await desk.waitUntilIdle()
         // A real later close, made after seeing it, wins and closes the laptop's view at its next catch-up.
@@ -882,7 +882,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         let seen = AttachOnly.TmuxIdentity(name: "a", id: "$4", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 1, columns: 100, rows: 40)!
         let desk = mac("desk", deskHost, FakeProbe(answers: ["a": .live(seen)]))
         desk.personOpened("L-a"); await desk.waitUntilIdle(); await desk.waitUntilIdle()
-        XCTAssertEqual(desk.replica.board.lane(k)?.session?.id, "$4", "recorded while Rod had it open")
+        XCTAssertEqual(desk.replica.board.lane(k)?.session?.id, "$4", "recorded while the person had it open")
         XCTAssertEqual(desk.replica.board.lane(k)?.session?.columns, 100)
         // The desktop's app quits: nobody has the session attached. The same session still matches.
         let idle = AttachOnly.TmuxIdentity(name: "a", id: "$4", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 0, columns: 100, rows: 40)!
@@ -897,7 +897,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         let laptop2 = mac("laptop2", laptopHost, Unviewed(hub: hub, identity: recreated))
         laptop2.sync(); await laptop2.waitUntilIdle()
         XCTAssertTrue(laptopHost.attached.isEmpty)
-        // A lane Rod never had open in this app has no record, so it is not attached with no client.
+        // A lane the person never had open in this app has no record, so it is not attached with no client.
         let hub2 = SharedHub(); let h1 = FakeHost(), h2 = FakeHost()
         h1.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: true)]; h2.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: false)]
         let d = OpenLaneCoordinator(host: h1, replica: OpenLaneReplica(actor: "d")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"], now: { clock.now },
@@ -935,7 +935,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         c.sync(); await c.waitUntilIdle()
         XCTAssertEqual(c.status, .idle)
         XCTAssertFalse(c.isBackingOff)
-        XCTAssertTrue(c.replica.queue.isEmpty, "what Rod did while it was down reached the hub")
+        XCTAssertTrue(c.replica.queue.isEmpty, "what the person did while it was down reached the hub")
     }
 
     // MARK: The setting is enforced, and a missing value is off
