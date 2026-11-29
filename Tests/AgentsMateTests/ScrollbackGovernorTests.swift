@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import SwiftTerm
 @testable import SwiftTerm
+import AgentsMateStatus
 @testable import AgentsMate
 
 /// A lane's history is held as it fills, not all at once. These tests run the
@@ -248,16 +249,237 @@ final class ScrollbackGovernorTests: XCTestCase {
         XCTAssertLessThan(each, 400_000, "an unstarted lane's terminal holds its screen, not 500 lines")
     }
 
-    func testTheCapacityFollowsTheLinesAndGivesBackWhatItDoesNotNeed() {
+    func testTheLimitIsAvailableToOutputAndRestoredAfterEveryResize() {
         let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
         window.contentView?.addSubview(view)
         view.setScrollbackLimit(50_000)
-        view.setFrameSize(NSSize(width: 1200, height: 500))
-        XCTAssertLessThan(view.scrollback.capacity, 2_000)
+        XCTAssertEqual(view.scrollback.capacity, 50_000)
+        for width in [1200, 600, 1900, 700] {
+            view.setFrameSize(NSSize(width: CGFloat(width), height: 500))
+            XCTAssertEqual(view.scrollback.capacity, 50_000, "a resize leaves the limit in place")
+        }
         feed([view], String(repeating: "\n", count: 20_000), chunk: 100_000)
-        XCTAssertGreaterThanOrEqual(view.scrollback.capacity, 20_000 - view.getTerminal().rows)
-        XCTAssertLessThanOrEqual(view.scrollback.capacity, 50_000)
+        XCTAssertEqual(view.scrollback.capacity, 50_000)
         view.setScrollbackLimit(500)
-        XCTAssertLessThanOrEqual(view.scrollback.capacity, 500)
+        XCTAssertEqual(view.scrollback.capacity, 500)
+        XCTAssertLessThanOrEqual(snapshot(view).lines.count, 500 + view.getTerminal().rows)
+    }
+
+    // MARK: Peak memory
+
+    private final class Peak: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func note(_ v: Int) { lock.lock(); value = max(value, v); lock.unlock() }
+        var highest: Int { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    private nonisolated static func footprintNow() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return Int(info.phys_footprint)
+    }
+
+    private nonisolated static func startSampler(_ peak: Peak) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        timer.schedule(deadline: .now(), repeating: .milliseconds(1))
+        timer.setEventHandler { peak.note(footprintNow()) }
+        timer.resume()
+        return timer
+    }
+
+    /// How far the process footprint rose above where it began while `body` ran.
+    private func rise(during body: () -> Void) -> Int {
+        let peak = Peak()
+        let base = Self.footprintNow()
+        peak.note(base)
+        let timer = Self.startSampler(peak)
+        body()
+        timer.cancel()
+        peak.note(Self.footprintNow())
+        return peak.highest - base
+    }
+
+    private struct CatBackend: LaneBackend {
+        var id = "x"
+        var displayName = "X"
+        var keepsRunningWhenDetached: Bool { true }
+        var canStop: Bool { false }
+        func launch(for lane: AgentLane, shell: String) -> TerminalLaunch { TerminalLaunch(executable: "/bin/cat", arguments: [], directory: "/tmp") }
+        func statusMatch(for lane: AgentLane) -> LaneStatusMatch { .none }
+        func discoverSessions() async -> [DiscoveredSession] { [] }
+    }
+
+    private var configuration: AgentLaneStore.Configuration {
+        var configuration = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                         sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
+                                                         displayedExportFile: nil)
+        configuration.scrollback = 50_000
+        return configuration
+    }
+
+    func testStartingAndRestartingALaneNeverAllocatesAnythingNearTheLimit() {
+        // At about 200 columns a lane at this limit would take about 250 MB on its own.
+        let lane = NSFont(name: "Menlo", size: 14) ?? font
+        let session = AgentLaneSession(lane: AgentLane(id: "start", title: "S", backendID: "x"), backend: CatBackend())
+        defer { session.detach() }
+        window.contentView?.addSubview(session.view)
+        let first = rise {
+            session.start(configuration: configuration, font: lane)
+            session.view.setFrameSize(NSSize(width: 1600, height: 780))
+        }
+        XCTAssertLessThan(first, 40_000_000, "first start and layout, rose \(first / 1_000_000) MB")
+        feed([session.view], text(0..<4000, width: 100, tag: "run"))
+        session.detach()
+        // A restart builds a new view in SwiftTerm's own font, then sets the lane's.
+        window.contentView?.subviews.forEach { $0.removeFromSuperview() }
+        let second = rise {
+            session.start(configuration: configuration, font: lane)
+            window.contentView?.addSubview(session.view)
+            session.view.setFrameSize(NSSize(width: 1600, height: 780))
+        }
+        XCTAssertLessThan(second, 40_000_000, "restart, rose \(second / 1_000_000) MB")
+        XCTAssertEqual(session.view.scrollback.capacity, 50_000)
+    }
+
+    func testAFontChangeToAnotherTypefaceNeverAllocatesAnythingNearTheLimit() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        window.contentView?.addSubview(view)
+        view.setScrollbackLimit(50_000)
+        view.setFrameSize(NSSize(width: 1600, height: 700))
+        feed([view], text(0..<3000, width: 100, tag: "f"))
+        let rose = rise {
+            view.setLaneFont(NSFont(name: "Menlo", size: 18) ?? NSFont.monospacedSystemFont(ofSize: 18, weight: .bold))
+            view.setLaneFont(NSFont.monospacedSystemFont(ofSize: 9, weight: .regular))
+        }
+        XCTAssertLessThan(rose, 100_000_000, "two font changes with 3,000 lines in use rose \(rose / 1_000_000) MB")
+    }
+
+    // MARK: What the review asked about
+
+    func testResizingWhileScrolledBackKeepsThePlace() {
+        let p = pair(limit: 3000)
+        let both = [p.plain, p.governed]
+        feed(both, text(0..<1200, width: 90, tag: "s"))
+        p.plain.scrollUp(lines: 400); p.governed.scrollUp(lines: 400)
+        assertSame(p, "scrolled back")
+        for width in [1400, 500, 900] {
+            p.plain.setFrameSize(NSSize(width: CGFloat(width), height: 500))
+            p.governed.setFrameSize(NSSize(width: CGFloat(width), height: 500))
+            assertSame(p, "resized to \(width) while scrolled back")
+        }
+        XCTAssertGreaterThan(p.governed.getTerminal().getTopVisibleRow(), 0)
+    }
+
+    func testScrollRegionsReverseIndexInsertDeleteAndRepeatLeaveTheSameLines() {
+        let p = pair(limit: 2500, size: NSSize(width: 900, height: 900))
+        let both = [p.plain, p.governed]
+        let rows = p.governed.getTerminal().rows
+        XCTAssertGreaterThan(rows, 40)
+        feed(both, text(0..<300, width: 100, tag: "base"))
+        feed(both, "\u{1B}[5;20r" + String(repeating: "region line\r\n", count: 120) + "\u{1B}[r")
+        assertSame(p, "linefeeds inside a scroll region")
+        feed(both, "\u{1B}[1;1H" + String(repeating: "\u{1B}M", count: 300) + "top\r\n")
+        assertSame(p, "reverse index at the top")
+        feed(both, "\u{1B}[3;1H" + String(repeating: "\u{1B}[7L\u{1B}[4M", count: 300))
+        assertSame(p, "insert and delete line")
+        // Many repeats in one chunk: each is a few bytes and can fill two screens.
+        feed(both, String(repeating: "a\u{1B}[99999b\r\n", count: 120), chunk: 100_000)
+        assertSame(p, "repeat flood, one chunk")
+        feed(both, String(repeating: "a\u{1B}[99999b", count: 120), chunk: 7)
+        assertSame(p, "repeat flood, seven bytes at a time")
+        feed(both, "\u{1B}[?3h" + text(0..<300, width: 150, tag: "wide") + "\u{1B}[?3l" + text(0..<300, width: 150, tag: "back"))
+        assertSame(p, "132 and 80 column modes")
+    }
+
+    func testRepeatsOnATallScreenLeaveTheSameLines() {
+        // A repeat adds up to two screens of lines from a few bytes, which is more than the
+        // resize headroom once the screen is over 256 rows. Output does not rely on any bound
+        // of its own: the whole limit is open to it.
+        let p = pair(limit: 5000, size: NSSize(width: 900, height: 4200))
+        XCTAssertGreaterThan(p.governed.getTerminal().rows, ScrollbackGovernor.headroom / 2)
+        XCTAssertEqual(p.governed.scrollback.capacity, 5000)
+        feed([p.plain, p.governed], "x" + String(repeating: "\u{1B}[99999b", count: 3), chunk: 100)
+        assertSame(p, "repeats on a tall screen")
+        feed([p.plain, p.governed], String(repeating: "y\u{1B}[99999b", count: 60), chunk: 100_000)
+        assertSame(p, "many repeats in one chunk on a tall screen")
+    }
+
+    func testAFontChangeFromAnotherTypefaceAndAtStartUpLeaveTheSameLines() {
+        let p = pair(limit: 3000)
+        let both = [p.plain, p.governed]
+        feed(both, text(0..<1500, width: 140, tag: "t"))
+        let menlo = NSFont(name: "Menlo", size: 16) ?? NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        p.plain.font = menlo
+        p.governed.setLaneFont(menlo)
+        assertSame(p, "larger Menlo")
+        let small = NSFont.monospacedSystemFont(ofSize: 8, weight: .regular)
+        p.plain.font = small
+        p.governed.setLaneFont(small)
+        assertSame(p, "small text")
+        feed(both, text(0..<400, width: 140, tag: "u"))
+        assertSame(p, "output after")
+        // At start-up the view has SwiftTerm's font and the lane's is set before any limit.
+        let a = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        a.scrollback.isEnabled = false
+        let b = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        for view in [a, b] { window.contentView?.addSubview(view) }
+        a.font = menlo
+        b.setLaneFont(menlo)
+        a.setScrollbackLimit(3000); b.setScrollbackLimit(3000)
+        feed([a, b], text(0..<2000, width: 100, tag: "v"))
+        assertSame((a, b), "start-up with another typeface")
+    }
+
+    func testLoweringTheLimitWhileInUseKeepsTheNewestLines() {
+        let p = pair(limit: 4000)
+        let both = [p.plain, p.governed]
+        feed(both, text(0..<3000, width: 100, tag: "l"))
+        p.plain.setScrollbackLimit(700); p.governed.setScrollbackLimit(700)
+        assertSame(p, "limit lowered")
+        feed(both, text(0..<1000, width: 100, tag: "m"))
+        assertSame(p, "output after")
+        p.plain.setScrollbackLimit(2000); p.governed.setScrollbackLimit(2000)
+        feed(both, text(0..<3000, width: 100, tag: "n"))
+        assertSame(p, "limit raised again")
+    }
+
+    func testAnyChunkSizeOnAFullLaneLeavesTheSameLines() {
+        for chunk in [1, 7, 4096, 65_536, 1_000_000] {
+            let p = pair(limit: 1200)
+            let both = [p.plain, p.governed]
+            let body = text(0..<2600, width: 100, tag: "c\(chunk)")
+            if chunk == 1 { feed(both, String(body.prefix(60_000)), chunk: 1) } else { feed(both, body, chunk: chunk) }
+            assertSame(p, "chunks of \(chunk) bytes")
+            p.plain.setFrameSize(NSSize(width: 450, height: 500)); p.governed.setFrameSize(NSSize(width: 450, height: 500))
+            assertSame(p, "full lane narrowed, chunks of \(chunk)")
+            p.plain.setFrameSize(NSSize(width: 1500, height: 500)); p.governed.setFrameSize(NSSize(width: 1500, height: 500))
+            assertSame(p, "full lane widened, chunks of \(chunk)")
+            p.plain.removeFromSuperview(); p.governed.removeFromSuperview()
+        }
+    }
+
+    func testARestartOnAFullLaneStartsEmptyAndTakesTheLimit() {
+        let session = AgentLaneSession(lane: AgentLane(id: "full", title: "F", backendID: "x"), backend: CatBackend())
+        defer { session.detach() }
+        var small = configuration
+        small.scrollback = 800
+        window.contentView?.addSubview(session.view)
+        session.start(configuration: small, font: font)
+        session.view.setFrameSize(NSSize(width: 1200, height: 500))
+        feed([session.view], text(0..<3000, width: 100, tag: "old"))
+        XCTAssertGreaterThanOrEqual(snapshot(session.view).lines.count, 800)
+        session.detach()
+        session.view.removeFromSuperview()
+        session.start(configuration: small, font: font)
+        window.contentView?.addSubview(session.view)
+        session.view.setFrameSize(NSSize(width: 1200, height: 500))
+        XCTAssertLessThan(snapshot(session.view).lines.count, 100, "the new terminal is empty")
+        feed([session.view], text(0..<3000, width: 100, tag: "new"))
+        XCTAssertLessThanOrEqual(snapshot(session.view).lines.count, 800 + session.view.getTerminal().rows)
+        XCTAssertEqual(session.view.scrollback.capacity, 800)
     }
 }

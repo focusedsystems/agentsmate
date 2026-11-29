@@ -97,9 +97,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
             super.hideCursor(source: getTerminal())
             caretShown = false
         }
-        scrollback.willFeed(bytes: slice.count, to: getTerminal())
+        scrollback.willFeed(to: getTerminal())
         super.dataReceived(slice: slice)
-        scrollback.didFeed(to: getTerminal())
         for request in requests { handleColorRequest(request) }
         scheduleCaretReveal()
         onOutput?()
@@ -974,6 +973,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     /// Clear the screen and scrollback, then ask the program to redraw.
     public func clearScreen() {
+        scrollback.willFeed(to: getTerminal())
         feed(text: "\u{1b}[2J\u{1b}[3J\u{1b}[H")
         send([0x0c])
     }
