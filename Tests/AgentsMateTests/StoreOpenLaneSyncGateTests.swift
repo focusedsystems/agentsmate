@@ -137,4 +137,31 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         XCTAssertFalse(s.syncOpenLanesSetting)
         XCTAssertFalse(s.sharesOpenLanes)
     }
+
+    /// A live-test launch starts with nothing unsent and nothing the person opened before, and leaves nothing unsent behind.
+    func testALiveTestLaunchStartsAndEndsWithNothingUnsent() {
+        var r = OpenLaneReplica(actor: "laptop-aaaaaa")!
+        r.recordOpen(laneKey("kept"))
+        let saved = OpenLaneSnapshot(r)
+        XCTAssertFalse(AgentLaneStore.startingReplica(saved: saved, install: "laptop-aaaaaa", liveTest: false)!.queue.isEmpty, "a normal launch keeps what it had")
+        let live = AgentLaneStore.startingReplica(saved: saved, install: "laptop-aaaaaa", liveTest: true)!
+        XCTAssertTrue(live.queue.isEmpty)
+        XCTAssertTrue(live.openedByPerson.isEmpty)
+        XCTAssertNil(AgentLaneStore.startingReplica(saved: saved, install: "not valid!", liveTest: true), "an install id that is not valid starts nothing")
+    }
+
+    func testAGoneLanesKeyIsNotKept() {
+        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "claude-remote", statusAgent: nil,
+                                                  tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
+        let s = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-prune-\(UUID().uuidString)")!)
+        s.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop"))
+        s.add(AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/x"), backendID: "t", isClosable: true), open: false, origin: .system)
+        _ = s.openLaneRows()
+        XCTAssertNotNil(s.openLaneKeyCache["x"])
+        s.close("x", origin: .system)
+        _ = s.openLaneRows()
+        XCTAssertNil(s.openLaneKeyCache["x"])
+        s.detachAll()
+    }
 }

@@ -89,7 +89,12 @@ extension AgentLaneStore: OpenLaneHost {
     }
 
     public func openLaneRows() -> [OpenLaneRow] {
-        lanes.filter { $0.accessory == nil }.map { lane in
+        // A lane that has gone leaves no key behind.
+        if openLaneKeyCache.count > lanes.count || openLaneKeyCache.keys.contains(where: { id in !lanes.contains { $0.id == id } }) {
+            let ids = Set(lanes.map(\.id))
+            openLaneKeyCache = openLaneKeyCache.filter { ids.contains($0.key) }
+        }
+        return lanes.filter { $0.accessory == nil }.map { lane in
             OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true)
         }
     }

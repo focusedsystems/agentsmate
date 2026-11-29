@@ -345,6 +345,24 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertFalse(p.laptop.replica.openedByPerson.contains(key("a").canonical))
     }
 
+    /// The end of a live-test launch discards what was unsent, in the saved copy too.
+    func testTheEndOfALiveTestLaunchLeavesNothingUnsentInTheSavedCopy() async {
+        OpenLaneSync.applyLaunchArguments(["App", OpenLaneSync.liveTestArgument])
+        defer { OpenLaneSync.resetForTesting() }
+        let hub = SharedHub(), host = FakeHost()
+        host.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: true)]
+        let base = MemoryCache(), gate = OpenLaneCacheGate(base: base), clock = TestClock()
+        let c = OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"],
+                                    now: { clock.now }, gate: gate, readIO: { await hub.read() }, syncIO: hub.io(cache: base))
+        hub.transport.unreachable = true
+        c.personOpened("L-a"); await c.waitUntilIdle()
+        XCTAssertFalse(c.replica.queue.isEmpty, "queued while the hub was down")
+        c.shutdown()
+        XCTAssertTrue(c.replica.queue.isEmpty)
+        XCTAssertTrue(base.snapshot?.queue.isEmpty ?? false)
+        XCTAssertTrue(base.snapshot?.openedByPerson.isEmpty ?? false)
+    }
+
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
         let p = await pair(["a"])
         p.laptopHost.rows = []

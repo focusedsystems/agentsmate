@@ -114,7 +114,7 @@ public enum AttachOnly {
     /// here creates a session. A session nobody has attached is not connected
     /// automatically, because the first client sizes its window.
     /// `socket` is for tests: the socket's name, passed as `-L`.
-    public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>,
+    public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>, registryNames: Set<String> = [],
                             tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote, ssh: String = "/usr/bin/ssh",
                             sizing: Sizing = .ignoreSize, socket: String? = nil,
                             recorded: OpenLaneBoard.SessionRecord? = nil) -> Plan {
@@ -131,7 +131,7 @@ public enum AttachOnly {
         guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
         }
-        let isLocal = isThisMac(host, thisMac)
+        let isLocal = isThisMac(host, thisMac, registryNames: registryNames)
         // A remote shell's PATH is not the login shell's, so the program there is an absolute path.
         let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
         let id = identity.id
@@ -160,14 +160,14 @@ public enum AttachOnly {
     /// name: one line of fields, or nothing. Asked fresh, here or over ssh
     /// with the same quoting as the attach. `-u` is only for this query: it
     /// makes tmux print the tab between fields, and the attach does not use it.
-    public static func identityQuery(name: String, host: String, thisMac: Set<String>, tmux: String = TmuxBinary.local,
+    public static func identityQuery(name: String, host: String, thisMac: Set<String>, registryNames: Set<String> = [], tmux: String = TmuxBinary.local,
                                      remoteTmux: String = TmuxBinary.remote, ssh: String = "/usr/bin/ssh",
                                      socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh),
               socket.map(isSafeWord) ?? true else { return nil }
         let base = ["-u", "-f", "/dev/null"] + (socket.map { ["-L", $0] } ?? [])
         let args = base + ["list-sessions", "-F", queryFormat]
-        if isThisMac(host, thisMac) { return (tmux, args) }
+        if isThisMac(host, thisMac, registryNames: registryNames) { return (tmux, args) }
         let remote = ([ShellQuote.quote(remoteTmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
@@ -225,9 +225,9 @@ public enum AttachOnly {
     }
 
     /// Whether `host` names this Mac, by the app's one rule (`AgentHosts.namesThisMac`): this Mac's own names exactly, and
-    /// the registry's name for it also under `.local` or a tailnet. The registry is the app's cached read of it.
-    static func isThisMac(_ host: String, _ thisMac: Set<String>, registryNames: @autoclosure () -> Set<String> = AgentHosts.loadCached()?.selfNames ?? []) -> Bool {
-        AgentHosts.namesThisMac(host, names: thisMac, registryNames: registryNames())
+    /// the registry's name for it also under `.local` or a tailnet. The registry's names are passed in by the store, which has the registry already; nothing is read here.
+    static func isThisMac(_ host: String, _ thisMac: Set<String>, registryNames: Set<String> = []) -> Bool {
+        AgentHosts.namesThisMac(host, names: thisMac, registryNames: registryNames)
     }
 
     /// An absolute path only, and only characters that need no quoting. A bare name would be looked up in whatever PATH
@@ -423,7 +423,7 @@ public struct AttachRunner: Sendable {
     /// nothing of the app. The caller makes its last authorisation check and
     /// starts the line in one step with no suspension between them, which is
     /// why this is separate from ``connect(_:thisMac:stillAuthorised:)``.
-    public func prepare(_ target: Target, thisMac: Set<String>, answer prefetched: SessionLiveness? = nil,
+    public func prepare(_ target: Target, thisMac: Set<String>, registryNames: Set<String> = [], answer prefetched: SessionLiveness? = nil,
                         recorded: OpenLaneBoard.SessionRecord? = nil) async -> Prepared {
         guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
         let answer: SessionLiveness
@@ -434,7 +434,7 @@ public struct AttachRunner: Sendable {
         case .unknown: return .failed
         case .live(let identity):
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, recorded: recorded) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: recorded) else { return .failed }
             return .ready(line: line, identity: identity)
         }
     }
@@ -445,7 +445,7 @@ public struct AttachRunner: Sendable {
     /// coordinator therefore uses ``prepare(_:thisMac:)`` and starts the line itself. Anything but a live answer
     /// is not attached; an unknown answer is a failure to retry, never a
     /// reason to start anything. A cancelled task launches nothing.
-    public func connect(_ target: Target, thisMac: Set<String>,
+    public func connect(_ target: Target, thisMac: Set<String>, registryNames: Set<String> = [],
                         stillAuthorised: @Sendable () async -> Bool = { true }) async -> AttachResult {
         guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
         guard await stillAuthorised() else { return .cancelled }
@@ -457,7 +457,7 @@ public struct AttachRunner: Sendable {
         case .live(let identity):
             // A session the lane was last attached as must still be that one.
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, recorded: target.recorded) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: target.recorded) else { return .failed }
             return await launcher.launch(line: line, laneID: target.laneID)
         }
     }

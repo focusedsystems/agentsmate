@@ -117,6 +117,7 @@ public final class OpenLaneCoordinator {
     private var knownIdentity: [String: AttachOnly.TmuxIdentity] = [:]
     private var launched: [String: (attempt: AttachAttempt, operation: OpenLaneOperation, n: UInt64)] = [:]
     private let thisMac: Set<String>
+    private let registryNames: Set<String>
     private let now: @Sendable () -> Date
     private let persist: @Sendable (OpenLaneReplica) -> Void
     /// The cache a round saves into is the one handed in, bound to the generation the round started under.
@@ -145,13 +146,13 @@ public final class OpenLaneCoordinator {
     private var asleep = false
     private var stopped = false
 
-    public init(host: any OpenLaneHost, replica: OpenLaneReplica, probe: any SessionProbe, thisMac: Set<String>,
+    public init(host: any OpenLaneHost, replica: OpenLaneReplica, probe: any SessionProbe, thisMac: Set<String>, registryNames: Set<String> = [],
                 now: @escaping @Sendable () -> Date = { Date() },
                 persist: @escaping @Sendable (OpenLaneReplica) -> Void = { _ in },
                 gate: OpenLaneCacheGate? = nil,
                 readIO: @escaping @Sendable () async -> OpenLaneBoard?,
                 syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool, (any OpenLaneCache)?) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
-        self.host = host; self.replica = replica; self.thisMac = thisMac
+        self.host = host; self.replica = replica; self.thisMac = thisMac; self.registryNames = registryNames
         self.now = now; self.persist = persist; self.syncIO = syncIO; self.gate = gate
         sharing.set(host.syncsOpenLanes)
         self.readIO = readIO
@@ -282,6 +283,12 @@ public final class OpenLaneCoordinator {
     /// The app is quitting, or the store is going away.
     public func shutdown() {
         stopped = true
+        // A live-test launch leaves nothing unsent behind it, so nothing recorded during the test can upload later.
+        if OpenLaneSync.liveTestMode {
+            gate?.advance()
+            replica.discardUnsent()
+            if let cache = gate?.cache() { try? cache.save(OpenLaneSnapshot(replica)) }
+        }
         syncTask?.cancel()
         invalidateAll()
     }
@@ -523,7 +530,7 @@ public final class OpenLaneCoordinator {
         // For a session on the hub's own host one reply answers both the session and the board.
         let combined = await probe.livenessAndBoard(kind: target.kind, host: target.host, session: target.session)
         let recorded = authorised[attempt.id].flatMap { (combined?.board ?? replica.board).lane($0.key)?.session }
-        let prepared = await runner.prepare(target, thisMac: thisMac, answer: combined?.liveness, recorded: recorded)
+        let prepared = await runner.prepare(target, thisMac: thisMac, registryNames: registryNames, answer: combined?.liveness, recorded: recorded)
         guard !Task.isCancelled, isAuthorised(attempt) else { return .cancelled }
         switch prepared {
         case .cancelled: return .cancelled

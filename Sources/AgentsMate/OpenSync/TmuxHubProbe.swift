@@ -35,12 +35,12 @@ public extension AttachOnly {
     /// and the tmux session: the session's identity (the same fields the identity query returns) and the hub's
     /// board, read in the same reply. Both are made in one shell, here or over ssh with the automatic options.
     /// A reply with either half missing is no answer (see ``parseCombined(_:nonce:name:)``).
-    static func combinedQuery(name: String, host: String, appID: String, nonce: String, thisMac: Set<String>,
+    static func combinedQuery(name: String, host: String, appID: String, nonce: String, thisMac: Set<String>, registryNames: Set<String> = [],
                               tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote,
                               ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), SharedLanePaths.isValidAppID(appID), nonce.count == 16, nonce.allSatisfy(\.isHexDigit),
               isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
-        let isLocal = AttachOnly.isThisMac(host, thisMac)
+        let isLocal = AttachOnly.isThisMac(host, thisMac, registryNames: registryNames)
         let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -u -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
         let board = "$HOME/" + OpenLanePaths.relativePath(appID: appID)
         let script = "printf '%s\\n' 'AMX-\(nonce)-1'; \(program) list-sessions -F \(ShellQuote.quote(queryFormat)) 2>/dev/null; "
@@ -82,6 +82,7 @@ public extension AttachOnly {
 public struct TmuxHubProbe: SessionProbe {
     public var appID: String
     public var thisMac: Set<String>
+    public var registryNames: Set<String>
     public var hub: String
     public var runner: any BoundedCommandRunner
     public var timeout: TimeInterval
@@ -89,10 +90,10 @@ public struct TmuxHubProbe: SessionProbe {
     public var socket: String?
     public var nonce: @Sendable () -> String
 
-    public init(appID: String, hub: String, thisMac: Set<String>, runner: any BoundedCommandRunner = ProcessCommandRunner(),
+    public init(appID: String, hub: String, thisMac: Set<String>, registryNames: Set<String> = [], runner: any BoundedCommandRunner = ProcessCommandRunner(),
                 timeout: TimeInterval = 10, tmux: String = TmuxBinary.local, socket: String? = nil,
                 nonce: @escaping @Sendable () -> String = { String(format: "%016llx", UInt64.random(in: 0...UInt64.max)) }) {
-        self.appID = appID; self.hub = hub; self.thisMac = thisMac; self.runner = runner
+        self.appID = appID; self.hub = hub; self.thisMac = thisMac; self.registryNames = registryNames; self.runner = runner
         self.timeout = timeout; self.tmux = tmux; self.socket = socket; self.nonce = nonce
     }
 
@@ -102,14 +103,14 @@ public struct TmuxHubProbe: SessionProbe {
         // Only when the session's host is the hub: one machine answers both halves.
         guard kind == "tmux", host.lowercased() == hub.lowercased() else { return nil }
         let n = nonce()
-        guard let q = AttachOnly.combinedQuery(name: session, host: host, appID: appID, nonce: n, thisMac: thisMac, tmux: tmux, socket: socket),
+        guard let q = AttachOnly.combinedQuery(name: session, host: host, appID: appID, nonce: n, thisMac: thisMac, registryNames: registryNames, tmux: tmux, socket: socket),
               let data = await runner.run(executable: q.executable, arguments: q.arguments, environment: nil, limit: Self.limit, timeout: timeout)
         else { return nil }
         return AttachOnly.parseCombined(data, nonce: n, name: session)
     }
 
     public func liveness(kind: String, host: String, session: String) async -> SessionLiveness {
-        guard kind == "tmux", let q = AttachOnly.identityQuery(name: session, host: host, thisMac: thisMac, tmux: tmux, socket: socket),
+        guard kind == "tmux", let q = AttachOnly.identityQuery(name: session, host: host, thisMac: thisMac, registryNames: registryNames, tmux: tmux, socket: socket),
               let data = await runner.run(executable: q.executable, arguments: q.arguments, environment: nil, limit: 64 * 1024, timeout: timeout),
               let text = String(data: data, encoding: .utf8) else { return .unknown }
         let matches = text.split(separator: "\n").filter { $0.split(separator: "\t", omittingEmptySubsequences: false).first.map(String.init) == session }

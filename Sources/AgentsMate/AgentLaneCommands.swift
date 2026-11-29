@@ -141,7 +141,7 @@ public struct AgentLaneCommands: Commands {
             if let title = store.mainFolderItemTitle, store.canStartInMainFolder {
                 Button(title) {
                     reveal()
-                    store.newSessionInMainFolder()
+                    store.newSessionInMainFolder(origin: .person)   // the person chose the menu item
                 }
             }
             Menu("New \(noun) in Section") {

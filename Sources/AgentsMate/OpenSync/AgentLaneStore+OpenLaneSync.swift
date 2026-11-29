@@ -43,15 +43,14 @@ extension AgentLaneStore {
         }
         let transport: any OpenLaneTransport = hosts.isHub ? LocalOpenLaneTransport(appID: appID) : SSHOpenLaneTransport(hub: hub.name, appID: appID)
         let cache = FileOpenLaneCache(file: cacheFile)
-        let replica = saved.flatMap { $0.installID == install ? $0.replica : nil } ?? OpenLaneReplica(actor: install)
-        guard let replica else { return }
+        guard let replica = Self.startingReplica(saved: saved, install: install, liveTest: OpenLaneSync.liveTestMode) else { return }
         let gate = OpenLaneCacheGate(base: cache)
         let engine = OpenLaneSyncEngine(transport: transport, cache: nil)
-        let probe = TmuxHubProbe(appID: appID, hub: hub.name, thisMac: thisMac)
+        let probe = TmuxHubProbe(appID: appID, hub: hub.name, thisMac: thisMac, registryNames: hosts.selfNames)
         // Every call below that waits on a file or on ssh runs off the main actor, with its own time limit; the
         // lane rows are never held up by them.
         let coordinator = OpenLaneCoordinator(
-            host: self, replica: replica, probe: probe, thisMac: thisMac,
+            host: self, replica: replica, probe: probe, thisMac: thisMac, registryNames: hosts.selfNames,
             gate: gate,
             readIO: { await Task.detached(priority: .utility) { (try? transport.read()).flatMap { $0 }.flatMap { try? OpenLaneBoard.decode($0) } }.value },
             syncIO: { replica, now, seed, canWrite, roundCache in
@@ -82,6 +81,14 @@ extension AgentLaneStore {
         // It exists only here, so an app that never turned sharing on has no timer.
         openLaneTimer = CadenceTimer(interval: 300) { [weak coordinator] in coordinator?.sync() }
         coordinator.sync()
+    }
+
+    /// The replica a coordinator starts from: the saved copy of this install, else a new one. A live-test launch starts with
+    /// nothing unsent and nothing of what the person opened before, so no earlier action can upload during or after the test.
+    static func startingReplica(saved: OpenLaneSnapshot?, install: String, liveTest: Bool) -> OpenLaneReplica? {
+        var replica = saved.flatMap { $0.installID == install ? $0.replica : nil } ?? OpenLaneReplica(actor: install)
+        if liveTest { replica?.discardUnsent() }
+        return replica
     }
 
     /// Watch the setting while the app runs: off stops everything, on starts it.

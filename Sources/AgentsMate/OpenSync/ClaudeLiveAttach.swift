@@ -90,7 +90,7 @@ public enum ClaudeLiveAttach {
 
     /// The attach line when every fresh check passes, else a click. Only
     /// `claude attach <exact id>`, quoted, never a name.
-    public static func plan(_ expected: Expected, evidence: Evidence?, thisMac: Set<String>, now: Date,
+    public static func plan(_ expected: Expected, evidence: Evidence?, thisMac: Set<String>, registryNames: Set<String> = [], now: Date,
                             claude: String = "claude", ssh: String = "/usr/bin/ssh") -> Plan {
         func click(_ why: String) -> Plan { .clickToConnect(reason: why) }
         guard enabled else { return click("Connecting a Claude session automatically is off.") }
@@ -110,7 +110,7 @@ public enum ClaudeLiveAttach {
         if let want = expected.sessionID, e.sessionID != want { return click("The session's conversation is not the one this lane had.") }
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
         let line = "exec " + ShellQuote.quote(claude) + " attach " + ShellQuote.quote(expected.id)
-        if AttachOnly.isThisMac(expected.host, thisMac) { return .attach(line: line) }
+        if AttachOnly.isThisMac(expected.host, thisMac, registryNames: registryNames) { return .attach(line: line) }
         // The machine's own record must name the alias, as on the tmux path.
         let me = ShellQuote.quote(expected.host)
         let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(line); "
@@ -125,19 +125,19 @@ public enum ClaudeLiveAttach {
 
     /// The one read-only question: `claude agents --json` on the host, here or
     /// over ssh with the automatic options. Asked immediately before the attach.
-    public static func listQuery(host: String, thisMac: Set<String>, claude: String = "claude",
+    public static func listQuery(host: String, thisMac: Set<String>, registryNames: Set<String> = [], claude: String = "claude",
                                  ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
         guard AttachOnly.isSafeWord(host), AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
-        if AttachOnly.isThisMac(host, thisMac) { return (claude, ["agents", "--json"]) }
+        if AttachOnly.isThisMac(host, thisMac, registryNames: registryNames) { return (claude, ["agents", "--json"]) }
         let remote = ShellQuote.quote(claude) + " agents --json"
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
     /// What `ps` is asked about the pid the list gave: its start time and command.
-    public static func processQuery(pid: Int, host: String, thisMac: Set<String>, ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
+    public static func processQuery(pid: Int, host: String, thisMac: Set<String>, registryNames: Set<String> = [], ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
         guard pid > 1, AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(ssh) else { return nil }
         let ps = ["-p", String(pid), "-o", "lstart=", "-o", "command="]
-        if AttachOnly.isThisMac(host, thisMac) { return ("/bin/ps", ps) }
+        if AttachOnly.isThisMac(host, thisMac, registryNames: registryNames) { return ("/bin/ps", ps) }
         return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(ShellQuote.quote).joined(separator: " ")])
     }
 
