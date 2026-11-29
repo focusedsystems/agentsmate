@@ -61,6 +61,13 @@ public enum AttachOnly {
     /// all of which change when the server restarts) and how many clients
     /// were attached. Attaching is by id, and only while all of it matches.
     public struct TmuxIdentity: Equatable, Sendable {
+        /// The window's size when asked, to size the terminal before an attach. Not part of what must match.
+        public var columns: Int?
+        public var rows: Int?
+        public static func == (a: TmuxIdentity, b: TmuxIdentity) -> Bool {
+            a.name == b.name && a.id == b.id && a.created == b.created && a.serverPID == b.serverPID
+                && a.serverStart == b.serverStart && a.socket == b.socket && a.attached == b.attached && a.version == b.version
+        }
         public var name: String
         public var id: String
         public var created: Int64
@@ -71,13 +78,15 @@ public enum AttachOnly {
         /// The tmux version, which must be one this was tested against.
         public var version: String
         public init?(name: String, id: String, created: Int64, serverPID: Int64 = 1, serverStart: Int64 = 1,
-                     socket: String = "/tmp/tmux/default", attached: Int = 1, version: String = AttachOnly.testedTmuxVersions.first!) {
+                     socket: String = "/tmp/tmux/default", attached: Int = 1, version: String = AttachOnly.testedTmuxVersions.first!,
+                     columns: Int? = nil, rows: Int? = nil) {
             guard AttachOnly.isSafeWord(name), id.hasPrefix("$"), id.count > 1, id.count <= 12,
                   id.dropFirst().allSatisfy(\.isASCII), id.dropFirst().allSatisfy(\.isNumber), created > 0,
                   serverPID > 0, serverStart > 0, attached >= 0, AttachOnly.isSafePath(socket),
                   AttachOnly.isSafeVersion(version) else { return nil }
             self.name = name; self.id = id; self.created = created
             self.serverPID = serverPID; self.serverStart = serverStart; self.socket = socket; self.attached = attached; self.version = version
+            self.columns = columns; self.rows = rows
         }
     }
 
@@ -102,13 +111,17 @@ public enum AttachOnly {
     /// `socket` is for tests: the socket's name, passed as `-L`.
     public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>,
                             tmux: String = "tmux", remoteTmux: String = "/opt/homebrew/bin/tmux", ssh: String = "/usr/bin/ssh",
-                            sizing: Sizing = .ignoreSize, socket: String? = nil) -> Plan {
+                            sizing: Sizing = .ignoreSize, socket: String? = nil,
+                            recorded: OpenLaneBoard.SessionRecord? = nil) -> Plan {
         guard provenKinds.contains(kind) else {
             return .clickToConnect(reason: "Attaching a \(kind) session can start it again, so it is not connected automatically.")
         }
         guard let identity else { return .clickToConnect(reason: "The session was not confirmed running on that host, so it was not connected.") }
-        guard identity.attached > 0 else {
-            return .clickToConnect(reason: "Nothing has this session open, so connecting it would resize it.")
+        // With no client attached the session is connected only if it is the very session this app recorded when
+        // the person last had the lane open: its id, creation time, and the server's pid and start all still match.
+        let needsClient = identity.attached == 0 ? !matches(recorded, identity) : false
+        guard identity.attached > 0 || !needsClient else {
+            return .clickToConnect(reason: "Nothing has this session open and it is not the one recorded for this lane, so it is not connected.")
         }
         guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
@@ -124,8 +137,8 @@ public enum AttachOnly {
         let condition = all([
             "#{==:#{session_name},\(identity.name)}", "#{==:#{session_created},\(identity.created)}",
             "#{==:#{pid},\(identity.serverPID)}", "#{==:#{start_time},\(identity.serverStart)}",
-            "#{==:#{socket_path},\(identity.socket)}", "#{>:#{session_attached},0}", "#{==:#{version},\(identity.version)}",
-        ])
+            "#{==:#{socket_path},\(identity.socket)}", "#{==:#{version},\(identity.version)}",
+        ] + (identity.attached == 0 ? [] : ["#{>:#{session_attached},0}"]))
         let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
         let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
@@ -154,19 +167,32 @@ public enum AttachOnly {
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
-    static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}\t#{version}"
+    static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}\t#{version}\t#{window_width}\t#{window_height}"
 
     /// The identity of the session named exactly `name` in `list-sessions`
     /// output. Nil when none matches or more than one does.
     public static func identity(named name: String, in output: String) -> TmuxIdentity? {
         let found = output.split(separator: "\n").compactMap { line -> TmuxIdentity? in
             let f = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard f.count == 8, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
+            guard f.count == 10, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
                   let start = Int64(f[4]), let attached = Int(f[6]) else { return nil }
             return TmuxIdentity(name: name, id: String(f[1]), created: created, serverPID: pid, serverStart: start,
-                                socket: String(f[5]), attached: attached, version: String(f[7]))
+                                socket: String(f[5]), attached: attached, version: String(f[7]),
+                                columns: Int(f[8]), rows: Int(f[9]))
         }
         return found.count == 1 ? found[0] : nil
+    }
+
+    /// Whether the session found is the very one recorded for the lane: id, creation time, and the server's pid and start.
+    static func matches(_ recorded: OpenLaneBoard.SessionRecord?, _ identity: TmuxIdentity) -> Bool {
+        guard let r = recorded else { return false }
+        return r.id == identity.id && r.created == identity.created && r.serverPID == identity.serverPID && r.serverStart == identity.serverStart
+    }
+
+    /// The window's size to give the terminal before an attach, from what was recorded or just seen.
+    public static func windowSize(identity: TmuxIdentity, recorded: OpenLaneBoard.SessionRecord?) -> (columns: Int, rows: Int)? {
+        if let c = identity.columns ?? recorded?.columns, let r = identity.rows ?? recorded?.rows, c > 0, r > 0 { return (c, r + 1) }
+        return nil
     }
 
     static func isSafePath(_ s: String) -> Bool {
@@ -371,7 +397,8 @@ public struct AttachRunner: Sendable {
     /// nothing of the app. The caller makes its last authorisation check and
     /// starts the line in one step with no suspension between them, which is
     /// why this is separate from ``connect(_:thisMac:stillAuthorised:)``.
-    public func prepare(_ target: Target, thisMac: Set<String>, answer prefetched: SessionLiveness? = nil) async -> Prepared {
+    public func prepare(_ target: Target, thisMac: Set<String>, answer prefetched: SessionLiveness? = nil,
+                        recorded: OpenLaneBoard.SessionRecord? = nil) async -> Prepared {
         guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
         let answer: SessionLiveness
         if let prefetched { answer = prefetched } else { answer = await probe.liveness(kind: target.kind, host: target.host, session: target.session) }
@@ -381,7 +408,7 @@ public struct AttachRunner: Sendable {
         case .unknown: return .failed
         case .live(let identity):
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, recorded: recorded) else { return .failed }
             return .ready(line: line, identity: identity)
         }
     }

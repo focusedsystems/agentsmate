@@ -17,7 +17,7 @@ final class TmuxHubProbeTests: XCTestCase {
         return Data(s.utf8)
     }
 
-    private let line = "work\t$3\t1700000000\t4242\t1699999000\t/private/tmp/tmux-501/default\t1\t3.8\n"
+    private let line = "work\t$3\t1700000000\t4242\t1699999000\t/private/tmp/tmux-501/default\t1\t3.8\t120\t30\n"
 
     func testTheQueryIsOneCommandWithTheAutomaticOptionsAndTheMachineRecordCheck() throws {
         let q = try XCTUnwrap(AttachOnly.combinedQuery(name: "work", host: "far", appID: "ca.example.app", nonce: nonce, thisMac: ["laptop"]))
