@@ -15,6 +15,11 @@ public enum OpenLaneSync {
     /// attach is proven never to start, resume or respawn a session
     /// (see ``AttachOnly``).
     public static var automaticKinds: Set<String> = []
+    /// Whether the menu setting shows. Off with the rest, so no one sees a setting for a feature that is not on.
+    public static var settingIsVisible: Bool { recordingEnabled }
+    /// Whether a Mac that restarts lanes' views at launch uses the shared open set for the lanes it reopens, in place
+    /// of its own saved snapshot. Its own switch, off: with it off, today's restore is untouched.
+    public static var sharedRestoreEnabled = false
 }
 
 /// A JSON value, kept as read so a field this version does not know survives

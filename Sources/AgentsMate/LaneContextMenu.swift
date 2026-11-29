@@ -259,7 +259,7 @@ struct LaneContextMenu: View {
             let rows = store.siblingRows[lane.id] ?? []
             Menu("Other Sessions (\(rows.count))") {
                 ForEach(rows, id: \.self) { id in
-                    Button(store.sessions[id]?.title ?? id) { reveal(); store.open(id) }
+                    Button(store.sessions[id]?.title ?? id) { reveal(); store.open(id, origin: .person) }
                 }
                 Divider()
                 let shown = store.expandedSiblings.contains(lane.id)

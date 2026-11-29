@@ -48,6 +48,7 @@ public struct AgentLaneSettingsSection: View {
     @AppStorage private var customCommand: String
     @AppStorage private var openAtLaunch: Bool
     @AppStorage private var reopenLast: Bool
+    @AppStorage private var syncOpenLanes: Bool
 
     public init(store: AgentLaneStore, title: String = "New Lanes") {
         self.store = store
@@ -57,6 +58,7 @@ public struct AgentLaneSettingsSection: View {
         _customCommand = AppStorage(wrappedValue: "", keys.newLaneCommand)
         _openAtLaunch = AppStorage(wrappedValue: false, keys.openAtLaunch)
         _reopenLast = AppStorage(wrappedValue: true, keys.reopenLast)
+        _syncOpenLanes = AppStorage(wrappedValue: true, keys.syncOpenLanes)
     }
 
     private var footer: String {
@@ -88,6 +90,11 @@ public struct AgentLaneSettingsSection: View {
             Toggle("Open a lane at launch", isOn: $openAtLaunch)
             Toggle("Reopen the lanes open at quit", isOn: $reopenLast)
                 .disabled(store.configuration.workspaceFile == nil)
+            // Hidden until the whole path is on, and for an app with no hosts registry: no change anyone can see.
+            if OpenLaneSync.settingIsVisible, store.agentHosts?.hub != nil {
+                Toggle("Keep open lanes in sync between Macs", isOn: $syncOpenLanes)
+                    .help("Open the lanes you left open on your other Mac, and close the ones you closed there. Sessions are never started, stopped or typed into.")
+            }
             if store.agentRenameAvailable {
                 Toggle("Rename the agent’s session too", isOn: Binding(get: { store.renamesAgentSession },
                                                                        set: { store.renamesAgentSession = $0 }))

@@ -378,7 +378,7 @@ extension AgentLaneStore {
         guard let session = sessions[id] else { return }
         session.attachOnlyLaunch = launch
         cancelBringSession()
-        reattach(id)
+        reattach(id, origin: .person)   // Bring Session Here is Rod's command
     }
 
     private func sessionLabel(for id: AgentLane.ID) -> String { sessions[id]?.title ?? "This row" }
@@ -429,7 +429,8 @@ extension AgentLaneStore {
         }
         lanes[index] = lane
         session.update(lane: lane)
-        for entry in folded { close(entry.lane.id) }
+        // Rows folded into the one brought here are not the person closing them.
+        for entry in folded { close(entry.lane.id, origin: .system) }
         // The row is now on that session, so closing the other rows must not leave it hidden.
         unhide(lane)
         launch(id, attaching: name, host: host)
@@ -444,7 +445,7 @@ extension AgentLaneStore {
         }
         session.attachOnlyLaunch = HostSessions.launch(.tmux(name: name, host: host), lane: session.lane,
                                                       shell: AgentLaneSession.loginShell, config: config)
-        reattach(id)
+        reattach(id, origin: .person)
     }
 
     /// Put the rows back: the row shows what it did, and each folded row
@@ -463,7 +464,7 @@ extension AgentLaneStore {
             unhide(entry.lane)
         }
         for entry in undo.folded where !entry.wasDetached && !lanes.contains(where: { $0.id == entry.lane.id }) {
-            add(entry.lane, focus: false, open: false, after: entry.after)
+            add(entry.lane, focus: false, open: false, after: entry.after, origin: .system)
             // Not layout.move, which would also pin the section's place in the list.
             if layout.section(of: entry.lane) != entry.section { layout.assignments[entry.lane.id] = entry.section ?? "" }
             if let name = entry.name { setName(entry.lane.id, to: name) }
@@ -473,7 +474,7 @@ extension AgentLaneStore {
         if let old = undo.previousLane.sessionName {
             launch(undo.rowID, attaching: old, host: undo.previousLane.host)
         } else if bringSession.startsTerminals {
-            reattach(undo.rowID)
+            reattach(undo.rowID, origin: .person)   // Undo is Rod's command
         }
         bringSession.undo = nil
         bringSession.notice = nil

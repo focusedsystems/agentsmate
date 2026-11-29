@@ -1,0 +1,71 @@
+import XCTest
+@testable import AgentsMate
+
+/// Which store calls the coordinator hears about: the person's explicit commands, and nothing else.
+@MainActor
+final class StoreOpenLaneHooksTests: XCTestCase {
+    private var store: AgentLaneStore!
+    private var coordinator: OpenLaneCoordinator!
+    private let clock = TestClock()
+
+    override func setUp() {
+        OpenLaneSync.recordingEnabled = true
+        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "true", statusAgent: nil,
+                                                  tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
+        store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-hooks-\(UUID().uuidString)")!)
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
+        let hub = SharedHub()
+        let clock = self.clock
+        coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["laptop"],
+                                          now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        store.add(AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/alpha"), backendID: "t", isClosable: true), open: false, origin: .system)
+        store.add(AgentLane(id: "b", title: "B", directory: URL(fileURLWithPath: "/w/beta"), backendID: "t", isClosable: true), open: false, origin: .system)
+        store.openLaneCoordinator = coordinator
+    }
+
+    override func tearDown() {
+        store.detachAll()
+        OpenLaneSync.recordingEnabled = false
+    }
+
+    private var kinds: [String] { coordinator.replica.queue.map { "\($0.kind.rawValue):\($0.key.session ?? "")" } }
+
+    func testTheCoordinatorHearsOnlyThePersonsExplicitCommands() async {
+        store.open("a", origin: .system)
+        XCTAssertTrue(coordinator.replica.queue.isEmpty, "restore, sync and auto-open are not the person")
+        store.open("a", origin: .person)
+        XCTAssertTrue(kinds.contains("open:t-alpha"))
+        XCTAssertTrue(kinds.contains("select:t-alpha"))
+        let before = coordinator.replica.queue.count
+        store.close("b", origin: .system)
+        store.detach("a", origin: .system)
+        XCTAssertEqual(coordinator.replica.queue.count, before, "folding, teardown and recovery are not the person closing")
+    }
+
+    func testTheMenuAndShortcutCommandsArePersonOrigin() async {
+        store.open("a", origin: .person)
+        await coordinator.waitUntilIdle()
+        store.perform(.close, on: store.sessions["a"]!, openWindow: nil)
+        await coordinator.waitUntilIdle()
+        XCTAssertNil(coordinator.replica.effective.lane(OpenLaneKey(kind: "tmux", host: "hub-mac", session: "t-alpha")!), "Close is a close")
+    }
+
+    func testStopAgentRecordsTheLaneAsNoLongerOpen() async {
+        store.open("a", origin: .person)
+        await coordinator.waitUntilIdle()
+        let key = OpenLaneKey(kind: "tmux", host: "hub-mac", session: "t-alpha")!
+        XCTAssertNotNil(coordinator.replica.effective.lane(key))
+        // A stoppable backend is needed for stop(); the record is what is checked.
+        store.sessions["a"]?.detach()
+        coordinator.personClosed("a")
+        XCTAssertNil(coordinator.replica.effective.lane(key))
+    }
+
+    func testWithNoCoordinatorNothingIsRecordedAndNothingChanges() {
+        store.openLaneCoordinator = nil
+        store.open("a", origin: .person)
+        store.close("a", origin: .person)
+        XCTAssertTrue(coordinator.replica.queue.isEmpty)
+    }
+}

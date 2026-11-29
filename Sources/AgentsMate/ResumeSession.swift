@@ -128,7 +128,7 @@ extension AgentLaneStore {
         let section = section(near: origin)
         if let existing = laneHolding(sessionID: id) {
             if isDetached(existing) { adopt(existing, into: section, attach: false) }
-            open(existing)
+            open(existing, origin: .person)   // Resume Session is Rod's command
             return existing
         }
         let originSession = origin.flatMap { sessions[$0] }
@@ -158,9 +158,9 @@ extension AgentLaneStore {
             guard launch != nil else { return nil }
         }
         layout.move(lane.id, to: section)
-        guard let session = add(lane, focus: true, open: false, after: origin) else { return nil }
+        guard let session = add(lane, focus: true, open: false, after: origin, origin: .person) else { return nil }
         session.attachOnlyLaunch = launch
-        open(lane.id)
+        open(lane.id, origin: .person)
         return lane.id
     }
 
@@ -199,9 +199,9 @@ extension AgentLaneStore {
         let launch = Self.resumeLaunch(for: choice, lane: lane, host: host, backend: backend,
                                        config: configuration.hostSessions ?? HostSessionsConfiguration())
         layout.move(lane.id, to: section)
-        guard let session = add(lane, focus: true, open: false, after: origin) else { return nil }
+        guard let session = add(lane, focus: true, open: false, after: origin, origin: .person) else { return nil }
         session.attachOnlyLaunch = launch
-        open(lane.id)
+        open(lane.id, origin: .person)
         return lane.id
     }
 }

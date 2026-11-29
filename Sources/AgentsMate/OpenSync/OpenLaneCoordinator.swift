@@ -16,7 +16,7 @@ public enum OpenLaneOrigin: Equatable, Sendable {
 /// calls `person*` only from the person's own commands, never from general
 /// state changes, and passes the operation back if a host call echoes.
 @MainActor
-public protocol OpenLaneHost: AnyObject, Sendable {
+public protocol OpenLaneHost: AnyObject {
     /// Every row as the app lists it now, with its key when its host and
     /// session are confirmed, and whether its terminal is attached.
     func openLaneRows() -> [OpenLaneRow]

@@ -583,7 +583,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let index = previousInHistory(by: step) else { return }
         historyIndex = index
         navigatingHistory = true
-        open(history[index])
+        open(history[index], origin: .person)
         navigatingHistory = false
     }
 
@@ -657,7 +657,7 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func jumpToUnread() -> Bool {
         guard let lane = unreadLanes.first else { return false }
-        open(lane.id)
+        open(lane.id, origin: .person)
         return true
     }
 
@@ -669,7 +669,7 @@ public final class AgentLaneStore: ObservableObject {
 
     func showFromNotification(_ id: AgentLane.ID) {
         NSApp.activate(ignoringOtherApps: true)
-        open(id)
+        open(id, origin: .person)
         onShowLane?(id)
     }
 
@@ -909,14 +909,14 @@ public final class AgentLaneStore: ObservableObject {
     /// Add a lane the person opened, and open it.
     @discardableResult
     public func add(_ lane: AgentLane, focus: Bool = true, open shouldOpen: Bool = true,
-                    after anchor: AgentLane.ID? = nil) -> AgentLaneSession? {
-        add(lane, focus: focus, open: shouldOpen, after: anchor, keepingVariant: false)
+                    after anchor: AgentLane.ID? = nil, origin: LaneChangeOrigin) -> AgentLaneSession? {
+        add(lane, focus: focus, open: shouldOpen, after: anchor, keepingVariant: false, origin: origin)
     }
 
     /// `keepingVariant` leaves the lane's variant as given: the caller has
     /// already chosen one that no session can have.
     func add(_ lane: AgentLane, focus: Bool, open shouldOpen: Bool, after anchor: AgentLane.ID?,
-             keepingVariant: Bool) -> AgentLaneSession? {
+             keepingVariant: Bool, origin: LaneChangeOrigin) -> AgentLaneSession? {
         var lane = lane
         if !keepingVariant, sessions[lane.id] == nil, lane.isClosable, lane.sessionName == nil, lane.agentSessionID == nil,
            sharesBackendSession(of: lane) {
@@ -942,7 +942,7 @@ public final class AgentLaneStore: ObservableObject {
             if !detachedIDs.contains(lane.id) { reconcileDetached() }
         }
         // A lane added without opening waits as a bookmark until first shown.
-        if shouldOpen { open(lane.id, focus: focus) }
+        if shouldOpen { open(lane.id, focus: focus, origin: origin) }
         return sessions[lane.id]
     }
 
@@ -1096,7 +1096,7 @@ public final class AgentLaneStore: ObservableObject {
            sessions[row.id]?.isAttached != true {
             removeDetachedRow(row.id)
         }
-        add(lane, focus: false, open: false)
+        add(lane, focus: false, open: false, origin: .system)
         if resume {
             sessions[lane.id]?.resumeOnStart = true
             restoredPending.insert(lane.id)
@@ -1181,7 +1181,7 @@ public final class AgentLaneStore: ObservableObject {
         lanes[index].host = value
         guard let session = sessions[id] else { return }
         session.update(lane: lanes[index])
-        if shouldReattach, session.isAttached { reattach(id) }
+        if shouldReattach, session.isAttached { reattach(id, origin: .system) }
     }
 
     /// When this Mac last changed how its lanes are laid out, to the second.
@@ -1499,6 +1499,8 @@ public final class AgentLaneStore: ObservableObject {
     private(set) var lastSweep = Date.distantPast
     /// The first sweep since launch has come back. Later sweeps refresh the
     /// list quietly, so they never put the rows back into a loading state.
+    /// The coordinator that shares which lanes are open between Macs; nil unless an app made one, so by default nothing here records.
+    public var openLaneCoordinator: OpenLaneCoordinator?
     /// When the person last typed or clicked in a terminal here, for holding a synced selection back while they work.
     var lastUserInteraction: Date?
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
@@ -1989,7 +1991,7 @@ public final class AgentLaneStore: ObservableObject {
         if wasSelected { selectedID = owner }
         if splitID == id { splitID = owner }
         forgetStyle(of: id)
-        if wasSelected { open(owner, focus: false) }
+        if wasSelected { open(owner, focus: false, origin: .system) }
         removeDetachedRow(id)
         displayedExporter?.changed()
     }
@@ -2105,7 +2107,7 @@ public final class AgentLaneStore: ObservableObject {
         unhide(lanes[index])
         syncSessionHolders()
         fold(foundRow: foundID, into: laneID)
-        if let session = sessions[laneID], session.isAttached { reattach(laneID) }
+        if let session = sessions[laneID], session.isAttached { reattach(laneID, origin: .system) }
         apply(statusFeed?.records ?? [])
         reconcileDetached()
         objectWillChange.send()
@@ -2164,7 +2166,7 @@ public final class AgentLaneStore: ObservableObject {
         dockVisible = true
         firstShowPending = false
         launchAttachPending = nil
-        if lanes.isEmpty { openNewLane(in: newLaneDirectory) } else if !isHomeShown { openSelected(focus: true) }
+        if lanes.isEmpty { openNewLane(in: newLaneDirectory, origin: .system) } else if !isHomeShown { openSelected(focus: true, origin: .system) }
     }
 
     /// Close the dock and hand the keyboard back to whatever had it before.
@@ -2230,7 +2232,7 @@ public final class AgentLaneStore: ObservableObject {
             let before = suppressOwnerClaim
             suppressOwnerClaim = true
             defer { suppressOwnerClaim = before }
-            return openSelected(focus: focus)
+            return openSelected(focus: focus, origin: .system)
         }
         firstShowPending = false
         if configuration.showsHome, configuration.launchShows == .home {
@@ -2282,7 +2284,7 @@ public final class AgentLaneStore: ObservableObject {
         // Reattaching what was open at launch is not the person working in it.
         let before = suppressOwnerClaim
         suppressOwnerClaim = true
-        open(id, focus: focus)
+        open(id, focus: focus, origin: .system)
         suppressOwnerClaim = before
     }
 
@@ -2882,7 +2884,7 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func openNewLane(in directory: URL? = nil, backendID: String? = nil, focus: Bool = true,
                             open shouldOpen: Bool = true, section: String? = nil,
-                            followsAgentChoice: Bool = true) -> AgentLaneSession? {
+                            followsAgentChoice: Bool = true, origin: LaneChangeOrigin) -> AgentLaneSession? {
         let directory = directory.map(Self.canonicalFolder)
         let id = followsAgentChoice ? newSessionPlan(preferring: backendID, in: directory).backendID
             : backendID ?? configuredNewLaneBackendID
@@ -2890,7 +2892,7 @@ public final class AgentLaneStore: ObservableObject {
         let name = backends[id]?.displayName ?? "Lane"
         let lane = AgentLane(id: UUID().uuidString, title: directory.map { "\(name) · \($0.lastPathComponent)" } ?? name,
                              directory: directory, backendID: id, isClosable: true, section: section)
-        return add(lane, focus: focus, open: shouldOpen)
+        return add(lane, focus: focus, open: shouldOpen, origin: origin)
     }
 
     /// What happens at launch, as Settings says: reopen the lanes open at
@@ -2904,7 +2906,7 @@ public final class AgentLaneStore: ObservableObject {
         let reopen = defaults.object(forKey: keys.reopenLast) as? Bool ?? true
         if reopen, configuration.workspaceFile != nil, restoreAtLaunch() { return }
         if defaults.bool(forKey: keys.openAtLaunch), !lanes.contains(where: \.isClosable) {
-            openNewLane(in: newLaneDirectory, focus: false, open: false)
+            openNewLane(in: newLaneDirectory, focus: false, open: false, origin: .system)
         }
     }
 
@@ -2951,7 +2953,7 @@ public final class AgentLaneStore: ObservableObject {
             lane.sessionName = name
             lane.startsNewSession = true
         }
-        let added = add(lane, focus: focus, after: id)
+        let added = add(lane, focus: focus, after: id, origin: .person)
         setName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
         return added
@@ -3136,7 +3138,7 @@ public final class AgentLaneStore: ObservableObject {
         // one as theirs: the lane stays where its + was pressed.
         layout.move(lane.id, to: section)
         if group.isPinned { layout.setPinned(lane.id, true) }
-        let added = add(lane, focus: focus)
+        let added = add(lane, focus: focus, origin: .person)
         if let added { claimOwnership(of: added, created: true) }
         return added
     }
@@ -3176,7 +3178,7 @@ public final class AgentLaneStore: ObservableObject {
             session.update(backend: backend)
             apply(statusFeed?.records ?? [])
         }
-        open(id)
+        open(id, origin: .person)
     }
 
     /// Reopen the selected lane as the `index`th choice (zero-based).
@@ -3189,7 +3191,7 @@ public final class AgentLaneStore: ObservableObject {
     /// ``LaneReopenChoice/Kind/sameAgent`` on the backend it has now, in a
     /// fresh terminal.
     public func reopen(_ id: AgentLane.ID, choice: LaneReopenChoice) {
-        if choice.kind == .sameAgent { reattach(id) } else { reopen(id, as: choice.backendID) }
+        if choice.kind == .sameAgent { reattach(id, origin: .person) } else { reopen(id, as: choice.backendID) }
     }
 
     /// The first Reopen As choice of `kind`, if the app offers one.
@@ -3221,7 +3223,7 @@ public final class AgentLaneStore: ObservableObject {
         lanes[index].backendID = backendID
         session.update(lane: lanes[index])
         session.update(backend: backend)
-        if wasAttached { reattach(id) }
+        if wasAttached { reattach(id, origin: .system) }
         apply(statusFeed?.records ?? [])
     }
 
@@ -3276,7 +3278,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Show a lane, attaching it the first time or after it ended. Opening a
     /// lane that is already attached only shows it.
-    public func open(_ id: AgentLane.ID, focus: Bool = true) {
+    public func open(_ id: AgentLane.ID, focus: Bool = true, origin: LaneChangeOrigin) {
         guard let session = sessions[id] else { return }
         launchAttachPending = nil
         showingHome = false
@@ -3289,6 +3291,7 @@ public final class AgentLaneStore: ObservableObject {
         if focus { session.wantsFocus = true }
         updateShown()
         if starting, !detachedIDs.contains(id) { claimAfterAttach() }
+        if origin == .person { openLaneCoordinator?.personOpened(id); openLaneCoordinator?.personSelected(id) }
     }
 
     /// Show Home in place of the terminal (``AgentHomeView``), keeping the
@@ -3321,9 +3324,9 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
-    public func openSelected(focus: Bool = true) {
+    public func openSelected(focus: Bool = true, origin: LaneChangeOrigin) {
         guard let id = selectedID ?? lanes.first?.id else { return }
-        open(id, focus: focus)
+        open(id, focus: focus, origin: origin)
     }
 
     /// The lanes as the list shows them, grouped.
@@ -3463,7 +3466,7 @@ public final class AgentLaneStore: ObservableObject {
     public func open(index: Int) {
         let numbered = numberedLanes
         guard numbered.indices.contains(index) else { return }
-        open(numbered[index].id)
+        open(numbered[index].id, origin: .person)
     }
 
     // MARK: Layout
@@ -3616,9 +3619,10 @@ public final class AgentLaneStore: ObservableObject {
     /// Every section a lane can be moved to.
     public var sectionNames: [String] { listSnapshot.sectionNames }
 
-    public func detach(_ id: AgentLane.ID) {
+    public func detach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id], session.isAttached else { return }
         session.detach()
+        if origin == .person { openLaneCoordinator?.personClosed(id) }
         // Detaching leaves the pane as it was on a row that is not on show, so
         // the row says what happened.
         session.showRenameNotice(session.backend.keepsRunningWhenDetached
@@ -3627,10 +3631,10 @@ public final class AgentLaneStore: ObservableObject {
         objectWillChange.send()
     }
 
-    public func reattach(_ id: AgentLane.ID) {
+    public func reattach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id] else { return }
         session.detach()
-        open(id)
+        open(id, origin: origin)
     }
 
     /// End the lane's session, not just the terminal here. Its conversation
@@ -3638,6 +3642,9 @@ public final class AgentLaneStore: ObservableObject {
     /// A Detached row goes with its session.
     public func stop(_ id: AgentLane.ID) {
         guard let session = sessions[id], session.backend.canStop(session.lane) else { return }
+        // Stop Agent ends the session, which is not this feature's business; what the open set records is that
+        // the lane is no longer open here, so the other Mac closes its view and does not try to connect.
+        openLaneCoordinator?.personClosed(id)
         session.detach()
         session.backend.stop(session.lane)
         if detachedIDs.contains(id) {
@@ -3661,7 +3668,8 @@ public final class AgentLaneStore: ObservableObject {
     /// until the person opens it again (Resume Session…, Open Session by ID).
     /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
     /// opened is taken away; a lane the app lists stays, its terminal ended.
-    public func close(_ id: AgentLane.ID) {
+    public func close(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
+        if origin == .person { openLaneCoordinator?.personClosed(id) }
         if detachedIDs.contains(id) { return closeFound(id) }
         guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
         guard lanes[index].isClosable else {
@@ -3707,7 +3715,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         guard !ordered.isEmpty else { return }
         let index = ordered.firstIndex { $0.id == selectedID } ?? 0
-        open(ordered[(index + offset + ordered.count) % ordered.count].id)
+        open(ordered[(index + offset + ordered.count) % ordered.count].id, origin: .person)
     }
 
     /// Show a second lane beside the selected one, or stop showing it. The
@@ -3784,7 +3792,7 @@ public final class AgentLaneStore: ObservableObject {
             onNewLane()
         case .closeLane:
             guard lanes.first(where: { $0.id == id })?.isClosable == true || detachedIDs.contains(id) else { return false }
-            close(id)
+            close(id, origin: .person)
         case .split: toggleSplit()
         case .clear: sessions[id]?.view.clearScreen()
         case .next: cycle(by: 1)
@@ -3968,7 +3976,7 @@ public final class AgentLaneStore: ObservableObject {
         session.detach()
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
-        open(id)
+        open(id, origin: .person)
     }
 
     /// Tell each Claude background backend which row holds which id.
@@ -4172,6 +4180,15 @@ public final class AgentLaneStore: ObservableObject {
     }
 }
 
+/// Who made a change to which lanes are open here. The open-lane coordinator records only the person's.
+///
+/// `person` is an explicit command of Rod's: a click or key on a row, a menu or shortcut, the palette, the
+/// dashboard, Bring Session Here, Resume Session, Duplicate, New Lane, a notification he opened. `system` is
+/// everything else: restore at launch, a sync from another Mac, the single-lane auto-open, adopting a found
+/// session, folding or merging rows, filters, teardown, quit, an update, recovery after a crash, a process
+/// exiting, an app opening or closing rows for its own reasons. Every caller chooses; there is no default.
+public enum LaneChangeOrigin: Sendable { case person, system }
+
 /// The UserDefaults keys Agents mode saves its state under.
 public struct AgentsModeKeys: Sendable {
     public let prefix: String
@@ -4191,6 +4208,9 @@ public struct AgentsModeKeys: Sendable {
     public var newLaneCommand: String { prefix + "newLaneCommand" }
     public var openAtLaunch: String { prefix + "openAtLaunch" }
     public var reopenLast: String { prefix + "reopenLast" }
+    /// "Keep open lanes in sync between Macs": on unless turned off.
+    public var syncOpenLanes: String { prefix + "syncOpenLanes" }
+    var openLaneInstallID: String { prefix + "openLaneInstallID" }
     public var dockHeight: String { prefix + "dockHeight" }
     public var dockMaximized: String { prefix + "dockMaximized" }
     public var dockListWidth: String { prefix + "dockListWidth" }
