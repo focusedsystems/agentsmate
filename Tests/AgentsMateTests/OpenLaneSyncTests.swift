@@ -323,6 +323,57 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(laptop.replica.board.lane(x)?.session, rec)
     }
 
+    // MARK: A file that went backwards or was replaced closes nothing
+
+    private func twoMacsWithTwoOpenLanes() -> (hub: FakeHub, desk: SimMac, laptop: SimMac, x: OpenLaneKey, y: OpenLaneKey) {
+        let hub = FakeHub()
+        var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
+        let x = laneKey("x"), y = laneKey("y")
+        desk.act { $0.recordOpen(x); $0.recordOpen(y) }
+        desk.sync(); laptop.sync()
+        desk.act { $0.recordClose(y); $0.recordOpen(y) }; desk.sync(); laptop.sync()
+        return (hub, desk, laptop, x, y)
+    }
+
+    func testAFileRolledBackToAnOlderRevisionClosesNothingAndIsReseededFromWhatIsOpen() throws {
+        var (hub, desk, laptop, x, y) = twoMacsWithTwoOpenLanes()
+        var old = OpenLaneBoard(epoch: laptop.replica.knownEpoch)
+        old.replay([.init(.open, x)])
+        let older = try OpenLaneBoard.decode(try { var b = laptop.replica.board; _ = b; return try old.encoded() }())
+        XCTAssertLessThan(older.revision, laptop.replica.knownRevision)
+        hub.data = try OpenLaneBoard(revision: 1, lanes: [], epoch: laptop.replica.knownEpoch).encoded()
+        laptop.sync(attached: [x, y])
+        let plan = laptop.replica.catchUp(rows: rows([x, y], attached: true), canSwitchSelection: true)
+        XCTAssertTrue(plan.actions.isEmpty, "nothing closes because the file went backwards")
+        XCTAssertEqual(Set(laptop.hubBoard?.openKeys ?? []), [x, y], "and what this Mac has open is added back")
+        _ = desk
+    }
+
+    func testAnEmptyReplacementFileUnderANewIdClosesNothing() throws {
+        var (hub, _, laptop, x, y) = twoMacsWithTwoOpenLanes()
+        hub.data = try OpenLaneBoard(revision: 9, lanes: [], epoch: OpenLaneBoard.newEpoch()).encoded()
+        laptop.sync(attached: [x, y])
+        XCTAssertTrue(laptop.replica.catchUp(rows: rows([x, y], attached: true), canSwitchSelection: true).actions.isEmpty)
+        XCTAssertEqual(Set(laptop.hubBoard?.openKeys ?? []), [x, y])
+    }
+
+    func testANewIdWithLanesAddsToWhatThisMacHasAndClosesNothing() throws {
+        var (hub, _, laptop, x, y) = twoMacsWithTwoOpenLanes()
+        let z = laneKey("z")
+        var other = OpenLaneBoard(epoch: OpenLaneBoard.newEpoch())
+        other.replay([.init(.open, z)])
+        hub.data = try other.encoded()
+        laptop.sync(attached: [x, y])
+        XCTAssertTrue(laptop.replica.catchUp(rows: rows([x, y, z], attached: true), canSwitchSelection: true).actions.isEmpty)
+        XCTAssertEqual(Set(laptop.hubBoard?.openKeys ?? []), [x, y, z])
+    }
+
+    func testAnOrdinaryNewerFileStillClosesWhatAnotherMacClosed() {
+        var (_, desk, laptop, x, y) = twoMacsWithTwoOpenLanes()
+        desk.act { $0.recordClose(x) }; desk.sync(); laptop.sync(attached: [x, y])
+        XCTAssertEqual(laptop.replica.catchUp(rows: rows([x, y], attached: true), canSwitchSelection: true).actions, [.closeView(laneID: "L-x", key: x)])
+    }
+
     // MARK: Catch-up planning
 
     func testCatchUpMatchesByKeyOnlyAndIgnoresAmbiguousUnknownAndOutOfScopeRows() {

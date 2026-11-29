@@ -123,18 +123,26 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
     }
 
     public var version: Int
+    /// A random id given to the file when it is first written. A file with another id, or a lower revision under
+    /// the same id, is not the file this Mac has been reading: it was replaced or restored.
+    public private(set) var epoch: String?
     public private(set) var revision: UInt64
     public private(set) var lanes: [String: Lane]
     public private(set) var selection: Selection?
     public var extra: [String: JSONValue]
 
-    public init(revision: UInt64 = 0, lanes: [Lane] = [], selection: Selection? = nil, extra: [String: JSONValue] = [:]) {
+    public init(revision: UInt64 = 0, lanes: [Lane] = [], selection: Selection? = nil, epoch: String? = nil, extra: [String: JSONValue] = [:]) {
         version = Self.currentVersion
+        self.epoch = epoch
         self.revision = revision
         self.lanes = Dictionary(lanes.map { ($0.key.canonical, $0) }, uniquingKeysWith: { a, _ in a })
         self.selection = selection
         self.extra = extra
     }
+
+    public static func newEpoch() -> String { String(format: "%016llx", UInt64.random(in: 0...UInt64.max)) }
+
+    static func isValidEpoch(_ s: String) -> Bool { s.count >= 8 && s.count <= 32 && s.allSatisfy { $0.isASCII && $0.isHexDigit } }
 
     public var isNewerThanKnown: Bool { version > Self.currentVersion }
     public func lane(_ key: OpenLaneKey) -> Lane? { lanes[key.canonical] }
@@ -177,7 +185,10 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
                 }
             }
         }
-        if changed { revision = n }
+        if changed {
+            revision = n
+            if epoch == nil { epoch = Self.newEpoch() }
+        }
         return changed
     }
 
@@ -195,7 +206,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         init?(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { nil }
     }
-    private static let knownKeys: Set<String> = ["version", "revision", "lanes", "selection"]
+    private static let knownKeys: Set<String> = ["version", "revision", "lanes", "selection", "epoch"]
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: AnyKey.self)
@@ -203,6 +214,10 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         guard version >= 1 else { throw ReadError.unsupportedVersion }
         self.version = version
         revision = try c.decode(UInt64.self, forKey: AnyKey("revision"))
+        // A file from before the field has none; one that has a bad one is not read.
+        let epoch = try c.decodeIfPresent(String.self, forKey: AnyKey("epoch"))
+        guard epoch == nil || Self.isValidEpoch(epoch!) else { throw ReadError.notABoard }
+        self.epoch = epoch
         let list = try c.decodeIfPresent([Lane].self, forKey: AnyKey("lanes")) ?? []
         guard list.count <= Self.maximumLanes else { throw ReadError.tooLarge }
         lanes = Dictionary(list.map { ($0.key.canonical, $0) }, uniquingKeysWith: { a, _ in a })
@@ -217,6 +232,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         for (k, v) in extra where !Self.knownKeys.contains(k) { try c.encode(v, forKey: AnyKey(k)) }
         try c.encode(version, forKey: AnyKey("version"))
         try c.encode(revision, forKey: AnyKey("revision"))
+        try c.encodeIfPresent(epoch, forKey: AnyKey("epoch"))
         try c.encode(lanes.values.sorted { $0.key < $1.key }, forKey: AnyKey("lanes"))
         try c.encodeIfPresent(selection, forKey: AnyKey("selection"))
     }
