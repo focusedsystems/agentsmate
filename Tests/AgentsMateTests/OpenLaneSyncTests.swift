@@ -259,6 +259,24 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(hub.writes, writes)
     }
 
+    func testWhatTheSyncCarriedIsNotLostWhenRodActsWhileItRuns() {
+        let hub = FakeHub()
+        let x = laneKey("x"), y = laneKey("y")
+        var mac = SimMac("laptop", hub: hub)
+        mac.act { $0.recordOpen(x) }
+        // A sync starts on a copy that carries the open; meanwhile Rod takes x back and opens y.
+        var copy = mac.replica
+        let carried = copy.queue
+        mac.act { $0.recordClose(x); $0.recordOpen(y) }
+        XCTAssertEqual(mac.replica.queue.map(\.kind), [.open], "the unpublished open was simply taken back")
+        XCTAssertEqual(mac.engine.sync(&copy, now: t0), .synced(wrote: true))
+        mac.replica.rebase(onto: copy, carried: carried)
+        XCTAssertEqual(mac.replica.queue.map(\.kind), [.open, .close],
+                       "x was published, so taking it back becomes a close; y is still to send")
+        mac.sync()
+        XCTAssertEqual(mac.hubBoard?.openKeys, [y])
+    }
+
     // MARK: Catch-up planning
 
     func testCatchUpMatchesByKeyOnlyAndIgnoresAmbiguousUnknownAndOutOfScopeRows() {

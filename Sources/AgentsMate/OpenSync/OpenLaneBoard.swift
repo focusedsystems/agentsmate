@@ -62,7 +62,19 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         /// For a close or a selection: the change number of that lane (or of
         /// the selection) when this Mac last saw it. 0 when it saw none.
         public var seenN: UInt64
-        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0) { self.kind = kind; self.key = key; self.seenN = seenN }
+        /// Told apart within one Mac's queue, so a sync in flight can say which actions it carried.
+        public var id: UInt64
+        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0) {
+            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id
+        }
+
+        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try c.decode(Kind.self, forKey: .kind); key = try c.decode(OpenLaneKey.self, forKey: .key)
+            seenN = try c.decodeIfPresent(UInt64.self, forKey: .seenN) ?? 0
+            id = try c.decodeIfPresent(UInt64.self, forKey: .id) ?? 0
+        }
     }
 
     public var version: Int

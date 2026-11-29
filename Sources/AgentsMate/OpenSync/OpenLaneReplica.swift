@@ -22,6 +22,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public private(set) var appliedSelectionN: UInt64?
     /// Whether this Mac has ever read the hub's board.
     public private(set) var contacted: Bool
+    private var lastActionID: UInt64
 
     public init?(actor: String, board: OpenLaneBoard = OpenLaneBoard(), queue: [Action] = [], confirmed: [String: UInt64] = [:],
                  appliedSelectionN: UInt64? = nil, contacted: Bool = false) {
@@ -29,6 +30,12 @@ public struct OpenLaneReplica: Equatable, Sendable {
         self.installID = actor
         self.board = board; self.queue = queue; self.confirmed = confirmed
         self.appliedSelectionN = appliedSelectionN; self.contacted = contacted
+        self.lastActionID = queue.map(\.id).max() ?? 0
+    }
+
+    private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0) {
+        lastActionID += 1
+        queue.append(Action(kind, key, seenN: seenN, id: lastActionID))
     }
 
     public var unpublished: Bool { !queue.isEmpty }
@@ -46,7 +53,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     @discardableResult
     public mutating func recordOpen(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         guard effective.lane(key) == nil else { return false }
-        queue.append(Action(.open, key))
+        enqueue(.open, key)
         return true
     }
 
@@ -60,7 +67,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
             return true
         }
         guard let held = board.lane(key), effective.lane(key) != nil else { return false }
-        queue.append(Action(.close, key, seenN: held.n))
+        enqueue(.close, key, seenN: held.n)
         return true
     }
 
@@ -69,7 +76,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func recordSelection(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         if effective.selection?.key == key { return false }
         queue.removeAll { $0.kind == .select }
-        queue.append(Action(.select, key, seenN: board.selection?.n ?? 0))
+        enqueue(.select, key, seenN: board.selection?.n ?? 0)
         return true
     }
 
@@ -93,6 +100,33 @@ public struct OpenLaneReplica: Equatable, Sendable {
         if let ownSelection, ownSelection == written.revision { appliedSelectionN = ownSelection }
     }
 
+    /// A sync that ran on a copy of this replica is done: take its result (the hub's board, what it has
+    /// confirmed) and keep what the person did meanwhile. `carried` are the actions that copy held. An open
+    /// that was carried and has since been taken back (closed before the sync returned) is closed now that the
+    /// hub has it, so the take-back is not lost.
+    public mutating func rebase(onto result: OpenLaneReplica, carried: [Action]) {
+        let carriedIDs = Set(carried.map(\.id))
+        let spent = result.queue.isEmpty || result.board.revision > board.revision
+        var remaining = queue.filter { !carriedIDs.contains($0.id) }
+        let kept = Set(queue.map(\.id))
+        let board = result.board
+        if spent {
+            for action in carried where action.kind == .open && !kept.contains(action.id) {
+                if let held = board.lane(action.key) {
+                    lastActionID += 1
+                    remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID))
+                }
+            }
+        } else {
+            remaining = queue    // nothing was published: all of it is still to send
+        }
+        self.board = board
+        confirmed = result.confirmed
+        appliedSelectionN = max(appliedSelectionN ?? 0, result.appliedSelectionN ?? 0)
+        contacted = result.contacted || contacted
+        queue = remaining
+    }
+
     /// The hub file was not there although this Mac had read one: nothing it held says a lane was
     /// closed, so no view is closed for it.
     public mutating func hubWasMissing() {
@@ -112,7 +146,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func seed(confirmedOpen keys: [OpenLaneKey]) -> Int {
         var added = 0
         for key in keys.sorted() where effective.lane(key) == nil {
-            queue.append(Action(.open, key)); added += 1
+            enqueue(.open, key); added += 1
         }
         return added
     }
