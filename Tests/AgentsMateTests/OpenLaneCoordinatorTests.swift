@@ -732,4 +732,32 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         l.sync(); await l.waitUntilIdle()
         XCTAssertTrue(h2.attached.isEmpty, "no record, no client: a click")
     }
+
+    func testAHubThatCannotBeReadIsAskedAgainQuietlyAfterAGrowingWait() async {
+        let hub = SharedHub(), host = FakeHost()
+        let clock = TestClock()
+        let c = OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"],
+                                    now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        host.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: true)]
+        hub.transport.unreachable = true
+        c.sync(); await c.waitUntilIdle()
+        XCTAssertEqual(c.status, .offline)
+        let reads = hub.transport.reads
+        for _ in 0..<20 { c.sync(); c.personOpened("L-a") }          // activations and actions inside the wait
+        await c.waitUntilIdle()
+        XCTAssertEqual(hub.transport.reads, reads, "no ssh while the hub is given time")
+        XCTAssertTrue(c.isBackingOff)
+        clock.advance(OpenLaneCoordinator.firstBackoff + 1)
+        c.sync(); await c.waitUntilIdle()
+        XCTAssertEqual(hub.transport.reads, reads + 1, "one quiet retry")
+        clock.advance(OpenLaneCoordinator.firstBackoff + 1)
+        c.sync(); await c.waitUntilIdle()
+        XCTAssertEqual(hub.transport.reads, reads + 1, "the second wait is longer")
+        clock.advance(OpenLaneCoordinator.firstBackoff * 2)
+        hub.transport.unreachable = false
+        c.sync(); await c.waitUntilIdle()
+        XCTAssertEqual(c.status, .idle)
+        XCTAssertFalse(c.isBackingOff)
+        XCTAssertTrue(c.replica.queue.isEmpty, "what Rod did while it was down reached the hub")
+    }
 }

@@ -108,6 +108,11 @@ public final class OpenLaneCoordinator {
     private let persist: @Sendable (OpenLaneReplica) -> Void
     private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
     private var syncing = false
+    /// A hub that cannot be read is asked again after a growing wait, quietly, not on every action or every activation.
+    private var failures = 0
+    private var notBefore: Date?
+    static let firstBackoff: TimeInterval = 30
+    static let longestBackoff: TimeInterval = 900
     private var rerun = false
     private var syncTask: Task<Void, Never>?
     private var lastSyncOK: Date?
@@ -271,6 +276,7 @@ public final class OpenLaneCoordinator {
     /// never a view body.
     public func sync() {
         guard OpenLaneSync.recordingEnabled, !stopped else { return }
+        if let notBefore, now() < notBefore { return }
         if syncing { rerun = true; return }
         syncing = true
         status = .syncing
@@ -284,14 +290,17 @@ public final class OpenLaneCoordinator {
             switch result.outcome {
             case .synced, .readOnly, .contended:
                 self.status = .idle
+                self.failures = 0; self.notBefore = nil
                 if case .contended = result.outcome {} else { self.lastSyncOK = self.now() }
                 if let done = result.replica { self.replica.rebase(onto: done, carried: carried) }
                 self.save()
             case .offline:
                 self.status = .offline
+                self.backOff()
                 self.invalidateAll()
             case .paused:
                 self.status = .paused
+                self.backOff()
                 self.invalidateAll()
             }
             self.cancelRetries = [:]
@@ -299,6 +308,15 @@ public final class OpenLaneCoordinator {
             if self.rerun { self.rerun = false; self.sync() }
         }
     }
+
+    private func backOff() {
+        failures += 1
+        let wait = min(Self.firstBackoff * pow(2, Double(min(failures - 1, 10))), Self.longestBackoff)
+        notBefore = now().addingTimeInterval(wait)
+    }
+
+    /// For the app's own event (coming to the front, wake): a sync now unless the hub is being given time.
+    public var isBackingOff: Bool { notBefore.map { now() < $0 } ?? false }
 
     // MARK: Catching up
 
