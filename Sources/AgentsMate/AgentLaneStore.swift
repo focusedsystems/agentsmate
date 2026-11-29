@@ -1528,6 +1528,11 @@ public final class AgentLaneStore: ObservableObject {
     var openLaneLastSetting = false
     /// The saved copy is being read off the main thread before the coordinator is built.
     var openLaneStarting = false
+    /// A lane's open-lane key, kept until what it was made from changes; see `openLaneKey(forLane:)`.
+    struct OpenLaneKeyEntry { var lane: AgentLane; var registry: String; var at: Date; var key: OpenLaneKey? }
+    var openLaneKeyCache: [AgentLane.ID: OpenLaneKeyEntry] = [:]
+    /// How many keys were worked out rather than found held, for tests.
+    var openLaneKeyResolutions = 0
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false

@@ -16,22 +16,30 @@ extension AgentLaneStore: OpenLaneHost {
 
     private func openLaneKind(of lane: AgentLane) -> String? {
         guard let backend = sessions[lane.id]?.backend else { return nil }
-        if let command = backend as? CommandLaneBackend, command.keepsRunningWhenDetached, let tmux = command.tmuxSessions, tmux.host == nil { return "tmux" }
+        if let command = backend as? CommandLaneBackend, command.keepsRunningWhenDetached, command.tmuxSessions != nil { return "tmux" }
         if backend is ClaudeBackgroundLaneBackend { return "claude-bg" }
         return nil
     }
 
     /// The Mac a lane's session runs on, which is what its key names, taken from the one answer the app has to "where does
-    /// this lane run": the paste target resolved from the launch's own route (the host wrapper's choice, the host the lane
-    /// names, or a program that runs here). Where that is not established the lane is not shared; nothing is guessed from
-    /// the command's text.
-    /// The route is the fresh launch's, as it is when a lane is resumed: a lane bound to a session it found has no other
-    /// home than the one its wrapper gives it, and the paste route is only cautious about the wrapper's fallback.
+    /// this lane run": the paste target resolved from the launch's own route. Nothing is guessed from the command's text.
+    ///
+    /// The key must come from where the session was observed, never from where a new one would be started. So:
+    /// - A lane that adopted a session (it carries a session name or a Claude session id) is keyed only when its launch
+    ///   really reaches that session: a local attach (`.local`) or the app's own ssh to a named host (`.ssh`). A wrapper's
+    ///   default says where a new session would start, not where the adopted one was found, so it is not used and the
+    ///   lane is not shared.
+    /// - A lane that has adopted nothing is a fresh one, and the wrapper's own choice is where its session will be.
     private func openLaneHost(of lane: AgentLane) -> String? {
         guard let registry = agentHosts, let backend = sessions[lane.id]?.backend else { return nil }
-        var fresh = lane
-        fresh.sessionName = nil
-        let launch = backend.launch(for: fresh, shell: "/bin/sh")
+        let adopted = lane.sessionName != nil || lane.agentSessionID != nil
+        let launch = backend.launch(for: lane, shell: "/bin/sh")
+        if adopted {
+            switch launch.route {
+            case .local, .ssh: break
+            case .hostWrapper, .uncertain: return nil
+            }
+        }
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         for (key, value) in launch.environment { environment[key] = value }
         for (key, value) in AgentLaneSession.hostEnvironment(for: lane) { environment[key] = value }
@@ -45,10 +53,26 @@ extension AgentLaneStore: OpenLaneHost {
         }
     }
 
+    /// How long a lane's key is trusted without looking again: what its launch says can change with the agents list.
+    static let keyLifetime: TimeInterval = 5
+
+    /// A lane's key, worked out once and kept until what it was worked out from changes (the lane, the registry) or a few
+    /// seconds pass. Rows are asked for on every sync, catch-up and check, so this keeps that from building a launch each time.
     public func openLaneKey(forLane id: String) -> OpenLaneKey? {
-        guard let lane = lanes.first(where: { $0.id == id }), lane.accessory == nil, let kind = openLaneKind(of: lane),
-              let hub = agentHosts?.hub?.name, let session = sessions[id] else { return nil }
-        guard let host = openLaneHost(of: lane) else { return nil }
+        guard let lane = lanes.first(where: { $0.id == id }), let registry = agentHosts else { return nil }
+        let stamp = registry.selfName + "|" + registry.hosts.map { "\($0.name):\($0.role):\($0.platform ?? "")" }.joined(separator: ",")
+        if let held = openLaneKeyCache[id], held.lane == lane, held.registry == stamp, Date().timeIntervalSince(held.at) < Self.keyLifetime {
+            return held.key
+        }
+        openLaneKeyResolutions += 1
+        let key = resolveOpenLaneKey(lane)
+        openLaneKeyCache[id] = OpenLaneKeyEntry(lane: lane, registry: stamp, at: Date(), key: key)
+        return key
+    }
+
+    private func resolveOpenLaneKey(_ lane: AgentLane) -> OpenLaneKey? {
+        guard lane.accessory == nil, let kind = openLaneKind(of: lane), agentHosts?.hub != nil, let session = sessions[lane.id],
+              let host = openLaneHost(of: lane) else { return nil }
         switch kind {
         case "tmux":
             guard let name = session.backend.sessionName(for: lane) else { return nil }
@@ -61,8 +85,7 @@ extension AgentLaneStore: OpenLaneHost {
 
     public func openLaneRows() -> [OpenLaneRow] {
         lanes.filter { $0.accessory == nil }.map { lane in
-            OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true,
-                        startedBySync: automaticViewOperations[lane.id] != nil)
+            OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true)
         }
     }
 

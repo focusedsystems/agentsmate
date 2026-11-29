@@ -314,6 +314,24 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(p.laptopHost.attached, ["L-a", "L-a"], "a new open connects it once")
     }
 
+    /// Turning sharing off withdraws everything, and an open made while it is off is never recorded or published afterwards.
+    func testNothingOpenedBeforeOrWhileSharingIsOffIsPublishedWhenItIsTurnedBackOn() async {
+        let p = await pair(["a"])
+        p.laptopHost.rows.append(OpenLaneRow(key: key("before"), laneID: "L-before", isAttached: true))
+        p.laptop.personOpened("L-before"); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptop.replica.openedByPerson.contains(key("before").canonical))
+        p.laptopHost.syncsOpenLanes = false; p.laptop.syncSettingChanged()
+        XCTAssertTrue(p.laptop.replica.openedByPerson.isEmpty, "turned off: what the person had opened is withdrawn")
+        p.laptopHost.rows.append(OpenLaneRow(key: key("while"), laneID: "L-while", isAttached: true))
+        p.laptop.personOpened("L-while")                          // sharing is off: not recorded at all
+        XCTAssertTrue(p.laptop.replica.openedByPerson.isEmpty)
+        p.laptopHost.syncsOpenLanes = true; p.laptop.syncSettingChanged(); await p.laptop.waitUntilIdle()
+        p.hub.transport.data = nil
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        let written = (p.hub.transport.data.flatMap { try? OpenLaneBoard.decode($0) })?.openKeys ?? []
+        XCTAssertFalse(written.contains(key("before")) || written.contains(key("while")), "neither is seeded")
+    }
+
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
         let p = await pair(["a"])
         p.laptopHost.rows = []

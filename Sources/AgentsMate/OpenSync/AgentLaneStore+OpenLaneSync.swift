@@ -23,15 +23,17 @@ extension AgentLaneStore {
         let cacheFile = settings.cacheFile.deletingLastPathComponent().appendingPathComponent("open-lanes-state.json")
         Task.detached(priority: .utility) { [weak self] in
             let saved = FileOpenLaneCache(file: cacheFile).load()
-            await MainActor.run { self?.finishStartingOpenLaneSync(saved: saved, hosts: hosts, hub: hub, appID: settings.appID, cacheFile: cacheFile) }
+            // This Mac's names are worked out once per launch and the first time can take a while (a name lookup), so it is
+            // done here and not on the main actor.
+            let names = AgentHosts.thisMacNames.union([hosts.selfName])
+            await MainActor.run { self?.finishStartingOpenLaneSync(saved: saved, hosts: hosts, hub: hub, appID: settings.appID, cacheFile: cacheFile, thisMac: names) }
         }
     }
 
-    private func finishStartingOpenLaneSync(saved: OpenLaneSnapshot?, hosts: AgentHosts, hub: AgentHosts.Host, appID: String, cacheFile: URL) {
+    private func finishStartingOpenLaneSync(saved: OpenLaneSnapshot?, hosts: AgentHosts, hub: AgentHosts.Host, appID: String, cacheFile: URL, thisMac: Set<String>) {
         openLaneStarting = false
         // It may have been turned off, or started some other way, while the saved copy was being read.
         guard openLaneCoordinator == nil, sharesOpenLanes else { return }
-        let thisMac = AgentHosts.thisMacNames.union([hosts.selfName])
         // Each install has an id of its own, so a Mac that lost its saved state is told from the one it was.
         let installKey = keys.openLaneInstallID
         let install: String

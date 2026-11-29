@@ -47,6 +47,42 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
         XCTAssertEqual(store.openLaneKey(forLane: "a")?.host, "laptop", "a wrapper told which host to use")
     }
 
+    /// The key comes from where a session was observed, never from where a new one would start. A lane that adopted a session
+    /// it found on this Mac is not placed by its wrapper's default (the hub); one reached over ssh to a named host is.
+    func testAnAdoptedLaneIsKeyedOnlyFromHowItsSessionWasReached() {
+        var adopted = AgentLane(id: "p", title: "P", directory: URL(fileURLWithPath: "/w/p"), backendID: "t", isClosable: true)
+        adopted.sessionName = "t-p"
+        store.add(adopted, open: false)
+        XCTAssertNotNil(store.openLaneKey(forLane: "a"), "a fresh lane under the wrapper is placed by the wrapper")
+        XCTAssertNil(store.openLaneKey(forLane: "p"), "found on this Mac while the wrapper defaults to the hub: not shared")
+
+        let remote = CommandLaneBackend.tmuxLane(id: "rt", displayName: "R", command: "claude-remote", statusAgent: nil,
+                                                 tmuxSessions: TmuxLaneSessions(prefixes: ["r-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "r-"), host: "laptop"))
+        let s = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [remote],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-adopt-\(UUID().uuidString)")!)
+        s.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "hub-mac"))
+        var over = AgentLane(id: "q", title: "Q", directory: URL(fileURLWithPath: "/w/q"), backendID: "rt", isClosable: true)
+        over.sessionName = "r-q"
+        s.add(over, open: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "q")?.host, "laptop", "reached over the app's own ssh to a named host: keyed to that host")
+        s.add(AgentLane(id: "f", title: "F", directory: URL(fileURLWithPath: "/w/f"), backendID: "rt", isClosable: true), open: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "f")?.host, "laptop", "a lane that attaches by name over the app's own ssh is on that host")
+        s.detachAll()
+    }
+
+    /// Rows are asked for on every sync, catch-up and check; a lane's key is worked out once and kept until its inputs change.
+    func testFiftyLanesAreKeyedOncePerLaneHoweverOftenRowsAreRead() {
+        for n in 0..<50 { store.add(AgentLane(id: "m\(n)", title: "M", directory: URL(fileURLWithPath: "/w/m\(n)"), backendID: "t", isClosable: true), open: false) }
+        let before = store.openLaneKeyResolutions
+        for _ in 0..<20 { _ = store.openLaneRows() }
+        let lanes = store.lanes.filter { $0.accessory == nil }.count
+        XCTAssertEqual(store.openLaneKeyResolutions - before, lanes, "one resolution per lane, not per read")
+        // A change to a lane is a new resolution for that lane alone.
+        store.setHost("m3", to: "laptop", reattach: false)
+        _ = store.openLaneRows()
+        XCTAssertEqual(store.openLaneKeyResolutions - before, lanes + 1)
+    }
+
     /// The wrapper behind `env` or `caffeinate` is not the first word, so it is not placed: not shared, never guessed.
     func testAWrapperHiddenBehindAnotherProgramIsNotShared() {
         for command in ["env claude-remote", "caffeinate claude-remote", "/usr/bin/env claude-remote"] {

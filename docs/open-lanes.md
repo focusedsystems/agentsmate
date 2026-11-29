@@ -151,12 +151,17 @@ A lane's key names the Mac its session runs on, and that is taken from one place
 
 | Lane | Shared | Keyed to |
 | --- | --- | --- |
-| tmux lane whose command's first word is `claude-remote` or `codex-remote`, no host named | yes | the hub (the wrapper's default), from either Mac |
+| a fresh tmux lane whose command's first word is `claude-remote` or `codex-remote`, no host named | yes | the hub (the wrapper's default), from either Mac |
+| a lane that adopted a session, when its launch is a local attach | yes | this Mac |
+| a lane that adopted a session, when its launch is the app's own ssh to a named host | yes | that host |
+| a lane that adopted a session and would be placed only by a wrapper's default | no | where a new session would start is not where this one was found |
 | the same, with a host the lane names | yes | that host, when it is a Mac in the registry |
 | any other wrapper, or a wrapper behind `env`, `caffeinate` and the like | no | the route is not placed |
 | Claude background lane that runs `claude` here (no host, or this Mac's own name) | yes | this Mac |
 | Claude background lane that cannot be placed (another host with no session id, a refusal line) | no | not placed |
 | plain shell, and any lane with no session id or name | no | no session |
+
+Keys are worked out once for each lane and kept until the lane or the registry changes (or a few seconds pass), so reading the rows does not build a launch each time.
 
 A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
 
@@ -180,6 +185,9 @@ The first test is a person's decision and is not run by the package, the tests o
 - ssh in batch mode from each Mac to the other, with host keys already accepted (`StrictHostKeyChecking=yes` is used, so an unknown key fails rather than asks) and a key that needs no passphrase prompt. Test it with `ssh -o BatchMode=yes <alias> true` from each Mac.
 - Where the switches are set: nowhere yet. All four default off and no app sets them. For the test, set them once in the app's launch code, before the lane store is created: `OpenLaneSync.recordingEnabled = true`, `OpenLaneSync.automaticOpeningEnabled = true` and `OpenLaneSync.automaticKinds = ["tmux"]`; leave `OpenLaneSync.sharedRestoreEnabled` off. Then turn on "Keep open lanes in sync between Macs" in the app's settings on both Macs; the toggle only appears with `recordingEnabled` on and a hub in the registry.
 - Both Macs run the same build of the app, so the hub file's format and the identity record are read the same way.
+- Use only lanes created fresh on that Mac for the test, never one adopted from an existing session (a found row, Resume Session, Open Session by ID, Bring Session Here, or one restored with a session name). An adopted lane is placed only when its launch really reaches the session (a local attach or the app's own ssh to a named host); a wrapper's default says where a new session would start, not where the adopted one was found, so it is not shared.
+- The test lanes should be the only attached views in the app on both Macs, so a catch-up and a re-seed have nothing else to act on.
+- A lane opened before its session exists does not connect by itself: the session's identity is captured when the lane is opened, and without it the other Mac shows click-to-connect. Start the session first, then open the lane.
 - Claude background lanes are not connected automatically in this test (`claude-bg` is not in `automaticKinds`), and the Claude attach switches stay off.
 
 ## A session stopped from the dashboard
