@@ -1,26 +1,24 @@
 import Foundation
 
 /// What a Mac keeps of its replica between launches, so a hub that cannot be
-/// reached still leaves the last good copy to work from.
+/// reached still leaves the last good copy and the person's unsent actions.
 public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
     public var version = 1
-    public var actor: String
-    public var set: OpenLaneSet
-    public var seenOpen: [String]
-    public var appliedSelection: OpenLaneStamp?
-    public var unpublished: Bool
+    public var installID: String
+    public var board: OpenLaneBoard
+    public var queue: [OpenLaneBoard.Action]
+    public var confirmed: [String: UInt64]
+    public var appliedSelectionN: UInt64?
     public var contacted: Bool
-    public var syncedCounter: UInt64 = 0
 
     public init(_ replica: OpenLaneReplica) {
-        actor = replica.actor; set = replica.set; seenOpen = replica.seenOpen.sorted()
-        appliedSelection = replica.appliedSelection; unpublished = replica.unpublished; contacted = replica.contacted
-        syncedCounter = replica.syncedCounter
+        installID = replica.installID; board = replica.board; queue = replica.queue; confirmed = replica.confirmed
+        appliedSelectionN = replica.appliedSelectionN; contacted = replica.contacted
     }
 
     public var replica: OpenLaneReplica? {
-        OpenLaneReplica(actor: actor, set: set, seenOpen: Set(seenOpen), appliedSelection: appliedSelection,
-                        unpublished: unpublished, contacted: contacted, syncedCounter: syncedCounter)
+        OpenLaneReplica(actor: installID, board: board, queue: queue, confirmed: confirmed,
+                        appliedSelectionN: appliedSelectionN, contacted: contacted)
     }
 }
 
@@ -36,7 +34,7 @@ public struct FileOpenLaneCache: OpenLaneCache {
     public init(file: URL) { self.file = file }
 
     public func load() -> OpenLaneSnapshot? {
-        guard let data = try? Data(contentsOf: file), data.count <= OpenLaneSet.maximumBytes * 2 else { return nil }
+        guard let data = try? Data(contentsOf: file), data.count <= OpenLaneBoard.maximumBytes * 4 else { return nil }
         return try? JSONDecoder().decode(OpenLaneSnapshot.self, from: data)
     }
 
@@ -49,21 +47,24 @@ public struct FileOpenLaneCache: OpenLaneCache {
     }
 }
 
-/// One round with the hub: read its set, merge it into the replica, write
-/// the merge back when it differs, and save the replica. It is a plain
-/// function of its inputs (transport, cache and clock are all injected), makes
-/// no attach and touches no lane.
+/// One round with the hub: read its board, apply this Mac's unsent actions to it,
+/// write it back if it still holds what was read, and save the replica. It is a
+/// plain function of its inputs (transport, cache and clock are all injected),
+/// makes no attach and touches no lane.
+///
+/// A hub file that is empty, corrupt, too large, implausible or from a newer
+/// version is never moved, repaired or overwritten: the round pauses, this Mac's
+/// actions stay queued, and what it does locally carries on.
 public struct OpenLaneSyncEngine: Sendable {
     public enum Outcome: Equatable, Sendable {
-        /// Merged; `wrote` says whether the hub's file changed.
+        /// Done; `wrote` says whether the hub's file changed.
         case synced(wrote: Bool)
-        /// The hub could not be reached. The replica is as it was, and the last
-        /// good copy stands; nothing was read as empty.
+        /// The hub could not be reached. The replica is as it was, and the last good copy stands.
         case offline(String)
-        /// The hub's file is there but is not a usable set (corrupt, too large,
-        /// not JSON). It is left alone, and the replica is as it was.
-        case unreadable(String)
-        /// A newer version wrote the file: it is read and merged, never written.
+        /// The hub's file is there but is not one to act on (corrupt, too large, implausible, or no room
+        /// for the actions). It is left alone, and so is the replica; recovering it is the person's.
+        case paused(String)
+        /// A newer version wrote the file: it is read, never written.
         case readOnly
         /// Another Mac kept changing the file; try again later.
         case contended
@@ -78,71 +79,55 @@ public struct OpenLaneSyncEngine: Sendable {
         self.cache = cache
     }
 
-    /// `seed` runs once, on this Mac's first contact with the hub, after the
-    /// hub's set is in, and may only add records.
+    /// `seed` runs on this Mac's first contact with the hub, and again if the file has gone missing,
+    /// and may only add opens.
     public func sync(_ replica: inout OpenLaneReplica, now: Date,
                      seed: ((inout OpenLaneReplica) -> Void)? = nil) -> Outcome {
-        var outcome = Outcome.contended
         var seeded = false
-        var setAside = false
+        let firstContact = !replica.contacted
         for _ in 0..<maximumAttempts {
-            var raw: Data?
-            var tooLarge = false
+            let raw: Data?
             do { raw = try transport.read() }
-            catch let error as OpenLaneStorageError where error.isTooLarge { raw = nil; tooLarge = true }
+            catch let error as OpenLaneStorageError where error.isTooLarge { return .paused("too large") }
             catch { return .offline("\(error)") }
-            var remote = OpenLaneSet()
-            var unreadable: String?
-            if tooLarge {
-                unreadable = "too large"
-            } else if let raw {
-                do { remote = try OpenLaneSet.decode(raw, knownCounter: replica.set.highestCounter) }
-                catch { unreadable = "\(error)" }
+            var hub = OpenLaneBoard()
+            if let raw {
+                do { hub = try OpenLaneBoard.decode(raw) } catch { return .paused("\(error)") }
+                if hub.isNewerThanKnown {
+                    replica.absorb(hub)
+                    save(replica)
+                    return .readOnly
+                }
+            } else if replica.contacted, !replica.confirmed.isEmpty || replica.board.revision > 0 {
+                // The file is gone, which says nothing about a lane being closed: no view is closed for it,
+                // and it is made again from what this Mac has open.
+                replica.hubWasMissing()
+                seeded = false
             }
-            if let unreadable {
-                // A file that is empty, corrupt, too large or with an impossible counter blocks every Mac for
-                // good, so it is moved aside (never deleted) once, and this Mac's own set reseeds the hub
-                // additively. Another Mac does the same from its own copy, so no one's opens are dropped.
-                guard !setAside else { return .unreadable(unreadable) }
-                do { _ = try transport.setAside(expected: tooLarge ? nil : raw) } catch { return .offline("\(error)") }
-                setAside = true
-                continue
+            if raw != nil { replica.absorb(hub) }
+            if !seeded, firstContact || raw == nil {
+                seed?(&replica)
+                seeded = true
             }
-            replica.merge(remote: remote)
-            if !replica.contacted {
-                if !seeded, let seed { seed(&replica); seeded = true }
-                replica.markContacted()
-            }
-            let merged = replica.set.compacted(now: now)
-            if remote.isNewerThanKnown {
+            var next = hub
+            let changed = next.replay(replica.queue)
+            if !changed {
+                if raw != nil { replica.confirm(written: hub) } else { replica.contactedWithoutFile() }
                 save(replica)
-                return .readOnly
+                return .synced(wrote: false)
             }
             let bytes: Data
-            do { bytes = try merged.encoded() } catch { return .unreadable("\(error)") }
-            if let raw, let current = try? OpenLaneSet.decode(raw), current == merged || raw == bytes {
-                replica.adopt(merged)
-                replica.published()
-                save(replica)
-                return .synced(wrote: false)
-            }
-            if raw == nil, merged.count == 0, merged.selection == nil {
-                replica.adopt(merged)
-                save(replica)
-                return .synced(wrote: false)
-            }
+            do { bytes = try next.encoded() } catch { return .paused("no room: \(error)") }
             do {
                 if try transport.write(bytes, replacing: raw) {
-                    replica.adopt(merged)
-                    replica.published()
+                    replica.confirm(written: next)
                     save(replica)
                     return .synced(wrote: true)
                 }
             } catch { return .offline("\(error)") }
-            outcome = .contended
         }
         save(replica)
-        return outcome
+        return .contended
     }
 
     /// Save the replica at once: call it right after Rod's change, so a
@@ -155,6 +140,6 @@ public struct OpenLaneSyncEngine: Sendable {
 }
 
 extension OpenLaneReplica {
-    /// Replace the set with its compacted merge.
-    mutating func adopt(_ set: OpenLaneSet) { self.replaceSet(set) }
+    /// The hub has no file and this Mac has nothing to put in one.
+    mutating func contactedWithoutFile() { absorb(OpenLaneBoard()) }
 }

@@ -1,0 +1,181 @@
+import Foundation
+
+/// What the hub holds for one app: the lanes that are open, and the selection.
+///
+/// It is the only shared truth, and it is small. A closed lane is simply not
+/// there. Every write to the file bumps `revision`, and a lane or selection
+/// written in that change carries the revision as its change number `n`. Since
+/// the revision never goes back, a change number is never reused, so "this lane
+/// has not changed since I saw it" is a plain comparison of numbers, with no
+/// clocks and nothing to forget.
+///
+/// A Mac changes the file only by reading it, applying its own actions with
+/// ``replay(_:)``, and writing it back if it still holds exactly what was read.
+public struct OpenLaneBoard: Equatable, Codable, Sendable {
+    public static let currentVersion = 1
+    public static let maximumLanes = 256
+    public static let maximumBytes = 64 * 1024
+    public static let maximumRevision: UInt64 = 1 << 40
+
+    public struct Lane: Equatable, Codable, Sendable {
+        public var key: OpenLaneKey
+        /// The revision at which this lane was opened.
+        public var n: UInt64
+        public var extra: [String: JSONValue]
+
+        public init(key: OpenLaneKey, n: UInt64, extra: [String: JSONValue] = [:]) { self.key = key; self.n = n; self.extra = extra }
+
+        private enum Known: String, CaseIterable { case key, n }
+        private struct AnyKey: CodingKey {
+            var stringValue: String; var intValue: Int? { nil }
+            init(_ s: String) { stringValue = s }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: AnyKey.self)
+            key = try c.decode(OpenLaneKey.self, forKey: AnyKey("key"))
+            n = try c.decode(UInt64.self, forKey: AnyKey("n"))
+            var extra: [String: JSONValue] = [:]
+            for k in c.allKeys where Known(rawValue: k.stringValue) == nil { extra[k.stringValue] = try c.decode(JSONValue.self, forKey: k) }
+            self.extra = extra
+        }
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: AnyKey.self)
+            for (k, v) in extra where Known(rawValue: k) == nil { try c.encode(v, forKey: AnyKey(k)) }
+            try c.encode(key, forKey: AnyKey("key"))
+            try c.encode(n, forKey: AnyKey("n"))
+        }
+    }
+
+    public struct Selection: Equatable, Codable, Sendable {
+        public var key: OpenLaneKey
+        public var n: UInt64
+        public init(key: OpenLaneKey, n: UInt64) { self.key = key; self.n = n }
+    }
+
+    /// One thing the person did on a Mac, kept until the hub has it.
+    public struct Action: Equatable, Codable, Sendable {
+        public enum Kind: String, Codable, Sendable { case open, close, select }
+        public var kind: Kind
+        public var key: OpenLaneKey
+        /// For a close or a selection: the change number of that lane (or of
+        /// the selection) when this Mac last saw it. 0 when it saw none.
+        public var seenN: UInt64
+        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0) { self.kind = kind; self.key = key; self.seenN = seenN }
+    }
+
+    public var version: Int
+    public private(set) var revision: UInt64
+    public private(set) var lanes: [String: Lane]
+    public private(set) var selection: Selection?
+    public var extra: [String: JSONValue]
+
+    public init(revision: UInt64 = 0, lanes: [Lane] = [], selection: Selection? = nil, extra: [String: JSONValue] = [:]) {
+        version = Self.currentVersion
+        self.revision = revision
+        self.lanes = Dictionary(lanes.map { ($0.key.canonical, $0) }, uniquingKeysWith: { a, _ in a })
+        self.selection = selection
+        self.extra = extra
+    }
+
+    public var isNewerThanKnown: Bool { version > Self.currentVersion }
+    public func lane(_ key: OpenLaneKey) -> Lane? { lanes[key.canonical] }
+    public var openKeys: [OpenLaneKey] { lanes.values.map(\.key).sorted() }
+
+    // MARK: Changing it
+
+    /// Apply a Mac's actions, in order, as one change. Returns whether anything changed.
+    ///
+    /// - An open always applies (a lane already open stays as it is, a full board refuses a new one).
+    /// - A close applies only if the lane has not changed since the Mac saw it, so another Mac's
+    ///   newer action wins, and a lane staying open is the harmless way to lose.
+    /// - A selection applies only if the selection has not changed since the Mac saw it.
+    @discardableResult
+    public mutating func replay(_ actions: [Action]) -> Bool {
+        let n = revision + 1
+        var changed = false
+        for action in actions {
+            let slot = action.key.canonical
+            switch action.kind {
+            case .open:
+                if lanes[slot] == nil, lanes.count < Self.maximumLanes { lanes[slot] = Lane(key: action.key, n: n); changed = true }
+            case .close:
+                if let held = lanes[slot], held.n == action.seenN {
+                    lanes.removeValue(forKey: slot); changed = true
+                    if selection?.key == action.key { selection = nil }
+                }
+            case .select:
+                if (selection?.n ?? 0) == action.seenN, lanes[slot] != nil {
+                    selection = Selection(key: action.key, n: n); changed = true
+                }
+            }
+        }
+        if changed { revision = n }
+        return changed
+    }
+
+    // MARK: Reading and writing
+
+    public enum ReadError: Error, Equatable {
+        case empty, tooLarge, notABoard, unsupportedVersion
+        /// A change number or the revision is beyond what a file this Mac could have written holds.
+        case implausible
+    }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String; var intValue: Int? { nil }
+        init(_ s: String) { stringValue = s }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+    private static let knownKeys: Set<String> = ["version", "revision", "lanes", "selection"]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        let version = try c.decode(Int.self, forKey: AnyKey("version"))
+        guard version >= 1 else { throw ReadError.unsupportedVersion }
+        self.version = version
+        revision = try c.decode(UInt64.self, forKey: AnyKey("revision"))
+        let list = try c.decodeIfPresent([Lane].self, forKey: AnyKey("lanes")) ?? []
+        guard list.count <= Self.maximumLanes else { throw ReadError.tooLarge }
+        lanes = Dictionary(list.map { ($0.key.canonical, $0) }, uniquingKeysWith: { a, _ in a })
+        selection = try c.decodeIfPresent(Selection.self, forKey: AnyKey("selection"))
+        var extra: [String: JSONValue] = [:]
+        for k in c.allKeys where !Self.knownKeys.contains(k.stringValue) { extra[k.stringValue] = try c.decode(JSONValue.self, forKey: k) }
+        self.extra = extra
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        for (k, v) in extra where !Self.knownKeys.contains(k) { try c.encode(v, forKey: AnyKey(k)) }
+        try c.encode(version, forKey: AnyKey("version"))
+        try c.encode(revision, forKey: AnyKey("revision"))
+        try c.encode(lanes.values.sorted { $0.key < $1.key }, forKey: AnyKey("lanes"))
+        try c.encodeIfPresent(selection, forKey: AnyKey("selection"))
+    }
+
+    /// The board in a file's bytes, which are untrusted: empty, too large, not
+    /// JSON, not a board, or with numbers no Mac could have written all throw,
+    /// and none is an empty board.
+    public static func decode(_ data: Data) throws -> OpenLaneBoard {
+        guard !data.isEmpty else { throw ReadError.empty }
+        guard data.count <= maximumBytes else { throw ReadError.tooLarge }
+        let board: OpenLaneBoard
+        do { board = try JSONDecoder().decode(OpenLaneBoard.self, from: data) }
+        catch let error as ReadError { throw error }
+        catch { throw ReadError.notABoard }
+        guard board.revision <= maximumRevision, board.lanes.values.allSatisfy({ $0.n <= board.revision }),
+              (board.selection?.n ?? 0) <= board.revision else { throw ReadError.implausible }
+        return board
+    }
+
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(self)
+        data.append(0x0A)
+        guard data.count <= Self.maximumBytes else { throw ReadError.tooLarge }
+        return data
+    }
+}
