@@ -178,7 +178,7 @@ public enum AttachOnly {
                   let start = Int64(f[4]), let attached = Int(f[6]) else { return nil }
             return TmuxIdentity(name: name, id: String(f[1]), created: created, serverPID: pid, serverStart: start,
                                 socket: String(f[5]), attached: attached, version: String(f[7]),
-                                columns: Int(f[8]), rows: Int(f[9]))
+                                columns: OpenLaneBoard.SessionRecord.dimension(Int(f[8])), rows: OpenLaneBoard.SessionRecord.dimension(Int(f[9])))
         }
         return found.count == 1 ? found[0] : nil
     }
@@ -191,8 +191,10 @@ public enum AttachOnly {
 
     /// The window's size to give the terminal before an attach, from what was recorded or just seen.
     public static func windowSize(identity: TmuxIdentity, recorded: OpenLaneBoard.SessionRecord?) -> (columns: Int, rows: Int)? {
-        if let c = identity.columns ?? recorded?.columns, let r = identity.rows ?? recorded?.rows, c > 0, r > 0 { return (c, r + 1) }
-        return nil
+        // Both are read again here: the properties are mutable, and a value out of range is no size, not a guess.
+        guard let c = OpenLaneBoard.SessionRecord.dimension(identity.columns ?? recorded?.columns),
+              let r = OpenLaneBoard.SessionRecord.dimension(identity.rows ?? recorded?.rows) else { return nil }
+        return (c, r + 1)
     }
 
     static func isSafePath(_ s: String) -> Bool {
@@ -322,7 +324,7 @@ public struct AttachScheduler: Sendable {
             case .retrying(_, let notBefore)? where now >= notBefore: break
             default: continue
             }
-            counter += 1
+            counter &+= 1
             current[id] = counter
             states[id] = .connecting
             out.append(AttachAttempt(id: id, token: counter))
