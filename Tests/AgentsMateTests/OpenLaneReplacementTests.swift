@@ -11,7 +11,7 @@ final class OpenLaneReplacementTests: XCTestCase {
         var board = OpenLaneBoard()
         board.replay(keys.map { .init(.open, $0) })
         var r = OpenLaneReplica(actor: "laptop")!
-        r.absorb(board)
+        r.take(board)
         return (r, board)
     }
 
@@ -99,7 +99,7 @@ final class OpenLaneReplacementTests: XCTestCase {
         var next = fresh
         next.replay([.init(.close, key("x"), seenN: fresh.lane(key("x"))!.n, epoch: board.epoch)])
         XCTAssertNotNil(next.lane(key("x")), "a close stamped with another file's id is refused by replay")
-        r.absorb(fresh)
+        r.take(fresh)
         XCTAssertNotNil(r.effective.lane(key("x")))
     }
 
@@ -173,14 +173,42 @@ final class OpenLaneReplacementTests: XCTestCase {
         return r
     }
 
-    func testAbsorbSetsEveryField() {
+    func testTakingAContinuationSetsEveryField() {
         var r = busyReplica()
-        var hub = OpenLaneBoard(epoch: OpenLaneBoard.newEpoch()); hub.replay([.init(.open, key("q"))])
-        let before = Fields(r); r.absorb(hub); let f = Fields(r)
+        var hub = r.board; hub.replay([.init(.open, key("q"))])
+        let before = Fields(r); XCTAssertFalse(r.take(hub)); let f = Fields(r)
         XCTAssertEqual(f.board, hub); XCTAssertEqual(f.confirmed[key("q").canonical], hub.lane(key("q"))!.n)
         XCTAssertEqual(f.queue.map(\.id), before.queue.map(\.id)); XCTAssertEqual(f.applied, before.applied)
         XCTAssertTrue(f.contacted); XCTAssertEqual(f.epoch, hub.epoch); XCTAssertEqual(f.revision, max(before.revision, hub.revision))
         XCTAssertEqual(f.needsSeed, before.needsSeed); XCTAssertEqual(f.lineage, before.lineage)
+    }
+
+    /// Every board read from the hub goes through `take`, which drops a replaced file first; nothing else can absorb one.
+    func testTakingAReplacedFileForgetsTheOldOneFirstWhoeverReadIt() {
+        var r = busyReplica()
+        let replacement = OpenLaneBoard(revision: 9, lanes: [], epoch: OpenLaneBoard.newEpoch())
+        let before = Fields(r)
+        XCTAssertTrue(r.take(replacement))
+        XCTAssertTrue(r.confirmed.isEmpty, "no lane is remembered from the old file, so no view is closed for it")
+        XCTAssertEqual(r.knownEpoch, replacement.epoch)
+        XCTAssertTrue(r.needsSeed)
+        XCTAssertEqual(r.lineage, before.lineage + 1)
+        XCTAssertTrue(r.queue.filter(\.dependsOnFile).isEmpty)
+        // And then it is not a replacement a second time.
+        XCTAssertFalse(r.take(replacement))
+        XCTAssertEqual(r.lineage, before.lineage + 1)
+    }
+
+    func testNothingOutsideTheReplicaCallsAbsorb() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var offenders: [String] = []
+        for case let file as URL in FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)! where file.pathExtension == "swift" {
+            guard file.lastPathComponent != "OpenLaneReplica.swift" else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            if text.contains(".absorb(") || text.contains(" absorb(") { offenders.append(file.lastPathComponent) }
+        }
+        XCTAssertEqual(offenders, [], "a board read from the hub must go through take")
     }
 
     func testConfirmSetsEveryField() {
@@ -221,7 +249,7 @@ final class OpenLaneReplacementTests: XCTestCase {
         var copy = r
         copy.hubWasReplaced()
         var fresh = OpenLaneBoard(revision: 0, epoch: OpenLaneBoard.newEpoch()); fresh.replay([.init(.open, key("q"))])
-        copy.absorb(fresh)
+        copy.take(fresh)
         let carried = r.queue
         r.recordSelection(key("z"))
         r.rebase(onto: copy, carried: carried)

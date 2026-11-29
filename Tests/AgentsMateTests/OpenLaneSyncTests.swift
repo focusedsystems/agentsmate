@@ -378,7 +378,7 @@ final class OpenLaneSyncTests: XCTestCase {
         for k in ["a", "b", "c", "d"] { desk.recordOpen(laneKey(k)) }
         var hub = OpenLaneBoard(); hub.replay(desk.queue)
         var laptop = OpenLaneReplica(actor: "laptop")!
-        laptop.absorb(hub)
+        laptop.take(hub)
         let rs = [
             OpenLaneRow(key: laneKey("a"), laneID: "A", isAttached: false),
             OpenLaneRow(key: laneKey("b"), laneID: "B1", isAttached: false),
@@ -394,16 +394,16 @@ final class OpenLaneSyncTests: XCTestCase {
     func testAFoundRowMatchesASavedRowOnlyThroughTheSameProvenSession() {
         var hub = OpenLaneBoard(); hub.replay([.init(.open, laneKey("cx-munki"))])
         var laptop = OpenLaneReplica(actor: "laptop")!
-        laptop.absorb(hub)
+        laptop.take(hub)
         XCTAssertEqual(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-munki"), laneID: "detached:1", isAttached: false)], canSwitchSelection: true).actions.count, 1)
         XCTAssertTrue(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("cx-munki", host: "win"), laneID: "x", isAttached: false)], canSwitchSelection: true).actions.isEmpty)
     }
 
     func testSelectionMovesOnceNotWhileTypingAndNotToAnUnattachedLane() {
         var hub = OpenLaneBoard()
-        hub.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))]); hub.replay([.init(.select, laneKey("b"), epoch: hub.epoch)])
+        hub.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))]); hub.replay([.init(.select, laneKey("b"), epoch: hub.epoch, laneToken: hub.lane(laneKey("b"))?.token)])
         var laptop = OpenLaneReplica(actor: "laptop")!
-        laptop.absorb(hub)
+        laptop.take(hub)
         let attached = rows([laneKey("a"), laneKey("b")], attached: true)
         XCTAssertTrue(laptop.catchUp(rows: attached, canSwitchSelection: false).actions.isEmpty)
         XCTAssertTrue(laptop.catchUp(rows: rows([laneKey("a"), laneKey("b")], attached: false), canSwitchSelection: true).actions
@@ -411,24 +411,24 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(laptop.catchUp(rows: attached, canSwitchSelection: true).actions, [.select(laneID: "L-b", key: laneKey("b"))])
         laptop.markSelectionApplied(hub.selection!.n)
         XCTAssertTrue(laptop.catchUp(rows: attached, canSwitchSelection: true).actions.isEmpty)
-        hub.replay([.init(.select, laneKey("a"), seenN: hub.selection!.n, epoch: hub.epoch)])
-        laptop.absorb(hub)
+        hub.replay([.init(.select, laneKey("a"), seenN: hub.selection!.n, epoch: hub.epoch, laneToken: hub.lane(laneKey("a"))?.token)])
+        laptop.take(hub)
         XCTAssertEqual(laptop.catchUp(rows: attached, canSwitchSelection: true).actions, [.select(laneID: "L-a", key: laneKey("a"))],
                        "a newer selection is not hidden by an older one being handled")
     }
 
     func testTheSelectedLaneIsAttachedFirst() {
         var hub = OpenLaneBoard()
-        hub.replay(["a", "b", "c"].map { .init(.open, laneKey($0)) }); hub.replay([.init(.select, laneKey("c"), epoch: hub.epoch)])
+        hub.replay(["a", "b", "c"].map { .init(.open, laneKey($0)) }); hub.replay([.init(.select, laneKey("c"), epoch: hub.epoch, laneToken: hub.lane(laneKey("c"))?.token)])
         var laptop = OpenLaneReplica(actor: "laptop")!
-        laptop.absorb(hub)
+        laptop.take(hub)
         XCTAssertEqual(laptop.catchUp(rows: rows(["a", "b", "c"].map { laneKey($0) }, attached: false), canSwitchSelection: false).actions.first,
                        .attach(laneID: "L-c", key: laneKey("c")))
     }
 
     func testALaneRodOpenedHereIsNeverClosedBeforeTheHubConfirmsIt() {
         var laptop = OpenLaneReplica(actor: "laptop")!
-        laptop.absorb(OpenLaneBoard())
+        laptop.take(OpenLaneBoard())
         laptop.recordOpen(laneKey("x"))                         // queued, not confirmed
         XCTAssertTrue(laptop.catchUp(rows: rows([laneKey("x")], attached: true), canSwitchSelection: true).actions.isEmpty)
         // Taking the open back before it reached the hub just drops it.

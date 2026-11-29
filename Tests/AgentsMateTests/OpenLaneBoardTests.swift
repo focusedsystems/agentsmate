@@ -31,23 +31,23 @@ final class OpenLaneBoardTests: XCTestCase {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("a"))])
         let seen = b.lane(laneKey("a"))!.n
-        XCTAssertTrue(OpenLaneBoard.replayed(b, [.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)]).openKeys.isEmpty)
+        XCTAssertTrue(OpenLaneBoard.replayed(b, [.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch, laneToken: b.lane(laneKey("a"))?.token)]).openKeys.isEmpty)
         // The other Mac closed and reopened it meanwhile: this close is stale and loses.
         var other = b
-        other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)])
+        other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch, laneToken: b.lane(laneKey("a"))?.token)])
         other.replay([.init(.open, laneKey("a"))])
         XCTAssertNotEqual(other.lane(laneKey("a"))?.n, seen, "a change number is never reused")
-        XCTAssertFalse(other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch)]))
+        XCTAssertFalse(other.replay([.init(.close, laneKey("a"), seenN: seen, epoch: b.epoch, laneToken: b.lane(laneKey("a"))?.token)]))
         XCTAssertEqual(other.openKeys, [laneKey("a")])
     }
 
     func testASelectionAppliesOnlyIfTheSelectionIsUnchangedSinceItWasSeen() {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))])
-        XCTAssertTrue(b.replay([.init(.select, laneKey("a"), seenN: 0, epoch: b.epoch)]))
+        XCTAssertTrue(b.replay([.init(.select, laneKey("a"), seenN: 0, epoch: b.epoch, laneToken: b.lane(laneKey("a"))?.token)]))
         let n = b.selection!.n
-        XCTAssertFalse(b.replay([.init(.select, laneKey("b"), seenN: 0, epoch: b.epoch)]), "stale: someone selected since")
-        XCTAssertTrue(b.replay([.init(.select, laneKey("b"), seenN: n, epoch: b.epoch)]))
+        XCTAssertFalse(b.replay([.init(.select, laneKey("b"), seenN: 0, epoch: b.epoch, laneToken: b.lane(laneKey("b"))?.token)]), "stale: someone selected since")
+        XCTAssertTrue(b.replay([.init(.select, laneKey("b"), seenN: n, epoch: b.epoch, laneToken: b.lane(laneKey("b"))?.token)]))
         XCTAssertFalse(b.replay([.init(.select, laneKey("zzz"), seenN: b.selection!.n, epoch: b.epoch)]), "only an open lane can be selected")
     }
 
@@ -127,7 +127,7 @@ final class OpenLaneBoardTests: XCTestCase {
 
     func testTheFileHoldsNoTitlePathPromptOrCommand() throws {
         var b = OpenLaneBoard()
-        b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"), epoch: b.epoch)])
+        b.replay([.init(.open, laneKey("cx-munki"))]); b.replay([.init(.select, laneKey("cx-munki"), epoch: b.epoch, laneToken: b.lane(laneKey("cx-munki"))?.token)])
         let text = String(decoding: try b.encoded(), as: UTF8.self)
         for word in ["title", "path", "directory", "prompt", "command", "env", "/Users"] { XCTAssertFalse(text.contains(word), word) }
     }
@@ -135,4 +135,19 @@ final class OpenLaneBoardTests: XCTestCase {
 
 extension OpenLaneBoard {
     static func replayed(_ board: OpenLaneBoard, _ actions: [Action]) -> OpenLaneBoard { var b = board; b.replay(actions); return b }
+
+    /// A restored file under the same id can hand a number out again. A close made against the older copy names the old
+    /// lane's token, so it cannot close a different lane that has the same number now.
+    func testACloseAgainstAnOlderCopyCannotHitANewLaneThatReusedItsNumber() {
+        var older = OpenLaneBoard()
+        older.replay([.init(.open, laneKey("a"))])
+        let staleClose = OpenLaneBoard.Action(.close, laneKey("a"), seenN: older.lane(laneKey("a"))!.n, epoch: older.epoch, laneToken: older.lane(laneKey("a"))!.token)
+        // The same file, restored to before that lane, then the lane opened again: same epoch, same revision number, another lane.
+        var restored = OpenLaneBoard(epoch: older.epoch)
+        restored.replay([.init(.open, laneKey("a"))])
+        XCTAssertEqual(restored.lane(laneKey("a"))?.n, older.lane(laneKey("a"))?.n, "the number is reused")
+        XCTAssertNotEqual(restored.lane(laneKey("a"))?.token, older.lane(laneKey("a"))?.token)
+        XCTAssertFalse(restored.replay([staleClose]))
+        XCTAssertEqual(restored.openKeys, [laneKey("a")])
+    }
 }
