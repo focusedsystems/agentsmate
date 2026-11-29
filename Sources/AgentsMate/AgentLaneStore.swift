@@ -1054,12 +1054,12 @@ public final class AgentLaneStore: ObservableObject {
     /// back. A lane saved before ids were kept is skipped when one is open in
     /// the same folder on the same backend, and gets a new id. They wait
     /// until shown, apart from the first.
-    public func open(workspace: LaneWorkspace, resume: Bool = false) {
+    public func open(workspace: LaneWorkspace, resume: Bool = false, origin: LaneChangeOrigin) {
         for name in workspace.sections { layout.addSection(name) }
         var first: AgentLane.ID?
         var chosen: AgentLane.ID?
         for saved in workspace.lanes {
-            guard let id = addSaved(saved, resume: resume) else { continue }
+            guard let id = addSaved(saved, resume: resume, origin: origin) else { continue }
             if first == nil { first = id }
             if saved.selected == true { chosen = id }
         }
@@ -1069,7 +1069,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Add one saved lane without showing it, returning its id, or nil when
     /// it is already open.
     @discardableResult
-    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool) -> AgentLane.ID? {
+    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool, origin: LaneChangeOrigin) -> AgentLane.ID? {
         let path = saved.directory.map { ($0 as NSString).expandingTildeInPath }
         if let scope = configuration.sessionScope, !scope(path, saved.host) { return nil }
         let already: Bool
@@ -1112,7 +1112,7 @@ public final class AgentLaneStore: ObservableObject {
            sessions[row.id]?.isAttached != true {
             removeDetachedRow(row.id)
         }
-        add(lane, focus: false, open: false, origin: .system)
+        add(lane, focus: false, open: false, origin: origin)
         if resume {
             sessions[lane.id]?.resumeOnStart = true
             restoredPending.insert(lane.id)
@@ -1341,7 +1341,7 @@ public final class AgentLaneStore: ObservableObject {
                                             section: entry.section, pinned: entry.pinned, variant: entry.variant,
                                             sessionName: entry.sessionName, agentSessionID: entry.agentSessionID,
                                             id: entry.id, host: entry.host),
-                         resume: true)
+                         resume: true, origin: .system)
                 applyStyle(entry, now: nil)
             }
         }
@@ -1482,11 +1482,11 @@ public final class AgentLaneStore: ObservableObject {
         }
         reloadWorkspaces()
         if let restore = workspaces.restore, !restore.lanes.isEmpty {
-            open(workspace: restore, resume: true)
+            open(workspace: restore, resume: true, origin: .system)
             return true
         }
         if let launch = workspaces.launchWorkspace {
-            open(workspace: launch)
+            open(workspace: launch, origin: .system)
             return true
         }
         return false

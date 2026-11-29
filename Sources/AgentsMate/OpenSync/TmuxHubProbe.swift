@@ -58,22 +58,21 @@ public extension AttachOnly {
     /// Nil unless all three markers are there in order, the board half starts `F` and decodes, and the session
     /// half is either empty (no such session: not running) or has exactly one match (more than one is no answer).
     static func parseCombined(_ output: Data, nonce: String, name: String) -> CombinedAnswer? {
-        guard output.count <= OpenLaneBoard.maximumBytes + 64 * 1024, let text = String(data: output, encoding: .utf8) else { return nil }
-        let m1 = "AMX-\(nonce)-1\n", m2 = "AMX-\(nonce)-2\n", m3 = "\nAMX-\(nonce)-3\n"
-        guard text.hasPrefix(m1), let r2 = text.range(of: m2), let r3 = text.range(of: m3, options: .backwards),
-              r2.upperBound <= r3.lowerBound else { return nil }
-        let sessions = String(text[text.index(text.startIndex, offsetBy: m1.count)..<r2.lowerBound])
-        let tail = String(text[r3.upperBound...])
-        guard tail.isEmpty else { return nil }
-        var boardText = String(text[r2.upperBound..<r3.lowerBound])
-        guard boardText.hasPrefix("F\n") else { return nil }
-        boardText.removeFirst(2)
-        guard let board = try? OpenLaneBoard.decode(Data(boardText.utf8)), !board.isNewerThanKnown else { return nil }
-        let lines = sessions.split(separator: "\n").filter { $0.split(separator: "\t", omittingEmptySubsequences: false).first.map(String.init) == name }
+        guard output.count <= OpenLaneBoard.maximumBytes + 64 * 1024 else { return nil }
+        // Found by bytes: the markers are ASCII, and nothing here is read as Characters, which could join a marker's newline
+        // to a following mark.
+        let m1 = Data("AMX-\(nonce)-1\n".utf8), m2 = Data("AMX-\(nonce)-2\n".utf8), m3 = Data("\nAMX-\(nonce)-3\n".utf8)
+        guard output.starts(with: m1), let r2 = output.range(of: m2), let r3 = output.range(of: m3, options: .backwards),
+              r2.upperBound <= r3.lowerBound, output[r3.upperBound...].isEmpty else { return nil }
+        guard let sessions = String(data: output[output.startIndex + m1.count..<r2.lowerBound], encoding: .utf8) else { return nil }
+        let boardBytes = output[r2.upperBound..<r3.lowerBound]
+        guard boardBytes.starts(with: Data("F\n".utf8)),
+              let board = try? OpenLaneBoard.decode(Data(boardBytes.dropFirst(2))), !board.isNewerThanKnown else { return nil }
+        let lines = lines(named: name, in: sessions)
         switch lines.count {
         case 0: return CombinedAnswer(liveness: .absent, board: board)
         case 1:
-            guard let identity = identity(named: name, in: String(lines[0])) else { return nil }
+            guard let identity = identity(named: name, in: lines[0]) else { return nil }
             return CombinedAnswer(liveness: .live(identity), board: board)
         default: return nil
         }
@@ -115,10 +114,10 @@ public struct TmuxHubProbe: SessionProbe {
         guard kind == "tmux", let q = AttachOnly.identityQuery(name: session, host: host, thisMac: thisMac, registryNames: registryNames, tmux: tmux, socket: socket),
               let data = await runner.run(executable: q.executable, arguments: q.arguments, environment: nil, limit: 64 * 1024, timeout: timeout),
               let text = String(data: data, encoding: .utf8) else { return .unknown }
-        let matches = text.split(separator: "\n").filter { $0.split(separator: "\t", omittingEmptySubsequences: false).first.map(String.init) == session }
+        let matches = AttachOnly.lines(named: session, in: text)
         switch matches.count {
         case 0: return .absent
-        case 1: return AttachOnly.identity(named: session, in: String(matches[0])).map { .live($0) } ?? .unknown
+        case 1: return AttachOnly.identity(named: session, in: matches[0]).map { .live($0) } ?? .unknown
         default: return .unknown
         }
     }

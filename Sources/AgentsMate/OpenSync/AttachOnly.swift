@@ -1,5 +1,24 @@
 import Foundation
 
+/// Names, ids and lines that come from tmux, from ssh output or from the hub file are compared and cut by their UTF-8
+/// bytes, never as Swift Strings: String equality treats canonically equivalent text as equal (a Kelvin sign and a K, a
+/// precomposed accent and a decomposed one), and a Character split can join a newline or a tab to a following mark.
+enum OpenLaneBytes {
+    static func equal(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+    /// `bytes` cut at every `separator` byte; empty pieces are kept only when asked.
+    static func split(_ bytes: [UInt8], on separator: UInt8, keepingEmpty: Bool) -> [[UInt8]] {
+        var pieces: [[UInt8]] = [], current: [UInt8] = []
+        for b in bytes {
+            if b == separator { if keepingEmpty || !current.isEmpty { pieces.append(current) }; current = [] } else { current.append(b) }
+        }
+        if keepingEmpty || !current.isEmpty { pieces.append(current) }
+        return pieces
+    }
+
+    static func text(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8.self) }
+}
+
 /// Everything this feature puts in a shell line or an ssh command goes through here. A value is checked against an explicit
 /// ASCII allow-list for its kind, scalar by scalar, and quoted scalar by scalar; each line is then checked as a whole
 /// before it is used (printable ASCII and tabs only), and a line that does not pass is not used.
@@ -102,8 +121,8 @@ public enum AttachOnly {
         }
 
         public static func == (a: TmuxIdentity, b: TmuxIdentity) -> Bool {
-            a.name == b.name && a.id == b.id && a.created == b.created && a.serverPID == b.serverPID
-                && a.serverStart == b.serverStart && a.socket == b.socket && a.version == b.version
+            OpenLaneBytes.equal(a.name, b.name) && OpenLaneBytes.equal(a.id, b.id) && a.created == b.created && a.serverPID == b.serverPID
+                && a.serverStart == b.serverStart && OpenLaneBytes.equal(a.socket, b.socket) && OpenLaneBytes.equal(a.version, b.version)
         }
         public var name: String
         public var id: String
@@ -212,21 +231,31 @@ public enum AttachOnly {
     /// The identity of the session named exactly `name` in `list-sessions`
     /// output. Nil when none matches or more than one does.
     public static func identity(named name: String, in output: String) -> TmuxIdentity? {
-        let found = output.split(separator: "\n").compactMap { line -> TmuxIdentity? in
-            let f = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard f.count == 10, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
-                  let start = Int64(f[4]), let attached = Int(f[6]) else { return nil }
-            return TmuxIdentity(name: name, id: String(f[1]), created: created, serverPID: pid, serverStart: start,
-                                socket: String(f[5]), attached: attached, version: String(f[7]),
-                                columns: OpenLaneBoard.SessionRecord.dimension(Int(f[8])), rows: OpenLaneBoard.SessionRecord.dimension(Int(f[9])))
+        let wanted = Array(name.utf8)
+        let found = OpenLaneBytes.split(Array(output.utf8), on: 0x0A, keepingEmpty: false).compactMap { line -> TmuxIdentity? in
+            let f = OpenLaneBytes.split(line, on: 0x09, keepingEmpty: true)
+            guard f.count == 10, f[0] == wanted, let created = Int64(OpenLaneBytes.text(f[2])), let pid = Int64(OpenLaneBytes.text(f[3])),
+                  let start = Int64(OpenLaneBytes.text(f[4])), let attached = Int(OpenLaneBytes.text(f[6])) else { return nil }
+            return TmuxIdentity(name: name, id: OpenLaneBytes.text(f[1]), created: created, serverPID: pid, serverStart: start,
+                                socket: OpenLaneBytes.text(f[5]), attached: attached, version: OpenLaneBytes.text(f[7]),
+                                columns: OpenLaneBoard.SessionRecord.dimension(Int(OpenLaneBytes.text(f[8]))),
+                                rows: OpenLaneBoard.SessionRecord.dimension(Int(OpenLaneBytes.text(f[9]))))
         }
         return found.count == 1 ? found[0] : nil
+    }
+
+    /// The lines of `list-sessions` output whose first field is exactly `name`, byte for byte.
+    static func lines(named name: String, in output: String) -> [String] {
+        let wanted = Array(name.utf8)
+        return OpenLaneBytes.split(Array(output.utf8), on: 0x0A, keepingEmpty: false).filter {
+            OpenLaneBytes.split($0, on: 0x09, keepingEmpty: true).first == wanted
+        }.map(OpenLaneBytes.text)
     }
 
     /// Whether the session found is the very one recorded for the lane: id, creation time, and the server's pid and start.
     static func matches(_ recorded: OpenLaneBoard.SessionRecord?, _ identity: TmuxIdentity) -> Bool {
         guard let r = recorded else { return false }
-        return r.id == identity.id && r.created == identity.created && r.serverPID == identity.serverPID && r.serverStart == identity.serverStart
+        return OpenLaneBytes.equal(r.id, identity.id) && r.created == identity.created && r.serverPID == identity.serverPID && r.serverStart == identity.serverStart
     }
 
     /// The window's size to give the terminal before an attach, from what was recorded or just seen.
@@ -268,7 +297,7 @@ public enum AttachOnly {
     /// An absolute path only, and only characters that need no quoting. A bare name would be looked up in whatever PATH
     /// the process has, which is not the PATH the other half of an attach uses.
     static func isSafeProgram(_ path: String) -> Bool {
-        path.hasPrefix("/") && path.count > 1 && path.utf8.count <= 200 && path.utf8.allSatisfy {
+        path.hasPrefix("/") && path.utf8.count > 1 && path.utf8.count <= 200 && path.utf8.allSatisfy {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2F || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
         } && !path.hasPrefix("-")
     }
