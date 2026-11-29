@@ -42,10 +42,14 @@ shows "Click to connect".
 
 `ClaudeLiveAttach` is a separate path with its own switch, off. It attaches
 only when a fresh list from the exact host shows that exact id as a
-background session in the state `working` or `blocked`, with a pid whose
+background session in the state `working`, with a pid whose
 process exists and began when the entry says, the same conversation id, and
-no other entry with the id. `done` and `stopped` are never enough: entries in
-the state `done` still carry a pid. It runs `claude attach <exact id>` and
+no other entry with the id. `done`, `stopped` and `blocked` are never enough.
+Entries in the state `done` still carry a pid, and the daemon retires idle
+sessions after a long wait, so a pid proves nothing on its own. `blocked`
+means the session is waiting for the person, and attaching to one cannot be
+shown to leave its prompt unanswered without using one of the person's own
+sessions, so it is a click. It runs `claude attach <exact id>` and
 nothing else, never a name, and never retries a session that ended.
 
 The risk it accepts: if the session ends between the check and the attach,
@@ -57,3 +61,24 @@ compare its id, conversation id, working folder, model, settings and
 permission mode, and the list of sessions, before and after. Starting such a
 session needs a trusted folder, which means accepting a trust prompt or
 writing the trust setting, so it has not been run.
+
+## Automatic connections and the person's ssh configuration
+
+Every automatic ssh command carries `-a -x` and options that turn off agent
+and X11 forwarding, all forwardings, a shared control connection, a local
+command and a remote command, and a tmux attach uses `-E` so the session's
+environment is not updated from the attaching client. A lane opened by the
+person himself still goes the normal way. The difference for a lane that was
+connected automatically: no agent forwarding, and no `update-environment`,
+until it is reconnected by hand.
+
+Neither Mac sets `ForwardAgent` in its ssh configuration today, so nothing in
+use changes. If that is ever turned on, an automatically connected lane would
+not forward the agent (pushing with the other Mac's keys from that lane would
+fail until the lane is reconnected by hand). `SendEnv` cannot be cleared on
+the command line, so the system's `LANG` and `LC_*` are still sent.
+
+Added time per connection, measured to the other Mac with these options: a
+call takes about 0.15 s to the same Mac and about 0.8 s to the other one. An
+attach makes two before the launch (the session probe and a fresh read of the
+shared set) and one after, so about 1.6 s before the lane appears.

@@ -27,7 +27,7 @@ final class ClaudeLiveAttachTests: XCTestCase {
         XCTAssertFalse(OpenLaneSync.automaticKinds.contains("claude-bg"))
     }
 
-    func testAFreshRunningMatchingSessionAttachesByExactIdOnly() {
+    func testAFreshWorkingMatchingSessionAttachesByExactIdOnly() {
         guard case .attach(let line) = plan(good()) else { return XCTFail() }
         XCTAssertEqual(line, "exec 'claude' attach 'abc12345'")
         for word in ["--resume", "--bg", "--continue", "-n ", "stop", "kill"] { XCTAssertFalse(line.contains(word)) }
@@ -45,6 +45,7 @@ final class ClaudeLiveAttachTests: XCTestCase {
         XCTAssertTrue(isClick(plan(good { $0.pid = 1 })))
         XCTAssertTrue(isClick(plan(good { $0.state = "done" })), "done is not running, whatever its pid says")
         XCTAssertTrue(isClick(plan(good { $0.state = "stopped" })))
+        XCTAssertTrue(isClick(plan(good { $0.state = "blocked" })), "a session waiting for the person is not attached")
         XCTAssertTrue(isClick(plan(good { $0.state = nil })))
         XCTAssertTrue(isClick(plan(good { $0.processMatches = false })))
         XCTAssertTrue(isClick(plan(good { $0.entriesWithID = 2 })))
@@ -55,6 +56,33 @@ final class ClaudeLiveAttachTests: XCTestCase {
         XCTAssertTrue(isClick(plan(good { $0.kind = "interactive" })))
         XCTAssertTrue(isClick(plan(good { $0.sessionID = "99999999-2222-3333-4444-555555555555" })))
         XCTAssertTrue(isClick(plan(good { $0.startedAt = 2000 })), "started again since")
+    }
+
+    func testTheEvidenceComesFromTheListAndTheProcessOfThatPid() throws {
+        let started = Int64(1_800_000_000_000)
+        let list = Data("""
+        [{"id":"abc12345","kind":"background","state":"working","pid":4242,"sessionId":"s-1","startedAt":\(started)},
+         {"id":"zzz","kind":"background","state":"done","pid":7,"startedAt":1}]
+        """.utf8)
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        let when = f.string(from: Date(timeIntervalSince1970: 1_800_000_002))
+        let e = ClaudeLiveAttach.evidence(host: "hub-mac", id: "abc12345", list: list, processLine: "\(when) /Users/x/.local/bin/claude --worker", listedAt: now)
+        XCTAssertEqual(e?.processMatches, true)
+        XCTAssertEqual(e?.entriesWithID, 1)
+        for bad in [nil, "\(when) /usr/bin/python3 x", "Mon Jan 1 00:00:00 2001 /x/claude"] as [String?] {
+            XCTAssertEqual(ClaudeLiveAttach.evidence(host: "hub-mac", id: "abc12345", list: list, processLine: bad, listedAt: now)?.processMatches, false)
+        }
+        XCTAssertNil(ClaudeLiveAttach.evidence(host: "h", id: "abc12345", list: Data("not json".utf8), processLine: nil, listedAt: now))
+        XCTAssertNil(ClaudeLiveAttach.evidence(host: "h", id: "abc12345", list: Data(repeating: 0x20, count: (1 << 20) + 1), processLine: nil, listedAt: now))
+        XCTAssertNil(ClaudeLiveAttach.evidence(host: "h", id: "nope", list: list, processLine: nil, listedAt: now))
+        let q = ClaudeLiveAttach.listQuery(host: "far", thisMac: ["hub-mac"])
+        XCTAssertTrue(q?.arguments.contains("ClearAllForwardings=yes") ?? false)
+        XCTAssertNil(ClaudeLiveAttach.processQuery(pid: 1, host: "far", thisMac: []))
+    }
+
+    func testTheAttachChecksTheMachinesOwnRecord() {
+        guard case .attach(let remote) = plan(good(), on: ["laptop"]) else { return XCTFail() }
+        XCTAssertTrue(remote.contains("agent-hosts/self"))
     }
 
     func testAHostileIdOrHostIsAClick() {

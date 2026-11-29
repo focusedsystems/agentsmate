@@ -26,7 +26,9 @@ public enum ClaudeLiveAttach {
         public var pid: Int?
         public var sessionID: String?
         public var startedAt: Int64?
-        /// A process with that pid exists on the host and began when the entry says.
+        /// The exact worker process: a process with that pid exists on the host, is
+    /// the Claude worker, and began when the entry's start time says. Asked in
+    /// the same query as the list, immediately before the attach.
         public var processMatches: Bool
         public var listedAt: Date
         /// How many entries in the list had this id.
@@ -59,9 +61,14 @@ public enum ClaudeLiveAttach {
     /// How old the list may be.
     public static let maximumListAge: TimeInterval = 10
 
-    /// States that mean the session is doing something: `done` and `stopped`
-    /// are not, whatever the entry's pid says.
-    static let runningStates: Set<String> = ["working", "blocked"]
+    /// Only a session that is working. `done` is excluded because the daemon
+    /// keeps a done entry (and its pid) in the list after the work ends, and
+    /// retires idle sessions after a long wait, so a pid in a `done` entry says
+    /// nothing about a live process. `blocked` is excluded because it means the
+    /// session is waiting for the person, and attaching to one could not be
+    /// shown, without using one of the person's own sessions, to leave its
+    /// prompt unanswered and unchanged; it stays click-to-connect.
+    static let runningStates: Set<String> = ["working"]
 
     /// The attach line when every fresh check passes, else a click. Only
     /// `claude attach <exact id>`, quoted, never a name.
@@ -81,7 +88,65 @@ public enum ClaudeLiveAttach {
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
         let line = "exec " + ShellQuote.quote(claude) + " attach " + ShellQuote.quote(expected.id)
         if thisMac.map({ $0.lowercased() }).contains(expected.host.lowercased()) { return .attach(line: line) }
+        // The machine's own record must name the alias, as on the tmux path.
+        let me = ShellQuote.quote(expected.host)
+        let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(line); "
+            + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
         return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t " + AutomaticSSH.options.map(ShellQuote.quote).joined(separator: " ")
-                       + " -- " + ShellQuote.quote(expected.host) + " " + ShellQuote.quote(line))
+                       + " -- " + ShellQuote.quote(expected.host) + " " + ShellQuote.quote(guarded))
+    }
+
+    // MARK: Producing the evidence
+
+    static let maximumListBytes = 1 << 20
+
+    /// The one read-only question: `claude agents --json` on the host, here or
+    /// over ssh with the automatic options. Asked immediately before the attach.
+    public static func listQuery(host: String, thisMac: Set<String>, claude: String = "claude",
+                                 ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
+        guard AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
+        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (claude, ["agents", "--json"]) }
+        let remote = ShellQuote.quote(claude) + " agents --json"
+        return (ssh, AutomaticSSH.options + ["--", host, remote])
+    }
+
+    /// What `ps` is asked about the pid the list gave: its start time and command.
+    public static func processQuery(pid: Int, host: String, thisMac: Set<String>, ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
+        guard pid > 1, AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(ssh) else { return nil }
+        let ps = ["-p", String(pid), "-o", "lstart=", "-o", "command="]
+        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return ("/bin/ps", ps) }
+        return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(ShellQuote.quote).joined(separator: " ")])
+    }
+
+    /// The evidence for `id` from the list and the `ps` answer for its pid. Nil
+    /// when the list is too large or not a list. `processMatches` holds only if
+    /// that exact pid is a Claude process that began when the entry's start time says.
+    public static func evidence(host: String, id: String, list: Data, processLine: String?, listedAt: Date) -> Evidence? {
+        guard list.count <= maximumListBytes,
+              let entries = (try? JSONSerialization.jsonObject(with: list)) as? [[String: Any]] else { return nil }
+        let found = entries.filter { ($0["id"] as? String) == id }
+        guard let e = found.first else { return nil }
+        let pid = (e["pid"] as? Int)
+        let started = (e["startedAt"] as? NSNumber)?.int64Value
+        return Evidence(host: host, id: id, kind: (e["kind"] as? String) ?? "", state: e["state"] as? String, pid: pid,
+                        sessionID: e["sessionId"] as? String, startedAt: started,
+                        processMatches: processMatches(processLine, startedAtMilliseconds: started),
+                        listedAt: listedAt, entriesWithID: found.count)
+    }
+
+    /// `ps -o lstart=,command=`: "Sat Nov 28 16:00:00 2026 /path/claude ...".
+    static func processMatches(_ line: String?, startedAtMilliseconds: Int64?) -> Bool {
+        guard let line, let started = startedAtMilliseconds else { return false }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let parts = trimmed.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 6 else { return false }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        guard let began = formatter.date(from: parts[0..<5].joined(separator: " ")) else { return false }
+        let command = parts[5...].joined(separator: " ")
+        let program = (String(parts[5]) as NSString).lastPathComponent
+        guard program == "claude" || command.contains("/claude") else { return false }
+        return abs(began.timeIntervalSince1970 - Double(started) / 1000) <= 5
     }
 }
