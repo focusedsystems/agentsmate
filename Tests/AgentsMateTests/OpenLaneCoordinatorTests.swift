@@ -665,7 +665,8 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
                                 readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
         }
         let desk = mac("desk", deskHost, FakeProbe(answers: [:]))
-        desk.personOpened("L-a"); await desk.waitUntilIdle()
+        desk.personOpened("L-a")
+        for _ in 0..<4 { await desk.waitUntilIdle() }      // the open, then its session record
         let readsBefore = hub.transport.reads
         let laptop = mac("laptop", laptopHost, Combined(hub: hub))
         laptop.sync(); await laptop.waitUntilIdle()
