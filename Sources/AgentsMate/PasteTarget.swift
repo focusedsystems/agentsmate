@@ -81,6 +81,7 @@ struct PasteConfiguration: Equatable, Sendable {
 }
 
 enum RegistryState: Equatable {
+    var isBroken: Bool { self == .broken }
     case none
     case broken
     case valid(AgentHosts)
@@ -89,7 +90,10 @@ enum RegistryState: Equatable {
 extension AgentHosts {
     /// No registry files, a registry that is usable by the wrappers' own
     /// rule (this Mac named in it, exactly one hub), or a broken one.
-    static func state(in directory: URL = AgentHosts.defaultDirectory) -> RegistryState {
+    static func state(in directory: URL = AgentHosts.defaultDirectory, environment: [String: String] = ProcessInfo.processInfo.environment) -> RegistryState {
+        // The wrappers read their registry from AGENT_HOSTS_DIR when it is set;
+        // the app does not, so the two could disagree about everything.
+        if let dir = environment["AGENT_HOSTS_DIR"], !dir.isEmpty { return .broken }
         let fm = FileManager.default
         let hasConf = fm.fileExists(atPath: directory.appendingPathComponent("hosts.conf").path)
         let hasSelf = fm.fileExists(atPath: directory.appendingPathComponent("self").path)

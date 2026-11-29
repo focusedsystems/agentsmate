@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import AgentsMate
 
 /// Where an image paste is configured to go, for every kind of launch.
@@ -104,6 +105,28 @@ final class PasteTargetTests: XCTestCase {
         XCTAssertEqual(AgentHosts.state(in: dir), .broken, "a wrapper reads the carriage return into the field")
         try "desk-hub hub mac\nalpha-book hub mac\n".write(to: dir.appendingPathComponent("hosts.conf"), atomically: true, encoding: .utf8)
         XCTAssertEqual(AgentHosts.state(in: dir), .broken, "two hubs")
+    }
+
+    func testEveryControlVCombinationCounts() {
+        for flags: NSEvent.ModifierFlags in [[.control], [.control, .shift], [.control, .option], [.control, .shift, .option]] {
+            XCTAssertTrue(AgentTerminalView.isCtrlV(flags: flags, characters: "v"), "\(flags)")
+            XCTAssertTrue(AgentTerminalView.isCtrlV(flags: flags, characters: "V"))
+        }
+        XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.command], characters: "v"))
+        XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.control, .command], characters: "v"))
+        XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.control], characters: "c"))
+        XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [], characters: "v"))
+    }
+
+    func testAHostsDirectoryOverrideInTheAppMakesTheRegistryBroken() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("am-reg2-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        try "desk-hub hub mac\nalpha-book client mac\n".write(to: dir.appendingPathComponent("hosts.conf"), atomically: true, encoding: .utf8)
+        try "alpha-book\n".write(to: dir.appendingPathComponent("self"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(AgentHosts.state(in: dir, environment: ["AGENT_HOSTS_DIR": "/elsewhere"]), .broken)
+        if case .valid = AgentHosts.state(in: dir, environment: [:]) {} else { XCTFail("valid without the override") }
+        XCTAssertEqual(AgentHosts.state(in: dir, environment: ["AGENT_HOSTS_DIR": ""]).isBroken, false)
     }
 
     func testLaunchesSayWhereTheyWereConfiguredToGo() throws {

@@ -335,6 +335,13 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     /// Keys the terminal answers before the menu bar or any SwiftUI view
     /// sees them, while it has focus.
+    /// Whether a key press makes the terminal send Ctrl+V: Control with the V
+    /// key, with or without Shift or Option (SwiftTerm builds the byte from the
+    /// character either way). Command makes it a menu shortcut instead.
+    static func isCtrlV(flags: NSEvent.ModifierFlags, characters: String?) -> Bool {
+        flags.contains(.control) && !flags.contains(.command) && characters?.lowercased() == "v"
+    }
+
     func handleKeyDown(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // ⌘C and ⌘V act here rather than waiting for Edit › Copy and Paste
@@ -357,8 +364,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
         }
         // Ctrl+V is the agent's own image paste, which on another Mac would
         // read that Mac's clipboard. A paste with nothing to send goes on.
-        let isCtrlV = flags.contains(.control) && flags.isSubset(of: [.control, .shift]) && event.charactersIgnoringModifiers?.lowercased() == "v"
-        if isCtrlV, pasteImageIfNeeded(keystroke: true) {
+        if Self.isCtrlV(flags: flags, characters: event.charactersIgnoringModifiers), pasteImageIfNeeded(keystroke: true) {
             return true
         }
         // Reopen As keys win over the app's own uses of them while the
