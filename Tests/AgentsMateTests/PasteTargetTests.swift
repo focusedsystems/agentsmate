@@ -107,11 +107,15 @@ final class PasteTargetTests: XCTestCase {
         XCTAssertEqual(AgentHosts.state(in: dir), .broken, "two hubs")
     }
 
-    func testEveryControlVCombinationCounts() {
-        for flags: NSEvent.ModifierFlags in [[.control], [.control, .shift], [.control, .option], [.control, .shift, .option]] {
+    func testOnlyControlWithOrWithoutShiftIsCtrlV() {
+        for flags: NSEvent.ModifierFlags in [[.control], [.control, .shift]] {
             XCTAssertTrue(AgentTerminalView.isCtrlV(flags: flags, characters: "v"), "\(flags)")
             XCTAssertTrue(AgentTerminalView.isCtrlV(flags: flags, characters: "V"))
         }
+        // With Option the terminal sends ESC then v (option as Meta is its default), never 0x16.
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        XCTAssertTrue(view.optionAsMetaKey, "SwiftTerm 1.11's default, which this app leaves alone")
+        XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.control, .option], characters: "v"))
         XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.command], characters: "v"))
         XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.control, .command], characters: "v"))
         XCTAssertFalse(AgentTerminalView.isCtrlV(flags: [.control], characters: "c"))
@@ -127,6 +131,8 @@ final class PasteTargetTests: XCTestCase {
         XCTAssertEqual(AgentHosts.state(in: dir, environment: ["AGENT_HOSTS_DIR": "/elsewhere"]), .broken)
         if case .valid = AgentHosts.state(in: dir, environment: [:]) {} else { XCTFail("valid without the override") }
         XCTAssertEqual(AgentHosts.state(in: dir, environment: ["AGENT_HOSTS_DIR": ""]).isBroken, false)
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("am-none-" + UUID().uuidString)
+        XCTAssertEqual(AgentHosts.state(in: empty, environment: ["AGENT_HOSTS_DIR": "/elsewhere"]), .none, "no registry files: legacy whatever the environment says")
     }
 
     func testLaunchesSayWhereTheyWereConfiguredToGo() throws {

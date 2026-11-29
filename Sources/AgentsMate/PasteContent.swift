@@ -32,7 +32,15 @@ enum PasteContent: Equatable {
 
     init(_ pasteboard: NSPasteboard) {
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let hasImage = Self.hasImageData(pasteboard)
+        if !urls.isEmpty, !hasImage {
+            // Files alone: no file is looked at, so a stalled mount cannot hold the paste.
+            self = urls.count == 1 && Self.isImageFile(urls[0]) ? .imageFile(urls[0].path) : .files(urls.map(\.path))
+            return
+        }
+        // An image beside file URLs: a file's icon, or a file that is gone. Only
+        // here is a file looked at, and only the first few.
+        let existing = urls.prefix(20).filter { FileManager.default.fileExists(atPath: $0.path) }
         if !existing.isEmpty {
             if urls.count == 1, let url = existing.first, Self.isImageFile(url) {
                 self = .imageFile(url.path)
@@ -41,7 +49,6 @@ enum PasteContent: Equatable {
             }
             return
         }
-        let hasImage = Self.hasImageData(pasteboard)
         if !urls.isEmpty, !hasImage {
             self = .files(urls.map(\.path))
             return
@@ -83,6 +90,17 @@ enum PasteContent: Equatable {
     }
 
     static func hasImageData(_ pasteboard: NSPasteboard) -> Bool { !imageTypes(pasteboard).isEmpty }
+
+    /// Whether the pasteboard holds an actual image and nothing a paste would
+    /// rather use: no file URL, and text that is empty or only the image's own
+    /// name. Looks at types and text only; no file is touched.
+    static func isPlainImage(_ pasteboard: NSPasteboard) -> Bool {
+        guard hasImageData(pasteboard), pasteboard.types?.contains(.fileURL) != true else { return false }
+        let text = pasteboard.string(forType: .string) ?? ""
+        if text.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        let rich = pasteboard.types?.contains { $0 == .rtf || $0 == .html || $0 == .rtfd } ?? false
+        return !rich && isImageLabel(text)
+    }
 
     /// Whether Ctrl+V should be treated as an image paste.
     var isImage: Bool {

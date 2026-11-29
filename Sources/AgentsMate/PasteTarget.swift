@@ -91,13 +91,13 @@ extension AgentHosts {
     /// No registry files, a registry that is usable by the wrappers' own
     /// rule (this Mac named in it, exactly one hub), or a broken one.
     static func state(in directory: URL = AgentHosts.defaultDirectory, environment: [String: String] = ProcessInfo.processInfo.environment) -> RegistryState {
-        // The wrappers read their registry from AGENT_HOSTS_DIR when it is set;
-        // the app does not, so the two could disagree about everything.
-        if let dir = environment["AGENT_HOSTS_DIR"], !dir.isEmpty { return .broken }
         let fm = FileManager.default
         let hasConf = fm.fileExists(atPath: directory.appendingPathComponent("hosts.conf").path)
         let hasSelf = fm.fileExists(atPath: directory.appendingPathComponent("self").path)
         if !hasConf && !hasSelf { return .none }
+        // The wrappers read their registry from AGENT_HOSTS_DIR when it is set;
+        // the app does not, so with registry files here the two could disagree.
+        if let dir = environment["AGENT_HOSTS_DIR"], !dir.isEmpty { return .broken }
         guard strictConf(directory), let registry = load(from: directory), registry.hosts.contains(where: { $0.name == registry.selfName }),
               registry.hosts.filter({ $0.role == .hub }).count == 1 else { return .broken }
         return .valid(registry)

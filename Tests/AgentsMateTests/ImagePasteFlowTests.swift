@@ -174,6 +174,17 @@ final class ImagePasteFlowTests: XCTestCase {
         XCTAssertTrue(intercepts(.client, .uncertain), "a message instead of Ctrl+V")
         XCTAssertFalse(intercepts(.legacy, .uncertain))
         XCTAssertTrue(intercepts(.legacy, .uncertain, host: "far-mac"), "as before")
+        // Text, files or nothing: the key reaches the program in every kind of lane.
+        for (mode, target) in [(PasteMode.client, PasteTarget.uncertain), (.client, .registryMac("other-mac")), (.hub, .uncertain), (.hub, .registryMac("other-mac")), (.broken, .uncertain)] {
+            for fill in 0..<3 {
+                let rig = Rig(h, mode: mode, target: target)
+                rig.board.clearContents()
+                if fill == 0 { rig.board.setString("text", forType: .string) }
+                if fill == 1 { rig.board.writeObjects([URL(fileURLWithPath: "/tmp/x.txt") as NSURL]) }
+                XCTAssertFalse(rig.view.pasteImageIfNeeded(keystroke: true), "\(mode) \(target) \(fill)")
+                XCTAssertNil(rig.view.noticeText)
+            }
+        }
     }
 
     // MARK: Binding
@@ -322,27 +333,29 @@ final class ImagePasteFlowTests: XCTestCase {
         XCTAssertNil(stored.range(of: Data("SECRET-NAME".utf8)), "metadata is gone")
     }
 
-    func testOtherFilesAreNeverUploadedAndAreReportedForAnotherMac() async throws {
+    func testOtherFilesAreNeverUploadedAndTypeTheirLocalPath() async throws {
         let h = try homes()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("am-\(UUID().uuidString).txt")
         try "x".write(to: url, atomically: true, encoding: .utf8)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        for target in [PasteTarget.registryMac("other-mac"), .uncertain] {
+        for target in [PasteTarget.registryMac("other-mac"), .uncertain, .thisMac] {
             let rig = Rig(h, mode: .client, target: target)
             rig.board.clearContents()
             rig.board.writeObjects([url as NSURL])
             rig.view.paste(self)
             await rig.settle()
-            XCTAssertTrue(rig.sent.isEmpty)
-            XCTAssertEqual(rig.view.noticeText, "That file is on this Mac, so it can't be pasted into that session.")
+            XCTAssertEqual(rig.typed, "'\(url.path)' ", "\(target)")
+            XCTAssertNil(rig.view.noticeText)
         }
-        let local = Rig(h, mode: .client, target: .thisMac)
-        local.board.clearContents()
-        local.board.writeObjects([url as NSURL])
-        local.view.paste(self)
-        await local.settle()
-        XCTAssertEqual(local.typed, "'\(url.path)' ")
         XCTAssertEqual(h.calls, [])
+    }
+
+    func testADroppedFileUsesTheSameRules() async throws {
+        let h = try homes()
+        let rig = Rig(h, mode: .client, target: .uncertain)
+        rig.view.pasteFiles(["/tmp/a b.txt", "/tmp/c.png"])
+        await rig.settle()
+        XCTAssertEqual(rig.typed, "'/tmp/a b.txt' '/tmp/c.png' ")
     }
 
     func testAPromisedImageIsReported() async throws {
@@ -408,7 +421,10 @@ final class ImagePasteFlowTests: XCTestCase {
         board.writeObjects([missing as NSURL])
         XCTAssertEqual(PasteContent(board), .image, "a missing file does not hide the image")
         board = privateBoard(); board.writeObjects([missing as NSURL])
-        XCTAssertEqual(PasteContent(board), .files([missing.path]))
+        XCTAssertEqual(PasteContent(board), .imageFile(missing.path), "no file is looked at when there is no image beside it")
+        let gone = URL(fileURLWithPath: "/nonexistent/\(UUID().uuidString).txt")
+        board = privateBoard(); board.writeObjects([gone as NSURL])
+        XCTAssertEqual(PasteContent(board), .files([gone.path]))
         let text = FileManager.default.temporaryDirectory.appendingPathComponent("am-\(UUID().uuidString).txt")
         try "x".write(to: text, atomically: true, encoding: .utf8)
         addTeardownBlock { try? FileManager.default.removeItem(at: text) }

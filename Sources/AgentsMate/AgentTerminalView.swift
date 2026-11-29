@@ -336,10 +336,11 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// Keys the terminal answers before the menu bar or any SwiftUI view
     /// sees them, while it has focus.
     /// Whether a key press makes the terminal send Ctrl+V: Control with the V
-    /// key, with or without Shift or Option (SwiftTerm builds the byte from the
-    /// character either way). Command makes it a menu shortcut instead.
+    /// key, with or without Shift. With Option the terminal (option as Meta, its
+    /// default, which this app does not change) sends ESC then `v`, never 0x16,
+    /// so that combination is not matched. Command makes it a menu shortcut.
     static func isCtrlV(flags: NSEvent.ModifierFlags, characters: String?) -> Bool {
-        flags.contains(.control) && !flags.contains(.command) && characters?.lowercased() == "v"
+        flags.contains(.control) && flags.isSubset(of: [.control, .shift]) && characters?.lowercased() == "v"
     }
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
@@ -581,10 +582,16 @@ open class AgentTerminalView: LocalProcessTerminalView {
         onUserInteraction?()
         let content = PasteContent(pasteboard)
         switch content {
-        case .imageFile(let path) where pasteConfiguration.mode == .legacy:
-            // Without a registry a file is only ever its typed path, as before.
-            pasteFiles([path])
-        case .image, .imageFile, .promisedImage:
+        case .imageFile(let path):
+            // An image file is its own typed path, as it always was, except for
+            // a lane configured for another registry Mac, where the same-path
+            // copy is the point of this change.
+            if copiesFiles(pasteConfiguration) {
+                _ = pasteImageIfNeeded(keystroke: false, content: content)
+            } else {
+                pasteFiles([path])
+            }
+        case .image, .promisedImage:
             _ = pasteImageIfNeeded(keystroke: false, content: content)
         case .files(let paths):
             pasteFiles(paths)
@@ -625,32 +632,25 @@ open class AgentTerminalView: LocalProcessTerminalView {
     ///
     /// The path, unlike a clipboard, goes to wherever the program runs.
     func pasteImageIfNeeded(keystroke: Bool, content given: PasteContent? = nil) -> Bool {
-        let content = given ?? PasteContent(pasteboard)
         let config = pasteConfiguration
-        if keystroke, !content.isImage {
-            // Ctrl+V with nothing image-like here still makes the agent read the
-            // clipboard of the Mac it runs on; for a lane set for another Mac or
-            // for no known place that key is not sent, with a message.
-            switch (config.mode, config.target) {
-            case (.legacy, _), (_, .thisMac): return false
-            default:
-                showNotice("Ctrl+V is not sent to a session on another Mac. Use ⌘V.")
-                return true
-            }
-        }
-        guard content.isImage else { return false }
-        if config.mode == .legacy, case .imageFile = content { return false }
         if keystroke {
-            // A physical Ctrl+V reaches the program, which reads the clipboard
-            // of the Mac it runs on, unless the lane is configured for another
-            // registry Mac (the image goes there as a path instead) or for no
-            // known place (a message, nothing sent). With no registry it is as before.
+            // A real Ctrl+V is never held back for anything but an actual
+            // image on the clipboard, and this check does no file work: with
+            // text, files or nothing on it the key reaches the program as it
+            // always did, whatever the program is.
+            guard PasteContent.isPlainImage(pasteboard) else { return false }
+            // The program reads the clipboard of the Mac it runs on, so for a
+            // lane set for another registry Mac the image goes there as a path,
+            // and for no known place nothing is sent. With no registry: as before.
             switch (config.mode, config.target) {
             case (.legacy, _): if remoteHost == nil { return false }
             case (_, .registryMac), (_, .uncertain): break
             default: return false
             }
         }
+        let content = given ?? (keystroke ? .image : PasteContent(pasteboard))
+        guard content.isImage else { return false }
+        if config.mode == .legacy, case .imageFile = content { return false }
         let raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?
         var filePath: String?
         switch content {
@@ -682,29 +682,23 @@ open class AgentTerminalView: LocalProcessTerminalView {
         let config = pasteConfiguration
         enqueuePaste { [weak self] in
             guard let self else { return }
-            let isImage = paths.count == 1 && PasteContent.isImageFile(URL(fileURLWithPath: paths[0]))
-            switch (config.mode, config.target) {
-            case (.broken, .uncertain), (.broken, .registryMac):
-                self.showNotice("Can't tell where this session runs, so the file was not pasted.")
-            case (.legacy, _), (.broken, _), (_, .thisMac):
-                if config.mode == .client, isImage {
-                    let identity = RemoteImagePaste.FileIdentity.of(paths[0])
-                    let path = paths[0]
-                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
-                } else {
-                    self.emit(Array(self.pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ",
-                                                       bracketed: self.getTerminal().bracketedPasteMode).utf8))
-                }
-            case (_, .registryMac), (_, .uncertain):
-                if isImage, config.target != .uncertain {
-                    let identity = RemoteImagePaste.FileIdentity.of(paths[0])
-                    let path = paths[0]
-                    self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
-                } else {
-                    self.showNotice("That file is on this Mac, so it can't be pasted into that session.")
-                }
+            if self.copiesFiles(config), paths.count == 1, PasteContent.isImageFile(URL(fileURLWithPath: paths[0])) {
+                let path = paths[0]
+                let identity = RemoteImagePaste.FileIdentity.of(path)
+                self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
+            } else {
+                // The local path, as it always was.
+                self.emit(Array(self.pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ",
+                                                   bracketed: self.getTerminal().bracketedPasteMode).utf8))
             }
         }
+    }
+
+    /// Whether an image file on this lane is sent as a same-path copy: only
+    /// for a lane configured for another registry Mac, on a Mac with a registry.
+    func copiesFiles(_ config: PasteConfiguration) -> Bool {
+        guard config.mode == .client || config.mode == .hub, case .registryMac = config.target else { return false }
+        return true
     }
 
     /// Runs `work` now when nothing is ahead of it, exactly as ever. When it
@@ -733,8 +727,9 @@ open class AgentTerminalView: LocalProcessTerminalView {
         if let foregroundProvider { return foregroundProvider(self) }
         guard let process, process.childfd >= 0 else { return nil }
         let group = tcgetpgrp(process.childfd)
-        guard group > 0, let start = ProcessStart.of(group) else { return nil }
-        return Foreground(group: group, leader: group, leaderStart: start)
+        guard group > 0 else { return nil }
+        // A job whose leader has exited (`a | b` with `a` gone) is still the same job.
+        return Foreground(group: group, leader: group, leaderStart: ProcessStart.of(group) ?? 0)
     }
 
     func finishPaste() {

@@ -101,6 +101,22 @@ final class PasteGuardTests: XCTestCase {
         }
     }
 
+    func testAJobWhoseLeaderHasExitedStillCountsAsTheSameJob() {
+        let rig = GuardRig()
+        rig.foreground = .init(group: 200, leader: 200, leaderStart: 0)
+        rig.pasteWhileBusy("kept") {}
+        XCTAssertEqual(rig.sent, ["kept"])
+    }
+
+    func testEscapeIsNotSwallowedUnlessItCancelsAnUpload() {
+        let rig = GuardRig()
+        let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                   characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        XCTAssertFalse(rig.view.handleKeyDown(esc), "idle: the agent gets its own Esc")
+        rig.view.pasteBusy = true
+        XCTAssertFalse(rig.view.handleKeyDown(esc), "a waiting paste is not an upload")
+    }
+
     func testAPasteQueuedWithUnreadableStateIsNeverSent() {
         let rig = GuardRig()
         rig.foreground = nil

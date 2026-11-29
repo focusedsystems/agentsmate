@@ -6,7 +6,7 @@ import AppKit
 /// exact bytes, uploads and messages.
 @MainActor
 final class PasteMatrixTests: XCTestCase {
-    enum Content: CaseIterable { case text, image, imageFile, otherFile }
+    enum Content: CaseIterable { case empty, text, image, imageFile, otherFile }
     enum Entry: CaseIterable { case commandV, editPaste, ctrlV }
 
     private var cleanup: [Homes] = []
@@ -25,6 +25,7 @@ final class PasteMatrixTests: XCTestCase {
         view.samePath = h.paster()
         view.pasteConfiguration = PasteConfiguration(mode: mode, target: target, generation: 1)
         switch content {
+        case .empty: break
         case .text: board.setString("hello", forType: .string)
         case .image: board.setData(testPNG(), forType: .png)
         case .imageFile:
@@ -61,59 +62,61 @@ final class PasteMatrixTests: XCTestCase {
                     let r = try await run(mode, target, content, entry)
                     let name = "\(mode) \(target) \(content) \(entry)"
                     let imageLike = content == .image || content == .imageFile
-                    let reachesOtherMac: Bool = { if case .registryMac = target { return true } else { return false } }()
+                    let registry: Bool = { if case .registryMac = target { return true } else { return false } }()
+                    let copies = registry && (mode == .client || mode == .hub)
 
-                    // Only the configured Mac is ever contacted, and only for an image.
-                    if reachesOtherMac && imageLike && mode != .legacy {
-                        XCTAssertTrue(r.calls.allSatisfy { $0.hasPrefix("other-mac\t") }, name)
+                    // Only the configured Mac is ever contacted: for an image, or an image file on a lane set for it.
+                    if copies && imageLike && !(content == .imageFile && entry == .ctrlV) {
+                        XCTAssertTrue(r.calls.allSatisfy { $0.hasPrefix("other-mac\t") } && !r.calls.isEmpty, name)
                     } else {
                         XCTAssertEqual(r.calls, [], name)
                     }
 
                     // Ctrl+V (0x16) goes only where it reads this Mac's own clipboard: a local program, or no registry.
                     let sendsCtrlV = r.sent.contains("\u{16}")
-                    let ctrlVAllowed = content == .image && ((mode == .legacy) || (target == .thisMac && (mode == .hub || mode == .broken)))
-                    if entry != .ctrlV { XCTAssertEqual(sendsCtrlV, ctrlVAllowed, name) } else { XCTAssertFalse(sendsCtrlV, name) }
-                    if content == .imageFile || content == .otherFile { XCTAssertFalse(sendsCtrlV, "a file never sends Ctrl+V: " + name) }
+                    let ctrlVAllowed = content == .image && entry != .ctrlV && (mode == .legacy || (target == .thisMac && (mode == .hub || mode == .broken)))
+                    XCTAssertEqual(sendsCtrlV, ctrlVAllowed, name)
 
-                    switch (content, entry) {
-                    case (.text, .ctrlV), (.otherFile, .ctrlV):
-                        // Nothing image-like: the key goes to a program on this Mac, and is held back for another Mac or an unknown place.
-                        let held = mode != .legacy && target != .thisMac
-                        XCTAssertEqual(r.intercepted, held, name)
+                    if entry == .ctrlV {
+                        // A real keypress passes through untouched unless the clipboard holds an actual image.
+                        if content != .image {
+                            XCTAssertFalse(r.intercepted, name)
+                            XCTAssertEqual(r.sent, [], name)
+                            XCTAssertNil(r.notice, name)
+                        } else {
+                            let expect: Bool = { if mode == .legacy { return false }; if case .thisMac = target { return false }; return true }()
+                            XCTAssertEqual(r.intercepted, expect, name)
+                            if expect && registry { XCTAssertNotNil(r.sent.joined().range(of: uuidPath, options: .regularExpression), name) }
+                            else { XCTAssertEqual(r.sent, [], name) }
+                            if expect && !registry { XCTAssertNotNil(r.notice, name) }
+                        }
+                        continue
+                    }
+                    switch content {
+                    case .empty:
                         XCTAssertEqual(r.sent, [], name)
-                        XCTAssertEqual(r.notice != nil, held, name)
-                    case (.text, _):
+                    case .text:
                         XCTAssertEqual(r.sent, ["hello"], name)
                         XCTAssertNil(r.notice, name)
-                    case (.otherFile, _):
-                        if mode == .legacy || target == .thisMac && mode != .broken || (mode == .broken && target == .thisMac) {
-                            XCTAssertEqual(r.sent.count, 1, name)
-                            XCTAssertTrue(r.sent.first?.hasSuffix("notes.txt' ") == true, name)
+                    case .otherFile:
+                        XCTAssertEqual(r.sent.count, 1, name)
+                        XCTAssertTrue(r.sent.first?.hasSuffix("notes.txt' ") == true, "the local path, as on main: " + name)
+                        XCTAssertNil(r.notice, name)
+                    case .imageFile:
+                        if copies {
+                            XCTAssertNotNil(r.sent.joined().range(of: uuidPath, options: .regularExpression), name)
+                            XCTAssertFalse(r.sent.joined().contains("shot"), name)
                         } else {
-                            XCTAssertEqual(r.sent, [], name)
-                            XCTAssertNotNil(r.notice, name)
+                            XCTAssertEqual(r.sent.count, 1, name)
+                            XCTAssertTrue(r.sent.first?.hasSuffix("/shot.png' ") == true, "its own original path: " + name)
                         }
-                    case (.image, .ctrlV), (.imageFile, .ctrlV):
-                        let expectIntercept: Bool = {
-                            if mode == .legacy { return false }
-                            if case .thisMac = target { return false }
-                            return true
-                        }()
-                        XCTAssertEqual(r.intercepted, expectIntercept, name)
-                        if expectIntercept {
-                            if reachesOtherMac { XCTAssertNotNil(r.sent.joined().range(of: uuidPath, options: .regularExpression), name) }
-                            else { XCTAssertEqual(r.sent, [], name); XCTAssertNotNil(r.notice, name) }
-                        } else { XCTAssertEqual(r.sent, [], name) }
-                    case (.image, _), (.imageFile, _):
+                    case .image:
                         switch (mode, target) {
                         case (.legacy, _), (.broken, .thisMac), (.hub, .thisMac):
-                            if content == .image { XCTAssertEqual(r.sent, ["\u{16}"], name) }
-                            else { XCTAssertTrue(r.sent.first?.hasSuffix("shot.png' ") == true && r.sent.count == 1, name) }
+                            XCTAssertEqual(r.sent, ["\u{16}"], name)
                         case (.client, .thisMac), (_, .registryMac):
                             XCTAssertEqual(r.sent.count, 1, name)
                             XCTAssertNotNil(r.sent.joined().range(of: uuidPath, options: .regularExpression), name)
-                            XCTAssertFalse(r.sent.joined().contains("shot"), "the original name never travels: " + name)
                         default:
                             XCTAssertEqual(r.sent, [], name)
                             XCTAssertNotNil(r.notice, name)
