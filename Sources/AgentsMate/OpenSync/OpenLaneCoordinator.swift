@@ -117,7 +117,9 @@ public final class OpenLaneCoordinator {
     private let thisMac: Set<String>
     private let now: @Sendable () -> Date
     private let persist: @Sendable (OpenLaneReplica) -> Void
-    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
+    /// The cache a round saves into is the one handed in, bound to the generation the round started under.
+    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool, (any OpenLaneCache)?) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
+    private let gate: OpenLaneCacheGate?
     private let sharing = SharingFlag()
     private var syncing = false
     /// A hub that cannot be read is asked again after a growing wait, quietly, not on every action or every activation.
@@ -140,10 +142,11 @@ public final class OpenLaneCoordinator {
     public init(host: any OpenLaneHost, replica: OpenLaneReplica, probe: any SessionProbe, thisMac: Set<String>,
                 now: @escaping @Sendable () -> Date = { Date() },
                 persist: @escaping @Sendable (OpenLaneReplica) -> Void = { _ in },
+                gate: OpenLaneCacheGate? = nil,
                 readIO: @escaping @Sendable () async -> OpenLaneBoard?,
-                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
+                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool, (any OpenLaneCache)?) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
         self.host = host; self.replica = replica; self.thisMac = thisMac
-        self.now = now; self.persist = persist; self.syncIO = syncIO
+        self.now = now; self.persist = persist; self.syncIO = syncIO; self.gate = gate
         sharing.set(host.syncsOpenLanes)
         self.readIO = readIO
         self.probe = probe
@@ -236,6 +239,8 @@ public final class OpenLaneCoordinator {
     /// Writes the cache in order off the main actor: a copy is handed over, never shared.
     private func save() {
         let copy = replica, persist = self.persist
+        // Bound to the generation now, on the main actor: a save still queued when sharing is turned off is refused.
+        if let guarded = gate?.cache() { ioQueue.async { try? guarded.save(OpenLaneSnapshot(copy)) }; return }
         ioQueue.async { persist(copy) }
     }
 
@@ -295,6 +300,8 @@ public final class OpenLaneCoordinator {
         syncing = false; rerun = false
         invalidateAll()
         openedHere = []
+        // First, so no save made before this point, queued or in a round, lands after the cleared snapshot.
+        gate?.advance()
         replica.discardUnsent()
         status = .idle
         save()
@@ -312,11 +319,12 @@ public final class OpenLaneCoordinator {
         syncing = true
         status = .syncing
         let snapshot = replica, time = now(), carried = replica.queue
+        let roundCache: (any OpenLaneCache)? = gate?.cache()
         let seed = replica.contacted ? [] : (host?.openLaneRows().filter(\.isAttached).compactMap(\.key) ?? [])
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let flag = self.sharing
-            let result = await self.syncIO(snapshot, time, seed, { flag.isOn })
+            let result = await self.syncIO(snapshot, time, seed, { flag.isOn }, roundCache)
             self.syncing = false
             // Turned off while the round ran: nothing from it is taken in.
             guard self.recordingAllowed else { return }
