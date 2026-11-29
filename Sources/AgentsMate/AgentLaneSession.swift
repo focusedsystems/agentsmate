@@ -427,6 +427,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     func start(configuration: AgentLaneStore.Configuration, font: NSFont) {
         if isAttached { return }
         if isStarted {
+            view.cancelPaste()
             view.removeInputHandling()
             view = AgentTerminalView(frame: view.frame)
         }
@@ -442,6 +443,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         view.scrollSensitivity = configuration.scrollSensitivity
         view.registerForDraggedTypes(AgentTerminalView.droppedTypes)
         view.remoteHost = backend.remoteHost(for: lane)
+        view.terminalGeneration = generation
         view.onShortcut = { [weak self] shortcut in self?.onShortcut?(shortcut) ?? false }
         view.onUserInteraction = { [weak self] in if let self { self.onUserInteraction?(self) } }
         view.shortcutResolver = { [weak self] event in self?.shortcutResolver?(event) }
@@ -536,6 +538,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         for (key, value) in launch.environment { env[key] = value }
         for (key, value) in Self.hostEnvironment(for: lane) { env[key] = value }
         for (key, value) in lane.environment { env[key] = value }
+        // Where an image paste is configured to go, from this launch and the
+        // environment the process really gets, saved with this generation.
+        view.pasteConfiguration = PasteTargets.resolve(route: launch.route, environment: env, command: launch.command,
+                                                       state: AgentHosts.state(), generation: generation)
         view.startProcess(executable: launch.executable, args: launch.arguments,
                           environment: env.map { "\($0.key)=\($0.value)" },
                           execName: nil, currentDirectory: launch.directory)
@@ -594,6 +600,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     func detach() {
         poll?.invalidate()
         poll = nil
+        view.cancelPaste()
         if isAttached { view.terminate() }
         view.removeInputHandling()
         if isStarted { hasExited = true }

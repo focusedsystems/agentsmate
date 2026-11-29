@@ -294,13 +294,13 @@ enum HostSessions {
             host = on
         }
         guard let host else {
-            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", "exec " + attach], directory: lane.path)
+            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", "exec " + attach], directory: lane.path, route: .local(.exactAttach))
         }
         guard AgentHosts.isValidName(host) else { return nil }
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote("exec " + attach)
         let line = "exec " + ShellQuote.quote(config.ssh) + " -t -o " + ShellQuote.quote("ConnectTimeout=\(config.connectTimeout)")
             + " -- " + ShellQuote.quote(host) + " " + ShellQuote.quote(remote)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: home)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: home, route: .ssh(alias: host))
     }
 }

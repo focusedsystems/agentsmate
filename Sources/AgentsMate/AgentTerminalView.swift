@@ -1,4 +1,5 @@
 import AppKit
+import AgentsMateStatus
 import SwiftTerm
 
 /// SwiftTerm's view with what a lane list needs: the app's light or dark
@@ -39,11 +40,41 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// pasteboard of their own.
     public var pasteboard: NSPasteboard = .general
     /// The ssh destination of the Mac this lane runs on, when that is not
-    /// this Mac. An image on ``pasteboard`` is then sent there on paste,
-    /// since the agent reads the clipboard of the Mac it runs on.
+    /// this Mac, for a Mac with no hosts registry, where images paste as
+    /// they always did: uploaded there, else Ctrl+V.
     public var remoteHost: String?
-    /// Sends a pasted image to ``remoteHost``. Tests replace it.
+    /// Where an image paste is configured to go, saved with the launch it
+    /// belongs to. See ``PasteConfiguration``.
+    var pasteConfiguration: PasteConfiguration = .legacy
+    /// Counts the lane's starts, so a paste started before a restart can tell.
+    public var terminalGeneration = 0
+    /// Sends a pasted image to ``remoteHost`` (a Mac with no registry). Tests replace it.
     var imageUploader: @Sendable (Data, String) async -> RemoteImagePaste.Outcome = { await RemoteImagePaste.upload(png: $0, host: $1) }
+    /// Saves a pasted image and copies it to the configured Mac. Tests replace it.
+    var samePath = SamePathPaste()
+    /// The running terminal process and its start, nil when none runs. Tests replace it.
+    var identityProvider: (@MainActor (AgentTerminalView) -> TerminalIdentity?)?
+    struct TerminalIdentity: Equatable { var pid: pid_t; var generation: Int }
+    /// What a waiting paste was queued against. Used only to cancel it.
+    struct PasteGuard: Equatable {
+        var identity: TerminalIdentity?
+        var configuration: PasteConfiguration
+        var foreground: Foreground?
+        var bracketed: Bool
+        /// Whether everything could be read.
+        var complete: Bool { identity != nil && foreground != nil }
+    }
+    /// The terminal's foreground job: its process group, its leader and the
+    /// leader's start time.
+    struct Foreground: Equatable { var group: pid_t; var leader: pid_t; var leaderStart: Int64 }
+    /// Reads the foreground job. Tests replace it.
+    var foregroundProvider: (@MainActor (AgentTerminalView) -> Foreground?)?
+    struct QueuedPaste { var guarded: PasteGuard; var work: @MainActor () -> Void }
+    var pasteQueue: [QueuedPaste] = []
+    var pasteBusy = false
+    private var pasteCancel: PasteCancel?
+    private var notice: PasteNoticeView?
+    private var noticeToken = 0
 
     private var colorRequests = TerminalColorSchemeRequests()
     private var clipboardRequests = ClipboardRequests()
@@ -304,6 +335,14 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     /// Keys the terminal answers before the menu bar or any SwiftUI view
     /// sees them, while it has focus.
+    /// Whether a key press makes the terminal send Ctrl+V: Control with the V
+    /// key, with or without Shift. With Option the terminal (option as Meta, its
+    /// default, which this app does not change) sends ESC then `v`, never 0x16,
+    /// so that combination is not matched. Command makes it a menu shortcut.
+    static func isCtrlV(flags: NSEvent.ModifierFlags, characters: String?) -> Bool {
+        flags.contains(.control) && flags.isSubset(of: [.control, .shift]) && characters?.lowercased() == "v"
+    }
+
     func handleKeyDown(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // ⌘C and ⌘V act here rather than waiting for Edit › Copy and Paste
@@ -320,9 +359,13 @@ open class AgentTerminalView: LocalProcessTerminalView {
             default: break
             }
         }
+        if flags.isEmpty, event.keyCode == 53, pasteBusy, pasteCancel != nil {
+            cancelPaste(announce: true)
+            return true
+        }
         // Ctrl+V is the agent's own image paste, which on another Mac would
         // read that Mac's clipboard. A paste with nothing to send goes on.
-        if flags == .control, event.keyCode == 9, pasteRemoteImageIfNeeded() {
+        if Self.isCtrlV(flags: flags, characters: event.charactersIgnoringModifiers), pasteImageIfNeeded(keystroke: true) {
             return true
         }
         // Reopen As keys win over the app's own uses of them while the
@@ -531,57 +574,372 @@ open class AgentTerminalView: LocalProcessTerminalView {
         pasteboard.setString(text, forType: .string)
     }
 
-    /// Edit › Paste: what ``pasteboard`` holds, typed in the way Terminal
-    /// does it. See ``PasteContent`` for the order.
+    /// Edit › Paste and ⌘V: what ``pasteboard`` holds, typed in the way
+    /// Terminal does it. See ``PasteContent`` for the order. An image or a file
+    /// may need a copy made, so those wait for it; pastes after one wait their
+    /// turn and arrive in order.
     open override func paste(_ sender: Any) {
         onUserInteraction?()
-        if pasteRemoteImageIfNeeded() { return }
-        guard let bytes = pasteInput() else { return }
-        send(bytes)
+        let content = PasteContent(pasteboard)
+        switch content {
+        case .imageFile(let path):
+            // An image file is its own typed path, as it always was, except for
+            // a lane configured for another registry Mac, where the same-path
+            // copy is the point of this change.
+            if copiesFiles(pasteConfiguration) {
+                _ = pasteImageIfNeeded(keystroke: false, content: content)
+            } else {
+                pasteFiles([path])
+            }
+        case .image, .promisedImage:
+            _ = pasteImageIfNeeded(keystroke: false, content: content)
+        case .files(let paths):
+            pasteFiles(paths)
+        default:
+            let waiting = pasteBusy || !pasteQueue.isEmpty
+            if waiting, case .text(let text) = content, !getTerminal().bracketedPasteMode, text.contains(where: \.isNewline) {
+                // Without bracketed paste a newline would be Return: not after a wait.
+                showNotice("Paste again once the image has been sent.")
+                return
+            }
+            // The content is kept, and turned into bytes only when it is sent.
+            enqueuePaste { [weak self] in
+                if let self, let bytes = self.pasteBytes(for: content) { self.emit(bytes) }
+            }
+        }
     }
 
-    /// When the lane is on another Mac and ``pasteboard`` holds an image
-    /// alone: saves it as a PNG, sends it there off the main thread, and types
-    /// the remote path in. Returns whether it took the paste. If the upload
-    /// fails, the paste goes on as it would have, with a line in the log.
-    func pasteRemoteImageIfNeeded() -> Bool {
-        let content = PasteContent(pasteboard)
-        guard RemoteImagePaste.decide(host: remoteHost, content: content) == .upload, let host = remoteHost,
-              let source = RemoteImagePaste.imageData(from: pasteboard) else { return false }
-        let upload = imageUploader
-        Task { @MainActor [weak self] in
-            let data = await RemoteImagePaste.pngData(source)
-            let outcome: RemoteImagePaste.Outcome = if let data { await upload(data, host) } else { .failed("the image could not be read") }
-            guard let self else { return }
-            switch outcome {
-            case .uploaded(let path):
-                self.send(Array(self.pasteInputText(ShellQuote.quote(path) + " ", bracketed: self.getTerminal().bracketedPasteMode).utf8))
-            case .failed(let reason):
-                RemoteImagePaste.log("image paste to a remote lane fell back to a plain paste: \(reason)")
-                self.send([0x16])
+    /// Stops a paste in progress and drops the ones waiting. Called when the
+    /// terminal restarts or closes, and by Esc while an image is being sent.
+    public func cancelPaste(announce: Bool = false) {
+        pasteCancel?.cancel()
+        pasteCancel = nil
+        pasteQueue.removeAll()
+        if announce { showNotice("Paste cancelled.") }
+    }
+
+    /// Whether the paste is an image, which this takes over. Copies the image
+    /// now, so a later change to the clipboard does not matter. Then, by what
+    /// the lane was configured to do (see ``PasteConfiguration``):
+    ///
+    /// - no registry: as it always was, uploaded to ``remoteHost`` or Ctrl+V;
+    /// - a Mac that is this lane's configured place: Ctrl+V on a hub, which
+    ///   reads this Mac's clipboard; on a client, or for any other registry
+    ///   Mac, a private file saved here, copied to the same path there, and
+    ///   its path typed once every copy is in place;
+    /// - anything uncertain: a message and nothing sent. Ctrl+V is never
+    ///   sent in place of a failed or refused copy.
+    ///
+    /// The path, unlike a clipboard, goes to wherever the program runs.
+    func pasteImageIfNeeded(keystroke: Bool, content given: PasteContent? = nil) -> Bool {
+        let config = pasteConfiguration
+        if keystroke {
+            // A real Ctrl+V is never held back for anything but an actual
+            // image on the clipboard, and this check does no file work: with
+            // text, files or nothing on it the key reaches the program as it
+            // always did, whatever the program is.
+            guard PasteContent.isPlainImage(pasteboard) else { return false }
+            // The program reads the clipboard of the Mac it runs on, so for a
+            // lane set for another registry Mac the image goes there as a path,
+            // and for no known place nothing is sent. With no registry: as before.
+            switch (config.mode, config.target) {
+            case (.legacy, _): if remoteHost == nil { return false }
+            case (_, .registryMac), (_, .uncertain): break
+            default: return false
+            }
+        }
+        let content = given ?? (keystroke ? .image : PasteContent(pasteboard))
+        guard content.isImage else { return false }
+        if config.mode == .legacy, case .imageFile = content { return false }
+        let raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?
+        var filePath: String?
+        switch content {
+        case .image:
+            let copied = RemoteImagePaste.copyImageData(from: pasteboard)
+            raw = Task { copied }
+        case .imageFile(let path):
+            filePath = path
+            raw = Self.readFileNow(path)
+        default:
+            raw = nil
+        }
+        let promised = content == .promisedImage
+        enqueuePaste { [weak self] in
+            if promised {
+                self?.showNotice("That image can't be read yet. Save it as a file and copy the file.")
+            } else {
+                self?.runImagePaste(raw: raw, filePath: filePath, config: config)
             }
         }
         return true
     }
 
+    /// Typed paths of copied files. For a lane on another registry Mac an
+    /// image file goes across as an image and any other file is refused,
+    /// since its path would mean nothing there; no file is ever uploaded.
+    func pasteFiles(_ paths: [String]) {
+        let config = pasteConfiguration
+        // The file a same-path copy will send is chosen, and read, when the
+        // paste is made, off the main thread; a file replaced while the paste
+        // waits is not the one that goes. A typed path reads nothing.
+        let copied: Task<Result<Data, RemoteImagePaste.Failure>, Never>? =
+            copiesFiles(config) && paths.count == 1 && PasteContent.isImageFile(URL(fileURLWithPath: paths[0])) ? Self.readFileNow(paths[0]) : nil
+        enqueuePaste { [weak self] in
+            guard let self else { return }
+            if let copied {
+                self.runImagePaste(raw: copied, filePath: paths[0], config: config)
+            } else {
+                // The local path, as it always was.
+                self.emit(Array(self.pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ",
+                                                   bracketed: self.getTerminal().bracketedPasteMode).utf8))
+            }
+        }
+    }
+
+    /// Starts reading an image file now: its identity, then its bytes from the
+    /// open file, both off the main thread.
+    static func readFileNow(_ path: String) -> Task<Result<Data, RemoteImagePaste.Failure>, Never> {
+        Task.detached(priority: .userInitiated) {
+            RemoteImagePaste.readImageFile(path, expected: RemoteImagePaste.FileIdentity.of(path))
+        }
+    }
+
+    /// Whether an image file on this lane is sent as a same-path copy: only
+    /// for a lane configured for another registry Mac, on a Mac with a registry.
+    func copiesFiles(_ config: PasteConfiguration) -> Bool {
+        guard config.mode == .client || config.mode == .hub, case .registryMac = config.target else { return false }
+        return true
+    }
+
+    /// Runs `work` now when nothing is ahead of it, exactly as ever. When it
+    /// has to wait, what it was queued against is saved, and it runs only if
+    /// all of it still holds, so a program that took over, a restart or a
+    /// changed target cancels it. A check can only cancel; it never chooses
+    /// where anything goes. A small gap after the last check remains.
+    func enqueuePaste(_ work: @escaping @MainActor () -> Void) {
+        if pasteBusy || !pasteQueue.isEmpty {
+            guard pasteQueue.count < 8 else {
+                showNotice("Too many pastes are waiting, so this one was dropped.")
+                return
+            }
+            pasteQueue.append(QueuedPaste(guarded: currentGuard(), work: work))
+        } else {
+            work()
+        }
+    }
+
+    func currentGuard() -> PasteGuard {
+        PasteGuard(identity: currentIdentity(), configuration: pasteConfiguration, foreground: currentForeground(),
+                   bracketed: getTerminal().bracketedPasteMode)
+    }
+
+    func currentForeground() -> Foreground? {
+        if let foregroundProvider { return foregroundProvider(self) }
+        guard let process, process.childfd >= 0 else { return nil }
+        let group = tcgetpgrp(process.childfd)
+        guard group > 0 else { return nil }
+        // A job whose leader has exited (`a | b` with `a` gone) is still the same job.
+        return Foreground(group: group, leader: group, leaderStart: ProcessStart.of(group) ?? 0)
+    }
+
+    func finishPaste() {
+        pasteBusy = false
+        pasteCancel = nil
+        while !pasteBusy, !pasteQueue.isEmpty {
+            let item = pasteQueue.removeFirst()
+            guard item.guarded.complete, item.guarded == currentGuard() else {
+                showNotice("The session changed while this paste waited, so it was not sent.")
+                continue
+            }
+            item.work()
+        }
+    }
+
+    func currentIdentity() -> TerminalIdentity? {
+        if let identityProvider { return identityProvider(self) }
+        guard let process, process.running, process.shellPid > 0 else { return nil }
+        return TerminalIdentity(pid: process.shellPid, generation: terminalGeneration)
+    }
+
+    /// Bytes for the program. Tests collect them instead.
+    var sink: (([UInt8]) -> Void)?
+    func emit(_ bytes: [UInt8]) { if let sink { sink(bytes) } else { send(bytes) } }
+
+    private func typePath(_ path: String) {
+        emit(Array(pasteInputText(ShellQuote.quote(path) + " ", bracketed: getTerminal().bracketedPasteMode).utf8))
+    }
+
+    private func runImagePaste(raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?, filePath: String?, config: PasteConfiguration) {
+        switch (config.mode, config.target) {
+        case (.legacy, _):
+            runLegacyImagePaste(raw: raw, filePath: filePath)
+        case (.broken, .thisMac), (.hub, .thisMac):
+            if let filePath { typePath(filePath) } else { emit([0x16]) }
+        case (_, .uncertain), (.broken, _):
+            showNotice("Can't tell where this session runs, so the image was not pasted.")
+        case (.client, .thisMac):
+            runSamePath(raw: raw, alias: nil, config: config)
+        case (_, .registryMac(let alias)):
+            runSamePath(raw: raw, alias: alias, config: config)
+        }
+    }
+
+    /// A Mac with no registry: as before. Uploads to the lane's own ssh host
+    /// and falls back to Ctrl+V; a local lane sends Ctrl+V or the file's path.
+    private func runLegacyImagePaste(raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?, filePath: String?) {
+        guard let host = remoteHost, AgentSessionStop.isValidHost(host), let raw else {
+            if let filePath { typePath(filePath) } else { emit([0x16]) }
+            return
+        }
+        pasteBusy = true
+        let upload = imageUploader
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.finishPaste() }
+            var png: Data?
+            if case .success(let data) = await raw.value, case .success(let converted) = await Task.detached(operation: { RemoteImagePaste.pngData(data) }).value {
+                png = converted
+            }
+            if let png, case .uploaded(let path) = await upload(png, host) {
+                self.typePath(path)
+            } else {
+                RemoteImagePaste.log("image paste to a remote lane fell back to a plain paste")
+                self.emit([0x16])
+            }
+        }
+    }
+
+    /// The task's result, or `.failure(.unreadable)` if it has not finished in
+    /// `seconds` (a file on a stalled mount), so a paste cannot hold the queue forever.
+    static func waiting(for task: Task<Result<Data, RemoteImagePaste.Failure>, Never>, seconds: TimeInterval) async -> Result<Data, RemoteImagePaste.Failure> {
+        await withCheckedContinuation { continuation in
+            let once = NSLock()
+            nonisolated(unsafe) var done = false
+            func finish(_ value: Result<Data, RemoteImagePaste.Failure>) {
+                once.lock(); defer { once.unlock() }
+                guard !done else { return }
+                done = true
+                continuation.resume(returning: value)
+            }
+            Task { finish(await task.value) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(.failure(.unreadable)) }
+        }
+    }
+
+    private func runSamePath(raw: Task<Result<Data, RemoteImagePaste.Failure>, Never>?, alias: String?, config: PasteConfiguration) {
+        guard let raw, let started = currentIdentity() else {
+            showNotice("The session is not running, so nothing was pasted.")
+            return
+        }
+        pasteBusy = true
+        let cancel = PasteCancel()
+        pasteCancel = cancel
+        let copier = samePath
+        let startGuard = currentGuard()
+        let still: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            // The terminal, its start, its foreground job and its input mode, and the target.
+            return !cancel.isCancelled && self.currentIdentity() == started && self.pasteConfiguration == config
+                && startGuard.complete && self.currentGuard() == startGuard
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { cancel.cancel(); return }
+            defer { self.hideWorkingNotice(); self.finishPaste() }
+            self.showNotice(alias.map { "Sending image to \($0)… (Esc cancels)" } ?? "Saving image… (Esc cancels)", sticky: true)
+            let prepared: Result<Data, RemoteImagePaste.Failure>
+            switch await Self.waiting(for: raw, seconds: 20) {
+            case .failure(let failure): prepared = .failure(failure)
+            case .success(let data): prepared = await Task.detached(priority: .userInitiated) { RemoteImagePaste.pngData(data) }.value
+            }
+            guard case .success(let png) = prepared else {
+                if case .failure(let failure) = prepared { self.showNotice(RemoteImagePaste.message(for: failure)) }
+                return
+            }
+            // The terminal, its start and its target, once more before anything is written.
+            guard still() else {
+                self.showNotice(cancel.isCancelled ? "Paste cancelled." : "The session changed, so the image was not pasted.")
+                return
+            }
+            let result: Result<String, SamePathPaste.Failure> = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do { continuation.resume(returning: .success(try copier.run(png: png, alias: alias, cancel: cancel))) }
+                    catch let failure as SamePathPaste.Failure { continuation.resume(returning: .failure(failure)) }
+                    catch { continuation.resume(returning: .failure(.writeFailed)) }
+                }
+            }
+            switch result {
+            case .failure(let failure):
+                RemoteImagePaste.log("image paste copy failed: \(failure)")
+                self.showNotice(failure.message)
+            case .success(let path):
+                // And again before the path is typed; if anything moved, the copies go.
+                guard still() else {
+                    await Task.detached { copier.discard(path: path, alias: alias) }.value
+                    self.showNotice(cancel.isCancelled ? "Paste cancelled." : "The session changed, so the image was not pasted.")
+                    return
+                }
+                self.typePath(path)
+            }
+        }
+    }
+
     /// The bytes ⌘V sends for what ``pasteboard`` holds now, or nil when
-    /// there is nothing to send.
-    func pasteInput() -> [UInt8]? {
+    /// there is nothing to send. An image is Ctrl+V, the bytes for a program
+    /// that reads this Mac's clipboard.
+    func pasteInput() -> [UInt8]? { pasteBytes(for: PasteContent(pasteboard)) }
+
+    func pasteBytes(for content: PasteContent) -> [UInt8]? {
         let bracketed = getTerminal().bracketedPasteMode
-        switch PasteContent(pasteboard) {
+        switch content {
         case .files(let paths):
             return Array(pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ", bracketed: bracketed).utf8)
+        case .imageFile(let path):
+            return Array(pasteInputText(ShellQuote.quote(path) + " ", bracketed: bracketed).utf8)
         case .text(let text):
             // A shell without bracketed paste takes a paste line by line, as in Terminal.
             return Array((bracketed ? pasteInputText(text, bracketed: true) : text).utf8)
         case .image:
-            // Claude Code and Codex read an image off the clipboard
-            // themselves when they see Ctrl+V.
             return [0x16]
-        case .none:
+        case .promisedImage, .none:
             return nil
         }
     }
+
+    // MARK: Notice
+
+    /// A short note in the terminal's own area. It never takes focus or
+    /// clicks, is read out by VoiceOver, and goes away by itself unless it
+    /// reports work in progress.
+    func showNotice(_ text: String, sticky: Bool = false) {
+        noticeToken += 1
+        let token = noticeToken
+        let view = notice ?? PasteNoticeView()
+        if notice == nil {
+            notice = view
+            view.frame = NSRect(x: 8, y: 8, width: max(80, bounds.width - 16), height: 26)
+            view.autoresizingMask = [.width, .maxYMargin]
+            addSubview(view)
+        }
+        view.show(text, working: sticky)
+        if !sticky {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let self, self.noticeToken == token else { return }
+                self.notice?.removeFromSuperview()
+                self.notice = nil
+            }
+        }
+    }
+
+    /// Drops the "sending" note; a failure note that replaced it stays its six seconds.
+    func hideWorkingNotice() {
+        guard notice?.isWorking == true else { return }
+        noticeToken += 1
+        notice?.removeFromSuperview()
+        notice = nil
+    }
+
+    /// The notice now showing, for tests.
+    var noticeText: String? { notice?.text }
 
     /// A clipboard write a program asked for (OSC 52), onto ``pasteboard``.
     func writeClipboard(_ text: String) {
@@ -613,7 +971,11 @@ open class AgentTerminalView: LocalProcessTerminalView {
         let pasteboard = sender.draggingPasteboard
         let text: String
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            text = urls.map { ShellQuote.quote($0.path) }.joined(separator: " ") + " "
+            // Files go the way ⌘V sends them: another Mac gets an image file
+            // as an image and a note for anything else.
+            pasteFiles(urls.map(\.path))
+            window?.makeFirstResponder(self)
+            return true
         } else if let string = pasteboard.string(forType: .string), !string.isEmpty {
             text = string
         } else if let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL], !urls.isEmpty {
@@ -671,29 +1033,6 @@ final class TerminalLinkDelegate: TerminalViewDelegate {
     }
 }
 
-/// What ⌘V pastes, in the order a Mac terminal looks: copied files
-/// become their quoted paths (Finder also puts the file names and icons
-/// on the pasteboard, which would otherwise win), then text, then an image
-/// alone, which the agent reads from the clipboard itself on Ctrl+V.
-enum PasteContent: Equatable {
-    case files([String])
-    case text(String)
-    case image
-    case none
-
-    init(_ pasteboard: NSPasteboard) {
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            self = .files(urls.map(\.path))
-        } else if let text = pasteboard.string(forType: .string), !text.isEmpty {
-            self = .text(text)
-        } else if pasteboard.canReadObject(forClasses: [NSImage.self], options: nil) {
-            self = .image
-        } else {
-            self = .none
-        }
-    }
-}
-
 /// Quoting for the one shell line a lane starts with.
 public enum ShellQuote {
     public static func quote(_ s: String) -> String {
@@ -705,5 +1044,49 @@ public enum ShellQuote {
         String(String.UnicodeScalarView(text.unicodeScalars.filter {
             $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0)
         }))
+    }
+}
+
+/// The short note at the bottom of a terminal: sending an image, or why
+/// nothing was pasted. Never first responder and never hit by the pointer, so
+/// it cannot take focus from the terminal; its text is announced to VoiceOver.
+final class PasteNoticeView: NSVisualEffectView {
+    private let label = NSTextField(labelWithString: "")
+    private(set) var isWorking = false
+    var text: String { label.stringValue }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        material = .popover
+        blendingMode = .withinWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setAccessibilityElement(false)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ message: String, working: Bool) {
+        isWorking = working
+        label.stringValue = message
+        setAccessibilityLabel(message)
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 }

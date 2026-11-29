@@ -110,7 +110,9 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         let line: String
         // `claude attach <name>` also takes part of a name and refuses when
         // several sessions match, so a session is only ever attached by id.
-        switch resolution(for: lane) {
+        let resolved = resolution(for: lane)
+        var runs = false
+        switch resolved {
         case .one(let id):
             // A session the person stopped is never woken by selecting its
             // row: attaching a stopped id would start it again.
@@ -118,6 +120,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
                 line = Self.stoppedLine(name: name, id: id)
             } else {
                 line = "exec \(claude) attach \(ShellQuote.quote(id))"
+                runs = true
             }
         case .several(let ids):
             line = Self.ambiguousLine(name: name, ids: ids)
@@ -127,11 +130,13 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         case .none:
             line = Self.startLine(claude: claude, name: name, arguments: startArguments,
                                   recordingTo: startedIDFile(for: lane).path)
+            runs = true
         case .elsewhere(let host):
             let message = "“\(name)” runs on \(host), and its session id is not known here, so nothing was attached."
             line = "printf '%s\\n' \(ShellQuote.quote(message)); exit 1"
         }
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
+        // Attaching or starting here is `claude` on this Mac; a refusal line runs nothing.
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: runs ? .local(.claudeBackground) : .uncertain)
     }
 
     /// Start a new background session named `name` in the lane's folder,
