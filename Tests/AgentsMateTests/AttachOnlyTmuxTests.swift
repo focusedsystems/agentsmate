@@ -171,6 +171,36 @@ final class AttachOnlyTmuxTests: XCTestCase {
         XCTAssertNotEqual(run(["list-sessions"]).status, 1, "the server and session are as they were")
     }
 
+    private func recordOf(_ i: AttachOnly.TmuxIdentity) -> OpenLaneBoard.SessionRecord {
+        OpenLaneBoard.SessionRecord(id: i.id, created: i.created, serverPID: i.serverPID, serverStart: i.serverStart)!
+    }
+
+    func testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot() throws {
+        run(["new-session", "-d", "-s", "work", "sleep 300"])
+        let idle = try XCTUnwrap(identity("work"))
+        XCTAssertEqual(idle.attached, 0)
+        let record = recordOf(idle)
+        func lineFor(_ i: AttachOnly.TmuxIdentity, _ r: OpenLaneBoard.SessionRecord?) -> String? {
+            guard case .attach(let l) = AttachOnly.plan(kind: "tmux", host: "h", identity: i, thisMac: ["h"], tmux: tmux, socket: socket, recorded: r) else { return nil }
+            return l
+        }
+        XCTAssertNil(lineFor(idle, nil), "never recorded: a click")
+        let attach = try XCTUnwrap(lineFor(idle, record))
+        // The session is recreated under the same name before the attach: nothing attaches.
+        run(["kill-session", "-t", "=work"]); run(["new-session", "-d", "-s", "work", "sleep 300"])
+        XCTAssertEqual(status(of: attach), 3)
+        XCTAssertEqual(run(["list-clients"]).out.trimmingCharacters(in: .whitespacesAndNewlines), "")
+        // The server is restarted: nothing attaches either.
+        run(["kill-server"]); usleep(1_100_000)
+        run(["new-session", "-d", "-s", "work", "sleep 300"])
+        XCTAssertNotEqual(status(of: attach), 0)
+        XCTAssertEqual(run(["list-clients"]).out.trimmingCharacters(in: .whitespacesAndNewlines), "")
+        // The very session recorded, now with no client, attaches as an ignore-size client.
+        let fresh = try XCTUnwrap(identity("work"))
+        _ = start(try XCTUnwrap(lineFor(fresh, recordOf(fresh))))
+        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size") })
+    }
+
     func testASessionNobodyHasAttachedIsNotConnected() throws {
         run(["new-session", "-d", "-s", "work", "sleep 300"])
         let idle = try XCTUnwrap(identity("work"))

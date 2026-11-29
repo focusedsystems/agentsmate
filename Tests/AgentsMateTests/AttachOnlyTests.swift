@@ -50,9 +50,9 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7; x", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a b", id: "$7", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 0))
-        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\ny\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\n")?.serverPID, 55)
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\nx\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\n"), "two sessions of one name are ambiguous")
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\n"), "never part of a name")
+        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\t120\t30\ny\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\t120\t30\n")?.serverPID, 55)
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\t120\t30\nx\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\t120\t30\n"), "two sessions of one name are ambiguous")
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\t120\t30\n"), "never part of a name")
     }
 
     func testTheLineChecksTheIdThenAttachesByIdWithBothKindsOfDashFInTheRightPlace() {
@@ -102,6 +102,32 @@ final class AttachOnlyTests: XCTestCase {
         let q = AttachOnly.identityQuery(name: "x", host: "far", thisMac: ["h"])
         XCTAssertTrue(q?.arguments.last?.contains("/opt/homebrew/bin/tmux") ?? false)
         XCTAssertTrue(q?.arguments.contains("StrictHostKeyChecking=yes") ?? false)
+    }
+
+    private func recordOf(_ i: AttachOnly.TmuxIdentity) -> OpenLaneBoard.SessionRecord {
+        OpenLaneBoard.SessionRecord(id: i.id, created: i.created, serverPID: i.serverPID, serverStart: i.serverStart, columns: 120, rows: 30)!
+    }
+
+    func testASessionWithNoClientConnectsOnlyWhenEveryRecordedFieldStillMatches() {
+        let idle = AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 0)!
+        let rec = recordOf(idle)
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"], recorded: rec) else { return XCTFail("match") }
+        XCTAssertFalse(line.contains("session_attached"), "no client is needed")
+        XCTAssertTrue(line.contains("#{==:#{pid},4242}") && line.contains("#{==:#{start_time},1799999000}") && line.contains("#{==:#{session_created},1800000000}"))
+        func click(_ r: OpenLaneBoard.SessionRecord?, _ why: String) {
+            guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"], recorded: r) else { return XCTFail(why) }
+        }
+        click(nil, "a lane never had open in this app, or a board from before the field")
+        var other = rec; other.id = "$8"; click(other, "id changed: a recreated session")
+        other = rec; other.created += 1; click(other, "created changed: a recreated session with the same name")
+        other = rec; other.serverPID += 1; click(other, "a restarted server")
+        other = rec; other.serverStart += 1; click(other, "a restarted server, same pid")
+        // With a client attached the record is not needed.
+        let viewed = AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 1)!
+        guard case .attach(let withClient) = AttachOnly.plan(kind: "tmux", host: "h", identity: viewed, thisMac: ["h"]) else { return XCTFail() }
+        XCTAssertTrue(withClient.contains("#{>:#{session_attached},0}"))
+        XCTAssertEqual(AttachOnly.windowSize(identity: idle, recorded: rec)?.columns, 120)
+        XCTAssertEqual(AttachOnly.windowSize(identity: idle, recorded: rec)?.rows, 31, "one more than the window, for the status line")
     }
 
     func testASessionNobodyHasAttachedIsNotConnectedAutomatically() {
