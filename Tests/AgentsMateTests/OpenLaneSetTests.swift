@@ -45,13 +45,26 @@ final class OpenLaneSetTests: XCTestCase {
         XCTAssertEqual(b.set.merged(with: a.set).entry(laneKey("x"))?.state, .closed)
     }
 
-    func testSimultaneousOpenAndCloseTieGoesToClose() {
+    func testAnOpenThatTheCloserNeverSawIsNotEndedByIt() {
         let k = laneKey("x")
-        let open = OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 5, actor: "zzz"), at: 1)
-        let close = OpenLaneEntry(key: k, state: .closed, stamp: .init(counter: 5, actor: "aaa"), at: 1)
+        // The laptop opened while offline (counter 2); the desktop's close (counter 9) was made without seeing it.
+        let open = OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 2, actor: "laptop"), at: 1)
+        let close = OpenLaneEntry(key: k, state: .closed, stamp: .init(counter: 9, actor: "desk"), at: 1, seen: ["desk": 8])
         let a = OpenLaneSet(entries: [open]), b = OpenLaneSet(entries: [close])
-        XCTAssertEqual(a.merged(with: b).entry(k)?.state, .closed)
-        XCTAssertEqual(b.merged(with: a).entry(k)?.state, .closed)
+        XCTAssertEqual(a.merged(with: b).entry(k)?.state, .open)
+        XCTAssertEqual(b.merged(with: a).entry(k)?.state, .open)
+        XCTAssertEqual(a.merged(with: b).openKeys, [k])
+    }
+
+    func testACloseThatSawTheOpenEndsItWhateverTheCounters() {
+        let k = laneKey("x")
+        let open = OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 2, actor: "laptop"), at: 1)
+        let close = OpenLaneEntry(key: k, state: .closed, stamp: .init(counter: 3, actor: "desk"), at: 1, seen: ["laptop": 2])
+        XCTAssertEqual(OpenLaneSet(entries: [open]).merged(with: OpenLaneSet(entries: [close])).entry(k)?.state, .closed)
+        XCTAssertEqual(OpenLaneSet(entries: [close]).merged(with: OpenLaneSet(entries: [open])).entry(k)?.state, .closed)
+        // A later open by the same Mac is a new open: the old close had not seen it.
+        let reopened = OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 7, actor: "laptop"), at: 2)
+        XCTAssertEqual(OpenLaneSet(entries: [reopened, close]).entry(k)?.state, .open)
     }
 
     func testSameStateSameCounterTieGoesToTheLargerActor() {
@@ -60,6 +73,7 @@ final class OpenLaneSetTests: XCTestCase {
         let two = OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 5, actor: "bbb"), at: 1)
         XCTAssertEqual(OpenLaneSet(entries: [one]).merged(with: OpenLaneSet(entries: [two])).entry(k)?.stamp.actor, "bbb")
         XCTAssertEqual(OpenLaneSet(entries: [two]).merged(with: OpenLaneSet(entries: [one])).entry(k)?.stamp.actor, "bbb")
+        XCTAssertEqual(OpenLaneSet(entries: [one]).merged(with: OpenLaneSet(entries: [two])).count, 2, "one record per actor")
     }
 
     func testAWallClockInThePastOrFutureDecidesNothing() {
@@ -99,17 +113,73 @@ final class OpenLaneSetTests: XCTestCase {
         var laptop = replica("laptop"), desk = replica("desk")
         laptop.recordOpen(laneKey("x"), now: t0)
         desk.merge(remote: laptop.set)
+        laptop.merge(remote: desk.set)           // the laptop has been through the hub: it knows the hub's counters
         let stale = laptop
-        desk.recordClose(laneKey("x"), now: t0)
-        var hub = desk.set
-        hub = hub.compacted(now: at(60))
-        XCTAssertNil(hub.entry(laneKey("x")), "the old close was forgotten")
+        desk.recordClose(laneKey("x"), now: t0)  // the desktop saw the open, so this close covers it
+        XCTAssertEqual(desk.set.entry(laneKey("x"))?.state, .closed)
+        let hub = desk.set.compacted(now: at(60))
+        XCTAssertTrue(hub.records(for: laneKey("x")).isEmpty, "the old close and the open it covered were forgotten together")
         XCTAssertGreaterThan(hub.floor, 0)
         var back = stale
         back.merge(remote: hub)
-        XCTAssertNil(back.set.entry(laneKey("x")), "the stale open is dropped, not revived")
-        XCTAssertTrue(back.set.openKeys.isEmpty)
-        XCTAssertEqual(stale.set.absorbing(hub).openKeys, [])
+        XCTAssertTrue(back.set.openKeys.isEmpty, "the stale open is dropped, not revived")
+        XCTAssertEqual(stale.set.absorbing(hub, syncedCounter: stale.syncedCounter).openKeys, [])
+    }
+
+    func testAnOpenMadeOfflineSinceTheLastSyncIsKeptWhateverTheFloor() {
+        var laptop = replica("laptop"), desk = replica("desk")
+        desk.recordOpen(laneKey("old"), now: t0); desk.recordClose(laneKey("old"), now: t0)
+        laptop.merge(remote: desk.set)
+        laptop.recordOpen(laneKey("new"), now: at(1))            // offline, after the last sync
+        let hub = desk.set.compacted(now: at(60))                // the hub's floor has risen past the laptop's counter
+        laptop.merge(remote: hub)
+        XCTAssertEqual(laptop.set.openKeys, [laneKey("new")])
+    }
+
+    func testAnOpenMadeOnAMacThatWasOfflineIsNotUndoneByAnOlderCloseFromTheOtherMac() {
+        var laptop = replica("laptop"), desk = replica("desk")
+        desk.recordOpen(laneKey("x"), now: t0)
+        laptop.merge(remote: desk.set)
+        // The laptop goes offline. The desktop closes and reopens and closes again, raising its counters well above the laptop's.
+        for _ in 0..<5 { desk.recordClose(laneKey("x"), now: t0); desk.recordOpen(laneKey("x"), now: t0) }
+        desk.recordClose(laneKey("x"), now: t0)
+        // Rod opens the lane on the offline laptop: its counter is far lower than the desktop's close.
+        laptop.recordClose(laneKey("x"), now: t0)  // (the laptop had it open from the desktop; it closes and reopens here)
+        laptop.recordOpen(laneKey("x"), now: t0)
+        XCTAssertLessThan(laptop.set.entry(laneKey("x"))!.stamp.counter, desk.set.entry(laneKey("x"))!.stamp.counter)
+        laptop.merge(remote: desk.set)
+        XCTAssertEqual(laptop.set.entry(laneKey("x"))?.state, .open, "the open Rod made here stands")
+        XCTAssertTrue(laptop.catchUp(rows: [OpenLaneRow(key: laneKey("x"), laneID: "X", isAttached: true)], canSwitchSelection: true).actions.isEmpty,
+                      "so the catch-up does not close the view he just opened")
+        desk.merge(remote: laptop.set)
+        XCTAssertEqual(desk.set.entry(laneKey("x"))?.state, .open)
+        // A close made after seeing that open does end it.
+        desk.recordClose(laneKey("x"), now: t0)
+        XCTAssertEqual(desk.set.entry(laneKey("x"))?.state, .closed)
+        laptop.merge(remote: desk.set)
+        XCTAssertEqual(laptop.set.entry(laneKey("x"))?.state, .closed)
+    }
+
+    func testACounterAtTheLimitRecordsNothingSoACloseCanNeverAlwaysWin() {
+        let k = laneKey("x")
+        let poisoned = OpenLaneSet(entries: [OpenLaneEntry(key: k, state: .closed, stamp: .init(counter: OpenLaneStamp.maximumCounter, actor: "evil"), at: 1)])
+        var r = OpenLaneReplica(actor: "laptop", set: poisoned)!
+        XCTAssertFalse(r.recordOpen(k, now: t0))
+        XCTAssertThrowsError(try OpenLaneSet.decode(try poisoned.encoded(), knownCounter: 10), "refused before it is merged") {
+            XCTAssertEqual($0 as? OpenLaneSet.ReadError, .implausibleCounter)
+        }
+        XCTAssertNoThrow(try OpenLaneSet.decode(try poisoned.encoded(), knownCounter: OpenLaneStamp.maximumCounter - 5))
+        let floorHigh = try? OpenLaneSet(floor: 1 << 49).encoded()
+        XCTAssertThrowsError(try OpenLaneSet.decode(floorHigh!, knownCounter: 100))
+        let buggy = OpenLaneSet(entries: [OpenLaneEntry(key: k, state: .open, stamp: .init(counter: 100 + OpenLaneStamp.maximumJump + 1, actor: "d"), at: 1)])
+        XCTAssertThrowsError(try OpenLaneSet.decode(try buggy.encoded(), knownCounter: 100))
+    }
+
+    func testARecordWithNoTimeIsRefusedAndNeverForgottenByAge() throws {
+        let json = """
+        {"version":1,"entries":[{"key":{"kind":"tmux","host":"h","session":"x"},"state":"closed","counter":2,"actor":"d"}]}
+        """
+        XCTAssertTrue(try OpenLaneSet.decode(Data(json.utf8)).entries.isEmpty)
     }
 
     func testAnOpenLaneIsNeverForgottenByAge() {

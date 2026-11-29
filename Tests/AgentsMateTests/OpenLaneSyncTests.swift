@@ -5,10 +5,11 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
 /// The hub's file, in memory, with faults a test can switch on.
 final class FakeHub: OpenLaneTransport, @unchecked Sendable {
-    private let lock = NSLock()
+    let lock = NSLock()
     var data: Data?
     var unreachable = false
     var conflictsToInject = 0
+    var aside: [Data] = []
     private(set) var writes = 0
     private(set) var reads = 0
 
@@ -26,6 +27,18 @@ final class FakeHub: OpenLaneTransport, @unchecked Sendable {
         guard data == expected else { return false }
         data = new
         writes += 1
+        return true
+    }
+}
+
+extension FakeHub {
+    func setAside(expected: Data?) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if unreachable { throw OpenLaneStorageError(message: "unreachable") }
+        guard let current = data else { return false }
+        if let expected, current != expected { return false }
+        aside.append(current)
+        data = nil
         return true
     }
 }
@@ -114,21 +127,47 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(Set(hub.data.flatMap { try? OpenLaneSet.decode($0) }?.openKeys ?? []), [laneKey("a"), laneKey("b")])
     }
 
-    func testCorruptOversizedAndMissingFilesAreNeverReadAsEmpty() {
+    func testCorruptOversizedEmptyAndPoisonedFilesAreSetAsideNeverDeletedAndReseededAdditively() {
+        let bad: [(String, Data)] = [
+            ("corrupt", Data("{{{".utf8)),
+            ("oversized", Data(repeating: 0x20, count: OpenLaneSet.maximumBytes + 5)),
+            ("empty", Data()),
+            ("poisoned", try! OpenLaneSet(entries: [OpenLaneEntry(key: laneKey("z"), state: .closed,
+                         stamp: .init(counter: OpenLaneStamp.maximumCounter - 1, actor: "evil"), at: 1)]).encoded()),
+        ]
+        for (name, content) in bad {
+            let hub = FakeHub()
+            var desk = SimMac("desk", hub: hub)
+            desk.replica.recordOpen(laneKey("a"), now: t0)
+            hub.data = content
+            XCTAssertEqual(desk.sync(), .synced(wrote: true), name)
+            XCTAssertEqual(hub.aside, [content], "\(name): the bad file was kept, not deleted")
+            XCTAssertEqual(try? hub.data.map { try OpenLaneSet.decode($0) }?.openKeys, [laneKey("a")], "\(name): reseeded from this Mac's set")
+            // Another Mac then adds its own to the reseeded file without dropping anyone's.
+            var laptop = SimMac("laptop", hub: hub)
+            laptop.replica.recordOpen(laneKey("b"), now: t0)
+            laptop.sync(); desk.sync()
+            XCTAssertEqual(Set(desk.replica.set.openKeys), [laneKey("a"), laneKey("b")], name)
+        }
+    }
+
+    func testAMissingFileIsCreatedFromWhatThisMacRecordedAndAnUnreachableOneKeepsTheLastGoodCopy() {
+        let hub = FakeHub()
+        var desk = SimMac("desk", hub: hub)
+        desk.replica.recordOpen(laneKey("a"), now: t0)
+        XCTAssertEqual(desk.sync(), .synced(wrote: true))
+        hub.unreachable = true
+        if case .offline = desk.sync() {} else { XCTFail("unreachable") }
+        XCTAssertEqual(desk.replica.set.openKeys, [laneKey("a")])
+    }
+
+    func testASetAsideThatCannotBeDoneBecauseTheFileChangedIsTriedAgainNotOverwritten() {
         let hub = FakeHub()
         var desk = SimMac("desk", hub: hub)
         desk.replica.recordOpen(laneKey("a"), now: t0)
         hub.data = Data("{{{".utf8)
-        if case .unreadable = desk.sync() {} else { XCTFail("corrupt") }
-        XCTAssertEqual(hub.data, Data("{{{".utf8), "a corrupt file is left alone, not overwritten")
-        XCTAssertEqual(desk.replica.set.openKeys, [laneKey("a")])
-        hub.data = Data(repeating: 0x20, count: OpenLaneSet.maximumBytes + 5)
-        if case .unreadable = desk.sync() {} else { XCTFail("oversized") }
-        hub.data = nil
-        XCTAssertEqual(desk.sync(), .synced(wrote: true), "a missing file is created from what this Mac recorded")
-        hub.unreachable = true
-        if case .offline = desk.sync() {} else { XCTFail("unreachable") }
-        XCTAssertEqual(desk.replica.set.openKeys, [laneKey("a")], "the last good copy stands")
+        XCTAssertEqual(desk.sync(), .synced(wrote: true))
+        XCTAssertEqual(hub.aside.count, 1)
     }
 
     func testACrashBetweenRecordAndPublishLosesNothing() {
@@ -140,7 +179,7 @@ final class OpenLaneSyncTests: XCTestCase {
         desk.relaunch()                      // SIGKILL before any sync
         XCTAssertTrue(desk.replica.unpublished)
         desk.sync()
-        XCTAssertEqual(try? hub.data.map(OpenLaneSet.decode)?.openKeys, [laneKey("a")])
+        XCTAssertEqual(try? hub.data.map { try OpenLaneSet.decode($0) }?.openKeys, [laneKey("a")])
     }
 
     func testAKilledMacBeforeAnySaveRecordsNothingAndPublishesNothing() {
@@ -181,7 +220,7 @@ final class OpenLaneSyncTests: XCTestCase {
         var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
         desk.replica.recordOpen(laneKey("a"), now: t0); desk.sync()
         // The laptop still runs a version with no open set: it never touches the file.
-        XCTAssertEqual(try? hub.data.map(OpenLaneSet.decode)?.openKeys, [laneKey("a")])
+        XCTAssertEqual(try? hub.data.map { try OpenLaneSet.decode($0) }?.openKeys, [laneKey("a")])
         laptop.sync()
         XCTAssertEqual(laptop.replica.set.openKeys, [laneKey("a")])
     }
@@ -193,7 +232,7 @@ final class OpenLaneSyncTests: XCTestCase {
         desk.replica.recordClose(laneKey("a"), now: t0); desk.sync()
         let later = t0.addingTimeInterval(90 * 86_400)
         desk.sync(later)                      // the old close is forgotten
-        XCTAssertNil(try? hub.data.map(OpenLaneSet.decode)?.entry(laneKey("a")))
+        XCTAssertNil(try? hub.data.map { try OpenLaneSet.decode($0) }?.entry(laneKey("a")))
         laptop.sync(later)
         XCTAssertTrue(laptop.replica.set.openKeys.isEmpty)
         desk.sync(later)
@@ -350,26 +389,33 @@ final class OpenLaneSyncTests: XCTestCase {
     func testTheSSHCommandsAreFixedTextWithOnlyValidatedWords() throws {
         let t = SSHOpenLaneTransport(hub: "hub-mac", appID: "ca.example.app")
         XCTAssertTrue(t.isUsable)
-        XCTAssertEqual(t.readCommand, "if [ -f ~/.local/state/agentsmate/ca.example.app/open-lanes.v1.json ]; then cat ~/.local/state/agentsmate/ca.example.app/open-lanes.v1.json; fi")
-        let command = t.writeCommand(expected: Data("abc".utf8))
+        XCTAssertTrue(t.readCommand.contains("printf 'F\\n'; cat ~/.local/state/agentsmate/ca.example.app/open-lanes.v1.json"), "an empty file is told from none")
+        let aside = t.setAsideCommand(expected: Data("abc".utf8))
+        XCTAssertTrue(aside.contains(".bad-") && !aside.contains("rm -f ~/.local/state/agentsmate/ca.example.app/open-lanes.v1.json "), "moved, not removed")
+        let command = t.writeCommand(expected: Data("abc".utf8), replacement: Data("new".utf8))
         XCTAssertTrue(command.contains("umask 077"))
         XCTAssertTrue(command.contains("chmod 700"))
         XCTAssertTrue(command.contains("mkdir "), "a lock directory")
+        XCTAssertTrue(command.contains("wc -c") && command.contains("'3'"), "the byte count is checked before the rename")
+        XCTAssertTrue(command.contains(SHA256Hex.digest(Data("new".utf8))), "and the digest of what was sent")
+        XCTAssertTrue(command.contains("rm -f") && command.contains("exit 5"), "a short file is removed, never installed")
         XCTAssertTrue(command.contains(SHA256Hex.digest(Data("abc".utf8))))
-        XCTAssertTrue(t.writeCommand(expected: nil).contains("'none'"))
+        XCTAssertTrue(t.writeCommand(expected: nil, replacement: Data("new".utf8)).contains("'none'"))
         XCTAssertEqual(SHA256Hex.digest(Data("abc".utf8)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         XCTAssertFalse(SSHOpenLaneTransport(hub: "-oProxyCommand=x", appID: "a").isUsable)
         XCTAssertFalse(SSHOpenLaneTransport(hub: "hub", appID: "a b;rm").isUsable)
         XCTAssertThrowsError(try SSHOpenLaneTransport(hub: "hub;x", appID: "a").read())
         let args = t.arguments("x")
         for needle in ["ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "ControlMaster=no", "ControlPath=none",
-                       "PermitLocalCommand=no", "RemoteCommand=none", "BatchMode=yes", "ConnectTimeout=5"] {
+                       "PermitLocalCommand=no", "RemoteCommand=none", "BatchMode=yes", "ConnectTimeout=5",
+                       "StrictHostKeyChecking=yes", "ServerAliveInterval=5", "ServerAliveCountMax=2"] {
             XCTAssertTrue(args.contains(needle), needle)
         }
         XCTAssertTrue(args.contains("-a") && args.contains("-x"))
         XCTAssertEqual(t.arguments("x").suffix(3), ["--", "hub-mac", "x"])
     }
 
+    @MainActor
     func testTheSwitchesAreOffByDefault() {
         XCTAssertFalse(OpenLaneSync.recordingEnabled)
         XCTAssertFalse(OpenLaneSync.automaticOpeningEnabled)

@@ -3,17 +3,18 @@ import Foundation
 /// The package-level switches for sharing which lanes are open. Both are off
 /// until the whole path (record, merge, attach, apply) has passed its tests;
 /// nothing in the package reads the open set unless they are on.
+@MainActor
 public enum OpenLaneSync {
     /// Whether an app records the lanes Rod opens, closes and selects into
     /// the shared open set. Recording changes no lane and starts nothing.
-    nonisolated(unsafe) public static var recordingEnabled = false
+    public static var recordingEnabled = false
     /// Whether a catch-up may attach a lane because another Mac has it open.
     /// Off, the open set is never turned into an attach, whatever it holds.
-    nonisolated(unsafe) public static var automaticOpeningEnabled = false
+    public static var automaticOpeningEnabled = false
     /// The backend kinds an automatic open may attach: only a kind whose
     /// attach is proven never to start, resume or respawn a session
     /// (see ``AttachOnly``).
-    nonisolated(unsafe) public static var automaticKinds: Set<String> = []
+    public static var automaticKinds: Set<String> = []
 }
 
 /// A JSON value, kept as read so a field this version does not know survives
@@ -127,6 +128,8 @@ public struct OpenLaneStamp: Hashable, Codable, Sendable {
     }
 
     public static let maximumCounter: UInt64 = 1 << 50
+    /// How far above what a Mac already knows a counter in a file it reads may be.
+    public static let maximumJump: UInt64 = 1 << 20
 }
 
 /// One record: a lane is open in some Mac's terminal, or was closed there.
@@ -138,14 +141,19 @@ public struct OpenLaneEntry: Equatable, Codable, Sendable {
     /// Seconds since 1970 when it was made. Only tells when a tombstone is
     /// old enough to forget; it never orders changes.
     public var at: Int64
+    /// For each actor, the highest counter this actor had seen from it when it
+    /// made this record. A close covers an open only if it had seen that open.
+    public var seen: [String: UInt64]
     /// Fields a newer version wrote, kept as they were.
     public var extra: [String: JSONValue]
 
-    public init(key: OpenLaneKey, state: State, stamp: OpenLaneStamp, at: Int64, extra: [String: JSONValue] = [:]) {
-        self.key = key; self.state = state; self.stamp = stamp; self.at = at; self.extra = extra
+    public init(key: OpenLaneKey, state: State, stamp: OpenLaneStamp, at: Int64, seen: [String: UInt64] = [:],
+                extra: [String: JSONValue] = [:]) {
+        self.key = key; self.state = state; self.stamp = stamp; self.at = at; self.seen = seen; self.extra = extra
     }
 
-    /// Whether `self` beats `other`: counter, then closed over open, then actor.
+    /// Whether `self` replaces `other` for the same lane and actor: the higher
+    /// counter, then closed over open, then the later time.
     func beats(_ other: OpenLaneEntry) -> Bool {
         if stamp.counter != other.stamp.counter { return stamp.counter > other.stamp.counter }
         if state != other.state { return state == .closed }
@@ -153,7 +161,14 @@ public struct OpenLaneEntry: Equatable, Codable, Sendable {
         return at > other.at
     }
 
-    private static let known: Set<String> = ["key", "state", "counter", "actor", "at"]
+    /// Whether this close had seen `open` (so it was made after it, as this
+    /// close's actor knew things): a close that had not seen an open does not end it.
+    func covers(_ open: OpenLaneEntry) -> Bool {
+        state == .closed && open.state == .open && (seen[open.stamp.actor] ?? 0) >= open.stamp.counter
+            && stamp.counter > open.stamp.counter
+    }
+
+    private static let known: Set<String> = ["key", "state", "counter", "actor", "at", "seen"]
     private struct AnyKey: CodingKey {
         var stringValue: String; var intValue: Int? { nil }
         init(_ s: String) { stringValue = s }
@@ -174,7 +189,14 @@ public struct OpenLaneEntry: Equatable, Codable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: AnyKey("counter"), in: c, debugDescription: "stamp")
         }
         stamp = OpenLaneStamp(counter: counter, actor: actor)
-        at = try c.decodeIfPresent(Int64.self, forKey: AnyKey("at")) ?? 0
+        let at = try c.decodeIfPresent(Int64.self, forKey: AnyKey("at")) ?? 0
+        guard at > 0 else { throw DecodingError.dataCorruptedError(forKey: AnyKey("at"), in: c, debugDescription: "no time") }
+        self.at = at
+        let rawSeen = try c.decodeIfPresent([String: UInt64].self, forKey: AnyKey("seen")) ?? [:]
+        guard rawSeen.count <= 16, rawSeen.allSatisfy({ OpenLaneKey.isValidActor($0.key) && $0.value <= OpenLaneStamp.maximumCounter }) else {
+            throw DecodingError.dataCorruptedError(forKey: AnyKey("seen"), in: c, debugDescription: "seen")
+        }
+        seen = rawSeen
         var extra: [String: JSONValue] = [:]
         for k in c.allKeys where !Self.known.contains(k.stringValue) { extra[k.stringValue] = try c.decode(JSONValue.self, forKey: k) }
         self.extra = extra
@@ -188,6 +210,7 @@ public struct OpenLaneEntry: Equatable, Codable, Sendable {
         try c.encode(stamp.counter, forKey: AnyKey("counter"))
         try c.encode(stamp.actor, forKey: AnyKey("actor"))
         try c.encode(at, forKey: AnyKey("at"))
+        if !seen.isEmpty { try c.encode(seen, forKey: AnyKey("seen")) }
     }
 }
 
