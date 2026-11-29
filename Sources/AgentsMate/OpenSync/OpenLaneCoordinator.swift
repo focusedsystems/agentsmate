@@ -96,6 +96,7 @@ public final class OpenLaneCoordinator {
     private struct Authorisation { var key: OpenLaneKey; var n: UInt64 }
     private weak var host: (any OpenLaneHost)?
     private let runner: AttachRunner
+    private let probe: any SessionProbe
     private let readIO: @Sendable () async -> OpenLaneBoard?
     private var knownIdentity: [String: AttachOnly.TmuxIdentity] = [:]
     private var launched: [String: (attempt: AttachAttempt, operation: OpenLaneOperation, n: UInt64)] = [:]
@@ -124,6 +125,7 @@ public final class OpenLaneCoordinator {
         self.host = host; self.replica = replica; self.thisMac = thisMac
         self.now = now; self.persist = persist; self.syncIO = syncIO
         self.readIO = readIO
+        self.probe = probe
         self.runner = AttachRunner(probe: probe, launcher: NeverLaunches())
     }
 
@@ -423,7 +425,9 @@ public final class OpenLaneCoordinator {
     /// since it was read) and the launch is started.
     private func connect(_ attempt: AttachAttempt, _ target: AttachRunner.Target) async -> AttachResult {
         guard isAuthorised(attempt) else { return .cancelled }
-        let prepared = await runner.prepare(target, thisMac: thisMac)
+        // For a session on the hub's own host one reply answers both the session and the board.
+        let combined = await probe.livenessAndBoard(kind: target.kind, host: target.host, session: target.session)
+        let prepared = await runner.prepare(target, thisMac: thisMac, answer: combined?.liveness)
         guard !Task.isCancelled, isAuthorised(attempt) else { return .cancelled }
         switch prepared {
         case .cancelled: return .cancelled
@@ -431,7 +435,8 @@ public final class OpenLaneCoordinator {
         case .sessionGone: return .sessionGone
         case .ready(let line, let identity):
             // A missing or failed copy is a click, not an attach.
-            guard let fresh = await readIO() else { return .failed }
+            let fresh: OpenLaneBoard
+            if let combined { fresh = combined.board } else if let read = await readIO() { fresh = read } else { return .failed }
             guard !Task.isCancelled else { return .cancelled }
             replica.absorb(fresh)
             lastSyncOK = now()

@@ -632,3 +632,49 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(p.deskHost.publishes, 1, "one publish for the whole catch-up, not one per lane")
     }
 }
+
+@MainActor
+final class OpenLaneCoordinatorCombinedTests: XCTestCase {
+    /// A probe that answers both halves in one reply, and counts how often the hub was read separately.
+    struct Combined: SessionProbe {
+        var hub: SharedHub
+        func liveness(kind: String, host: String, session: String) async -> SessionLiveness { .unknown }
+        func livenessAndBoard(kind: String, host: String, session: String) async -> CombinedAnswer? {
+            guard let board = await hub.read() else { return nil }
+            return CombinedAnswer(liveness: .live(AttachOnly.TmuxIdentity(name: session, id: "$1", created: 1_800_000_000)!), board: board)
+        }
+    }
+
+    override func setUp() {
+        OpenLaneSync.recordingEnabled = true; OpenLaneSync.automaticOpeningEnabled = true; OpenLaneSync.automaticKinds = ["tmux"]
+    }
+    override func tearDown() {
+        OpenLaneSync.recordingEnabled = false; OpenLaneSync.automaticOpeningEnabled = false; OpenLaneSync.automaticKinds = []
+    }
+
+    func testOneReplyAnswersTheSessionAndTheBoardAndTheAttachStillNeedsBoth() async {
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        let k = laneKey("a")
+        deskHost.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: true)]
+        laptopHost.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: false)]
+        let clock = TestClock()
+        func mac(_ actor: String, _ host: FakeHost, _ probe: any SessionProbe) -> OpenLaneCoordinator {
+            OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: actor)!, probe: probe, thisMac: ["hub-mac"], now: { clock.now },
+                                readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        }
+        let desk = mac("desk", deskHost, FakeProbe(answers: [:]))
+        desk.personOpened("L-a"); await desk.waitUntilIdle()
+        let readsBefore = hub.transport.reads
+        let laptop = mac("laptop", laptopHost, Combined(hub: hub))
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertEqual(laptopHost.attached, ["L-a"])
+        // One read for the sync, one for the attempt (a single reply for both halves, not two calls), and one
+        // after the attach to look for a newer close.
+        XCTAssertEqual(hub.transport.reads - readsBefore, 3)
+        // Half missing: the hub cannot be read for the combined reply, so nothing attaches.
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        hub.transport.unreachable = true
+        laptop.catchUp(); await laptop.waitUntilIdle()
+        XCTAssertTrue(laptopHost.attached.isEmpty)
+    }
+}
