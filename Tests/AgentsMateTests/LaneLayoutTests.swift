@@ -74,7 +74,7 @@ final class LaneNamingTests: XCTestCase {
     func testTitleTaskStripsGlyphsAndIgnoresShellTitles() {
         XCTAssertEqual(TerminalTitle.task(from: "⠋ Fix the login bug"), "Fix the login bug")
         XCTAssertEqual(TerminalTitle.task(from: "✳ Review PR"), "Review PR")
-        XCTAssertNil(TerminalTitle.task(from: "rod@mac: ~/src"))
+        XCTAssertNil(TerminalTitle.task(from: "user@mac: ~/src"))
         XCTAssertNil(TerminalTitle.task(from: "zsh"))
         XCTAssertNil(TerminalTitle.task(from: "✳"))
     }
