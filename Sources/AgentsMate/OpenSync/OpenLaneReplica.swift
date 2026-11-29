@@ -26,20 +26,36 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// The file's id and the highest revision this Mac has read, to tell a file that went backwards or was replaced.
     public private(set) var knownEpoch: String?
     public private(set) var knownRevision: UInt64
+    /// Set when the hub's file was replaced or went missing: this Mac's open lanes are added to the new file once it can be written.
+    public private(set) var needsSeed: Bool
+    /// Counts replacements and losses of the file, so a result computed on a copy can be told from a continuation.
+    public private(set) var lineage: UInt64
 
     public init?(actor: String, board: OpenLaneBoard = OpenLaneBoard(), queue: [Action] = [], confirmed: [String: UInt64] = [:],
-                 appliedSelectionN: UInt64? = nil, contacted: Bool = false, knownEpoch: String? = nil, knownRevision: UInt64 = 0) {
+                 appliedSelectionN: UInt64? = nil, contacted: Bool = false, knownEpoch: String? = nil, knownRevision: UInt64 = 0,
+                 needsSeed: Bool = false) {
         guard OpenLaneKey.isValidActor(actor) else { return nil }
         self.installID = actor
         self.board = board; self.queue = queue; self.confirmed = confirmed
         self.appliedSelectionN = appliedSelectionN; self.contacted = contacted
         self.lastActionID = queue.map(\.id).max() ?? 0
         self.knownEpoch = knownEpoch; self.knownRevision = knownRevision
+        self.needsSeed = needsSeed; self.lineage = 0
+    }
+
+    /// Every change to the fields that must move together goes through here, and each caller names every one of them,
+    /// so a new transition cannot update some and forget the others.
+    private mutating func set(board: OpenLaneBoard, confirmed: [String: UInt64], queue: [Action], appliedSelectionN: UInt64?,
+                              contacted: Bool, knownEpoch: String?, knownRevision: UInt64, needsSeed: Bool, lineage: UInt64) {
+        self.board = board; self.confirmed = confirmed; self.queue = queue; self.appliedSelectionN = appliedSelectionN
+        self.contacted = contacted; self.knownEpoch = knownEpoch; self.knownRevision = knownRevision
+        self.needsSeed = needsSeed; self.lineage = lineage
     }
 
     private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil) {
         lastActionID &+= 1
-        queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session))
+        let isFileBound = kind == .close || kind == .select
+        queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session, epoch: isFileBound ? board.epoch : nil))
     }
 
     public var unpublished: Bool { !queue.isEmpty }
@@ -98,24 +114,27 @@ public struct OpenLaneReplica: Equatable, Sendable {
 
     /// Take the board just read as the hub's truth. Nothing here is dropped: the queue stays until the hub has it.
     public mutating func absorb(_ hub: OpenLaneBoard) {
-        board = hub
-        contacted = true
-        if let epoch = hub.epoch { knownEpoch = epoch }
-        knownRevision = max(knownRevision, hub.revision)
-        for lane in hub.lanes.values { confirmed[lane.key.canonical] = lane.n }
+        var seen = confirmed
+        for lane in hub.lanes.values { seen[lane.key.canonical] = lane.n }
+        // Actions made against a file that had no id belong to the same file once another Mac gave it one.
+        var carried = queue
+        if knownEpoch == nil, let epoch = hub.epoch {
+            carried = carried.map { var a = $0; if a.dependsOnFile, a.epoch == nil { a.epoch = epoch }; return a }
+        }
+        set(board: hub, confirmed: seen, queue: carried, appliedSelectionN: appliedSelectionN, contacted: true,
+            knownEpoch: hub.epoch ?? knownEpoch, knownRevision: max(knownRevision, hub.revision), needsSeed: needsSeed, lineage: lineage)
     }
 
     /// The hub holds the board written, which included the queue: it is the truth now, the queue is spent,
     /// and any selection made here is applied already.
     public mutating func confirm(written: OpenLaneBoard) {
-        if let epoch = written.epoch { knownEpoch = epoch }
-        knownRevision = max(knownRevision, written.revision)
         let ownSelection = queue.contains { $0.kind == .select } ? written.selection?.n : nil
-        board = written
-        queue = []
-        contacted = true
-        for lane in written.lanes.values { confirmed[lane.key.canonical] = lane.n }
-        if let ownSelection, ownSelection == written.revision { appliedSelectionN = ownSelection }
+        var seen = confirmed
+        for lane in written.lanes.values { seen[lane.key.canonical] = lane.n }
+        var applied = appliedSelectionN
+        if let ownSelection, ownSelection == written.revision { applied = ownSelection }
+        set(board: written, confirmed: seen, queue: [], appliedSelectionN: applied, contacted: true,
+            knownEpoch: written.epoch ?? knownEpoch, knownRevision: max(knownRevision, written.revision), needsSeed: needsSeed, lineage: lineage)
     }
 
     /// A sync that ran on a copy of this replica is done: take its result (the hub's board, what it has
@@ -125,31 +144,35 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func rebase(onto result: OpenLaneReplica, carried: [Action]) {
         let carriedIDs = Set(carried.map(\.id))
         let spent = result.queue.isEmpty || result.board.revision > board.revision
+        // The copy met another file than this replica was reading: what was queued against the old one means nothing now.
+        let replaced = result.lineage != lineage
         var remaining = queue.filter { !carriedIDs.contains($0.id) }
         let kept = Set(queue.map(\.id))
-        let board = result.board
+        let hubBoard = result.board
         if spent {
             for action in carried where action.kind == .open && !kept.contains(action.id) {
-                if let held = board.lane(action.key) {
+                if let held = hubBoard.lane(action.key) {
                     lastActionID &+= 1
-                    remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID))
+                    remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID, epoch: hubBoard.epoch))
                 }
             }
         } else {
             remaining = queue    // nothing was published: all of it is still to send
         }
-        self.board = board
-        confirmed = result.confirmed
-        appliedSelectionN = max(appliedSelectionN ?? 0, result.appliedSelectionN ?? 0)
-        contacted = result.contacted || contacted
-        queue = remaining
+        if replaced { remaining = remaining.filter { !$0.dependsOnFile || $0.epoch == hubBoard.epoch } }
+        let applied = replaced ? result.appliedSelectionN : max(appliedSelectionN ?? 0, result.appliedSelectionN ?? 0)
+        // What the copy saw is what this replica has seen: assigned, not maxed, because a replacement can lower the revision.
+        let seed = spent ? result.needsSeed : (needsSeed || result.needsSeed || (result.contacted && !contacted))
+        set(board: hubBoard, confirmed: result.confirmed, queue: remaining, appliedSelectionN: applied,
+            contacted: result.contacted || contacted, knownEpoch: result.knownEpoch, knownRevision: result.knownRevision,
+            needsSeed: seed, lineage: result.lineage)
     }
 
     /// Sharing was turned off: what the person did and had not yet sent is dropped, so it is not uploaded if sharing is
     /// turned on again later. The board last read and the lanes seen on it stay, and no view is closed for them.
     public mutating func discardUnsent() {
-        queue = []
-        confirmed = [:]
+        set(board: board, confirmed: [:], queue: [], appliedSelectionN: appliedSelectionN, contacted: contacted,
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage)
     }
 
     /// Whether `hub` is not the file this Mac has been reading: another id, or a revision lower than one already seen
@@ -161,20 +184,22 @@ public struct OpenLaneReplica: Equatable, Sendable {
     }
 
     /// The hub's file is a different one: no view is closed for what the old one listed, and this Mac starts reading afresh.
-    public mutating func hubWasReplaced() {
-        board = OpenLaneBoard()
-        confirmed = [:]
-        knownEpoch = nil
-        knownRevision = 0
-    }
+    /// What was queued against the old file's change numbers is dropped; opens are Rod's intent and stay.
+    public mutating func hubWasReplaced() { forgetFile() }
 
     /// The hub file was not there although this Mac had read one: nothing it held says a lane was
     /// closed, so no view is closed for it.
-    public mutating func hubWasMissing() {
-        board = OpenLaneBoard()
-        confirmed = [:]
-        knownEpoch = nil
-        knownRevision = 0
+    public mutating func hubWasMissing() { forgetFile() }
+
+    private mutating func forgetFile() {
+        set(board: OpenLaneBoard(), confirmed: [:], queue: queue.filter { !$0.dependsOnFile }, appliedSelectionN: nil,
+            contacted: contacted, knownEpoch: nil, knownRevision: 0, needsSeed: true, lineage: lineage &+ 1)
+    }
+
+    /// This Mac's open lanes have been added to the file (or the file did not need them).
+    public mutating func seeded() {
+        set(board: board, confirmed: confirmed, queue: queue, appliedSelectionN: appliedSelectionN, contacted: contacted,
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: false, lineage: lineage)
     }
 
     /// The view of a lane was closed here after the hub stopped listing it: it is no longer to be watched.

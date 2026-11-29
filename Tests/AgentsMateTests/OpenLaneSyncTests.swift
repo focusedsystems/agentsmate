@@ -337,10 +337,7 @@ final class OpenLaneSyncTests: XCTestCase {
 
     func testAFileRolledBackToAnOlderRevisionClosesNothingAndIsReseededFromWhatIsOpen() throws {
         var (hub, desk, laptop, x, y) = twoMacsWithTwoOpenLanes()
-        var old = OpenLaneBoard(epoch: laptop.replica.knownEpoch)
-        old.replay([.init(.open, x)])
-        let older = try OpenLaneBoard.decode(try { var b = laptop.replica.board; _ = b; return try old.encoded() }())
-        XCTAssertLessThan(older.revision, laptop.replica.knownRevision)
+        XCTAssertGreaterThan(laptop.replica.knownRevision, 1)
         hub.data = try OpenLaneBoard(revision: 1, lanes: [], epoch: laptop.replica.knownEpoch).encoded()
         laptop.sync(attached: [x, y])
         let plan = laptop.replica.catchUp(rows: rows([x, y], attached: true), canSwitchSelection: true)
@@ -404,7 +401,7 @@ final class OpenLaneSyncTests: XCTestCase {
 
     func testSelectionMovesOnceNotWhileTypingAndNotToAnUnattachedLane() {
         var hub = OpenLaneBoard()
-        hub.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))]); hub.replay([.init(.select, laneKey("b"))])
+        hub.replay([.init(.open, laneKey("a")), .init(.open, laneKey("b"))]); hub.replay([.init(.select, laneKey("b"), epoch: hub.epoch)])
         var laptop = OpenLaneReplica(actor: "laptop")!
         laptop.absorb(hub)
         let attached = rows([laneKey("a"), laneKey("b")], attached: true)
@@ -414,7 +411,7 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(laptop.catchUp(rows: attached, canSwitchSelection: true).actions, [.select(laneID: "L-b", key: laneKey("b"))])
         laptop.markSelectionApplied(hub.selection!.n)
         XCTAssertTrue(laptop.catchUp(rows: attached, canSwitchSelection: true).actions.isEmpty)
-        hub.replay([.init(.select, laneKey("a"), seenN: hub.selection!.n)])
+        hub.replay([.init(.select, laneKey("a"), seenN: hub.selection!.n, epoch: hub.epoch)])
         laptop.absorb(hub)
         XCTAssertEqual(laptop.catchUp(rows: attached, canSwitchSelection: true).actions, [.select(laneID: "L-a", key: laneKey("a"))],
                        "a newer selection is not hidden by an older one being handled")
@@ -422,7 +419,7 @@ final class OpenLaneSyncTests: XCTestCase {
 
     func testTheSelectedLaneIsAttachedFirst() {
         var hub = OpenLaneBoard()
-        hub.replay(["a", "b", "c"].map { .init(.open, laneKey($0)) }); hub.replay([.init(.select, laneKey("c"))])
+        hub.replay(["a", "b", "c"].map { .init(.open, laneKey($0)) }); hub.replay([.init(.select, laneKey("c"), epoch: hub.epoch)])
         var laptop = OpenLaneReplica(actor: "laptop")!
         laptop.absorb(hub)
         XCTAssertEqual(laptop.catchUp(rows: rows(["a", "b", "c"].map { laneKey($0) }, attached: false), canSwitchSelection: false).actions.first,

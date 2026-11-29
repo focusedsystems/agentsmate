@@ -108,17 +108,24 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         public var id: UInt64
         /// For an open or an identify: the session as seen when the lane was opened.
         public var session: SessionRecord?
-        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0, session: SessionRecord? = nil) {
-            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id; self.session = session
+        /// For a close or a selection: the id of the file whose change numbers `seenN` refers to. Such an action
+        /// applies only to that file; an open is Rod's intent and carries over to any file.
+        public var epoch: String?
+        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0, session: SessionRecord? = nil, epoch: String? = nil) {
+            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id; self.session = session; self.epoch = epoch
         }
 
-        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id, session }
+        /// Whether this action's change numbers mean anything: only a close or a selection has any.
+        public var dependsOnFile: Bool { kind == .close || kind == .select }
+
+        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id, session, epoch }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             kind = try c.decode(Kind.self, forKey: .kind); key = try c.decode(OpenLaneKey.self, forKey: .key)
             seenN = try c.decodeIfPresent(UInt64.self, forKey: .seenN) ?? 0
             id = try c.decodeIfPresent(UInt64.self, forKey: .id) ?? 0
             session = try? c.decodeIfPresent(SessionRecord.self, forKey: .session)
+            epoch = try? c.decodeIfPresent(String.self, forKey: .epoch)
         }
     }
 
@@ -168,6 +175,8 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         var changed = false
         for action in actions {
             let slot = action.key.canonical
+            // A close or selection names a change number of one file: from another file it could hit an unrelated lane.
+            if action.dependsOnFile, action.epoch != epoch { continue }
             switch action.kind {
             case .open:
                 if lanes[slot] == nil, lanes.count < Self.maximumLanes { lanes[slot] = Lane(key: action.key, n: n, session: action.session); changed = true }
