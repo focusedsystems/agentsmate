@@ -20,6 +20,11 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
     /// What the Mac that had a tmux lane open saw of its session: only ids, times and numbers. A later automatic
     /// attach with no client is allowed only while every one of them still matches (see ``AttachOnly``).
     public struct SessionRecord: Equatable, Codable, Sendable {
+        /// The one range a terminal's columns or rows may have, wherever one is read.
+        public static let dimensionRange = 1...1000
+        /// `value` when it is a usable dimension, else nil: out of range means no size, never a guess.
+        public static func dimension(_ value: Int?) -> Int? { value.flatMap { dimensionRange.contains($0) ? $0 : nil } }
+
         public var id: String
         public var created: Int64
         public var serverPID: Int64
@@ -29,8 +34,8 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
 
         public init?(id: String, created: Int64, serverPID: Int64, serverStart: Int64, columns: Int? = nil, rows: Int? = nil) {
             guard id.hasPrefix("$"), id.count > 1, id.count <= 12, id.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }),
-                  created > 0, serverPID > 1, serverStart > 0, (columns ?? 1) > 0, (columns ?? 1) <= 1000,
-                  (rows ?? 1) > 0, (rows ?? 1) <= 1000 else { return nil }
+                  created > 0, serverPID > 1, serverStart > 0,
+                  columns == nil || Self.dimension(columns) != nil, rows == nil || Self.dimension(rows) != nil else { return nil }
             self.id = id; self.created = created; self.serverPID = serverPID; self.serverStart = serverStart
             self.columns = columns; self.rows = rows
         }
@@ -145,6 +150,8 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
     /// - A selection applies only if the selection has not changed since the Mac saw it.
     @discardableResult
     public mutating func replay(_ actions: [Action]) -> Bool {
+        // At the limit nothing more is written: a revision can never wrap or reach a number a file may not hold.
+        guard revision < Self.maximumRevision else { return false }
         let n = revision + 1
         var changed = false
         for action in actions {
