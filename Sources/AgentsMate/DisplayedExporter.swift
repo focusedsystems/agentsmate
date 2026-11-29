@@ -172,7 +172,7 @@ extension AgentLaneStore {
             selected: !isHomeShown && selectedID == lane.id, isParallel: parallel,
             isTopLevel: !(nested && parallel), collapsed: collapsed, column: column,
             ownerApp: ownerApp(of: session), sessionTitle: session.subtitle,
-            hostKind: badges.hostKind.rawValue, runKind: badges.runKind.rawValue,
+            hostKind: badges.hostKind == .unknown || badges.hostBasis != .confirmed ? nil : badges.hostKind.rawValue, runKind: badges.runKind.rawValue,
             statusHost: session.remoteStatus?.host, statusAt: session.remoteStatus?.at,
             runsOn: marker?.hostName, runsOnKind: marker?.kind.rawValue, meantFor: marker?.meantFor)
     }

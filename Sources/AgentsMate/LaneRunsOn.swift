@@ -86,9 +86,12 @@ struct LaneRunsOnChip: View {
 }
 
 extension AgentLaneStore {
-    /// The marker for a lane's row and terminal header.
+    /// The marker for the export: only a confirmed place. Nothing is
+    /// inferred from a configured host, from this Mac's own name, or from
+    /// the lane's registry host.
     func laneRunsOn(for lane: AgentLane) -> LaneRunsOn? {
         let badges = laneBadges(for: lane)
+        guard badges.hostBasis == .confirmed else { return nil }
         let registry = listingHosts ?? configuration.hostSessions?.hosts ?? agentHosts
         let meant = registry.flatMap { lane.host ?? $0.hub?.name }
         let meantIsRunHost: Bool = {
@@ -97,7 +100,11 @@ extension AgentLaneStore {
                 ? isThisMac(LaneRunsOn.bare(meant))
                 : badges.hostName.map { LaneRunsOn.bare($0).lowercased() == LaneRunsOn.bare(meant).lowercased() } ?? true
         }()
-        return LaneRunsOn.decide(runsOn: badges.hostName, isThisMac: badges.hostKind == .local, thisMacName: liveSelfName,
-                                 isHub: registry?.isHub ?? true, meantFor: meant, meantIsRunHost: meantIsRunHost)
+        switch badges.hostKind {
+        case .unknown: return nil
+        case .local, .remote:
+            return LaneRunsOn.decide(runsOn: badges.hostName, isThisMac: badges.hostKind == .local, thisMacName: liveSelfName,
+                                     isHub: registry?.isHub ?? true, meantFor: meant, meantIsRunHost: meantIsRunHost)
+        }
     }
 }
