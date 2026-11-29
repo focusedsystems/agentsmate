@@ -107,11 +107,11 @@ final class SharedHub: @unchecked Sendable {
         guard let data = try? transport.read() else { return nil }
         return try? OpenLaneBoard.decode(data)
     }
-    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome) {
-        { [transport] replica, now, seed, canWrite in
+    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool, (any OpenLaneCache)?) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome) {
+        { [transport] replica, now, seed, canWrite, roundCache in
             await Task.detached {
                 var copy = replica
-                let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite)
+                let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite, cache: roundCache)
                 return (copy, outcome)
             }.value
         }
@@ -821,6 +821,37 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(hub.transport.writes, writesBefore, "no further write after it was turned off")
         XCTAssertNil(hub.transport.data)
+        XCTAssertTrue(c.replica.queue.isEmpty)
+    }
+
+    /// A round that started before sharing was turned off must not save its newer state over the cleared one, and the
+    /// saves the coordinator itself had queued must not either.
+    func testARoundInFlightWhenItIsTurnedOffCannotSaveOverTheClearedCache() async {
+        let hub = SharedHub(), host = FakeHost()
+        host.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: true)]
+        var board = OpenLaneBoard(); board.replay([.init(.open, laneKey("x"))])
+        hub.transport.data = try? board.encoded()
+        let base = MemoryCache()
+        let gate = OpenLaneCacheGate(base: base)
+        let clock = TestClock()
+        let c = OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]),
+                                    thisMac: ["hub-mac"], now: { clock.now }, gate: gate,
+                                    readIO: { await hub.read() }, syncIO: hub.io(cache: base))
+        let block = DispatchSemaphore(value: 0)
+        hub.transport.blockReads = block
+        c.sync()                                                // the round is held on its read
+        for _ in 0..<50 { await Task.yield() }
+        host.syncsOpenLanes = false; c.syncSettingChanged()     // advances the generation, saves the cleared state
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+        let cleared = base.snapshot
+        hub.transport.blockReads = nil
+        block.signal()
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(base.snapshot, cleared, "the round's save is refused")
+        XCTAssertEqual(base.snapshot?.contacted, false)
+        XCTAssertTrue(base.snapshot?.board.lanes.isEmpty ?? true)
         XCTAssertTrue(c.replica.queue.isEmpty)
     }
 
