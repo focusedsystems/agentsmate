@@ -63,6 +63,13 @@ public final class AgentLaneStore: ObservableObject {
         public var summaryCacheFile: URL?
         /// How each sidebar row is laid out.
         public var rowStyle: LaneRowStyle
+        /// The app's main folder. When set, the New Session menus offer to
+        /// start the default agent there at once, with no folder panel, as a
+        /// session of its own. Nil, the default, leaves the item out.
+        public var mainFolder: URL?
+        /// The name the main folder goes by in that menu item; the folder's
+        /// own name when nil.
+        public var mainFolderName: String?
 
         /// `~/Library/Caches/<bundle id>/agent-summaries.json`, or the process
         /// name in place of the bundle id when there is none.
@@ -252,7 +259,10 @@ public final class AgentLaneStore: ObservableObject {
                     agentsMateCommit: String? = nil,
                     sessionOwnerFile: URL? = Configuration.defaultSessionOwnerFile,
                     ownerAppID: String? = nil,
-                    isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)? = nil) {
+                    isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
+                    mainFolder: URL? = nil, mainFolderName: String? = nil) {
+            self.mainFolder = mainFolder
+            self.mainFolderName = mainFolderName
             self.sessionOwnerFile = sessionOwnerFile
             self.ownerAppID = ownerAppID
             self.isLaneShared = isLaneShared
@@ -846,6 +856,9 @@ public final class AgentLaneStore: ObservableObject {
 
     public func backend(id: String) -> (any LaneBackend)? { backends[id] }
 
+    /// Every registered backend id, the accessory lanes' included.
+    var registeredBackendIDs: [String] { Array(backends.keys) }
+
     /// The lanes the list shows: every lane but the accessory lanes.
     public var listedLanes: [AgentLane] { lanes.filter { $0.accessory == nil } }
     /// The lanes reached from a filter-bar button, in the order given.
@@ -897,8 +910,15 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func add(_ lane: AgentLane, focus: Bool = true, open shouldOpen: Bool = true,
                     after anchor: AgentLane.ID? = nil) -> AgentLaneSession? {
+        add(lane, focus: focus, open: shouldOpen, after: anchor, keepingVariant: false)
+    }
+
+    /// `keepingVariant` leaves the lane's variant as given: the caller has
+    /// already chosen one that no session can have.
+    func add(_ lane: AgentLane, focus: Bool, open shouldOpen: Bool, after anchor: AgentLane.ID?,
+             keepingVariant: Bool) -> AgentLaneSession? {
         var lane = lane
-        if sessions[lane.id] == nil, lane.isClosable, lane.sessionName == nil, lane.agentSessionID == nil,
+        if !keepingVariant, sessions[lane.id] == nil, lane.isClosable, lane.sessionName == nil, lane.agentSessionID == nil,
            sharesBackendSession(of: lane) {
             // A lane in an occupied folder would attach the lane there:
             // it gets the next variant, a session of its own.

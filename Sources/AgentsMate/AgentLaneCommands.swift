@@ -20,12 +20,16 @@ public struct AgentLaneCommands: Commands {
     let inboxWindowID: String?
     /// Back and Forward through lanes visited, on ⌘[ and ⌘].
     let historyCommands: Bool
+    /// Agents mode as a command on ⇧⌘A. Nil leaves the command out.
+    let agentsMode: AgentsModeSwitch?
     /// The row selected in the inbox, when the inbox window is in front.
     @FocusedValue(\.agentInboxSelection) private var inboxSelection
 
     public init(store: AgentLaneStore, menuTitle: String = "Agent", labels: AgentsModeLabels = .init(),
                 numberShortcuts: Bool = true, emptyText: String = "No Lanes", fontCommands: Bool = true,
-                inboxWindowID: String? = nil, historyCommands: Bool = true, reveal: @escaping () -> Void = {}) {
+                inboxWindowID: String? = nil, historyCommands: Bool = true,
+                agentsMode: AgentsModeSwitch? = nil, reveal: @escaping () -> Void = {}) {
+        self.agentsMode = agentsMode
         self.historyCommands = historyCommands
         self.inboxWindowID = inboxWindowID
         self.fontCommands = fontCommands
@@ -54,6 +58,12 @@ public struct AgentLaneCommands: Commands {
             }
         }
         CommandMenu(menuTitle) {
+            // The only binding of ⇧⌘A: the switcher's Agents segment carries none.
+            if let agentsMode {
+                Button(agentsMode.title) { agentsMode.perform() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Divider()
+            }
             // Also here, beside the lanes it overviews; the View menu's
             // item carries the shortcut, so one key is never listed twice.
             if store.configuration.showsHome {
@@ -128,25 +138,17 @@ public struct AgentLaneCommands: Commands {
                     .disabled(!store.canGoForward)
             }
             Divider()
-            Menu("New \(noun) in Section") {
-                NewSessionDefaultItems(store: store) {
+            if let title = store.mainFolderItemTitle, store.canStartInMainFolder {
+                Button(title) {
                     reveal()
-                    if let group = selectedGroup { Task { await store.newSessionLane(in: group) } }
+                    store.newSessionInMainFolder()
                 }
-                ForEach(store.availableBackends, id: \.id) { backend in
-                    Button("\(backend.displayName)…") {
-                        reveal()
-                        if let group = selectedGroup { Task { await store.newLane(in: group, backendID: backend.id) } }
-                    }
-                }
+            }
+            Menu("New \(noun) in Section") {
+                NewSessionMenuItems(store: store, group: selectedGroup ?? LaneGroup(section: nil, lanes: []),
+                                    includingMainFolder: false, reveal: reveal)
             }
             .disabled(selectedGroup.map { !store.canAddLane(to: $0) } ?? true)
-            if store.opensSessionsByID {
-                Button("Open Session by ID…") {
-                    reveal()
-                    store.askForSessionID(in: selectedGroup.flatMap { $0.isPinned || $0.isDetached ? nil : $0.section })
-                }
-            }
             // The selected lane's own menu, the one its row shows: the same
             // commands, names and shortcuts. Mark Read and Message Agent are
             // listed above, where Mark Read also follows the inbox's selection.

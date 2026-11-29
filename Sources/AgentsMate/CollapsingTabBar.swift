@@ -12,6 +12,8 @@ public struct CollapsingTab<ID: Hashable>: Identifiable {
     public var id: ID
     public var title: String
     public var systemImage: String
+    /// A bundled or symbol icon drawn in place of `systemImage`.
+    public var icon: LaneIcon?
     /// Shown in the tooltip, such as `⌘2`.
     public var shortcut: String?
 
@@ -20,6 +22,11 @@ public struct CollapsingTab<ID: Hashable>: Identifiable {
         self.title = title
         self.systemImage = systemImage
         self.shortcut = shortcut
+    }
+
+    public init(id: ID, title: String, icon: LaneIcon, shortcut: String? = nil) {
+        self.init(id: id, title: title, systemImage: "", shortcut: shortcut)
+        self.icon = icon
     }
 }
 
@@ -70,6 +77,26 @@ public enum CollapsingTabLayout {
     public static func collapses(titles: [String], selected: String?, availableWidth: CGFloat) -> Bool {
         fullWidth(titles: titles, selected: selected) > availableWidth
     }
+
+    /// Whether the bar collapses for the tab that makes it widest. The same
+    /// answer for every selected tab, so choosing a tab never flips the bar
+    /// between named and icon-only on its own.
+    public static func collapsesForAnySelection(titles: [String], availableWidth: CGFloat) -> Bool {
+        titles.contains { collapses(titles: titles, selected: $0, availableWidth: availableWidth) }
+    }
+
+    /// The width the toolbar item reserves for the bar: the largest the bar
+    /// can be for any selected tab or hovered name. It does not depend on
+    /// which tab is selected, so the item the toolbar centres is always the
+    /// same size, and a wide label no longer pushes it off the middle.
+    public static func reservedWidth(titles: [String], availableWidth: CGFloat) -> CGFloat {
+        let collapsed = collapsesForAnySelection(titles: titles, availableWidth: availableWidth)
+        return titles.map { selected in
+            collapsed
+                ? collapsedWidth(titles: titles, selected: selected) + hoverAllowance(titles: titles, selected: selected)
+                : fullWidth(titles: titles, selected: selected)
+        }.max() ?? 0
+    }
 }
 
 /// The main tabs in the toolbar's centre. With room every tab is named; when
@@ -108,9 +135,8 @@ public struct CollapsingTabBar<ID: Hashable>: View {
     }
 
     private var titles: [String] { tabs.map(\.title) }
-    private var selectedTitle: String? { tabs.first { $0.id == selection }?.title }
     private var collapses: Bool {
-        CollapsingTabLayout.collapses(titles: titles, selected: selectedTitle, availableWidth: availableWidth)
+        CollapsingTabLayout.collapsesForAnySelection(titles: titles, availableWidth: availableWidth)
     }
     private var animation: Animation? { reduceMotion ? nil : .smooth(duration: 0.18) }
 
@@ -119,11 +145,7 @@ public struct CollapsingTabBar<ID: Hashable>: View {
     }
 
     public var body: some View {
-        let collapses = collapses
-        let reserved = collapses
-            ? CollapsingTabLayout.collapsedWidth(titles: titles, selected: selectedTitle)
-                + CollapsingTabLayout.hoverAllowance(titles: titles, selected: selectedTitle)
-            : CollapsingTabLayout.fullWidth(titles: titles, selected: selectedTitle)
+        let reserved = CollapsingTabLayout.reservedWidth(titles: titles, availableWidth: availableWidth)
         bar
             .frame(width: reserved)
             .accessibilityElement(children: .contain)
@@ -158,8 +180,7 @@ public struct CollapsingTabBar<ID: Hashable>: View {
             selection = tab.id
         } label: {
             HStack(spacing: named ? CollapsingTabLayout.labelGap : 0) {
-                Image(systemName: tab.systemImage)
-                    .font(.system(size: named ? 11 : 13))
+                tabIcon(tab, named: named)
                     .frame(width: CollapsingTabLayout.iconWidth)
                 Text(tab.title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -188,6 +209,18 @@ public struct CollapsingTabBar<ID: Hashable>: View {
         .help(tab.shortcut.map { "\(tab.title) (\($0))" } ?? tab.title)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func tabIcon(_ tab: CollapsingTab<ID>, named: Bool) -> some View {
+        if let icon = tab.icon {
+            LaneIconView(icon: icon, tint: tab.id == selection || tab.id == hovered ? Color.primary : Color.secondary,
+                         size: named ? 14 : 16)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: tab.systemImage)
+                .font(.system(size: named ? 11 : 13))
+        }
     }
 
     /// Moving between tabs hands over at once; leaving the bar waits a beat,
