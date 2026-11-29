@@ -155,13 +155,17 @@ A lane's key names the Mac its session runs on, and that is taken from one place
 | a lane that adopted a session, when its launch is a local attach | yes | this Mac |
 | a lane that adopted a session, when its launch is the app's own ssh to a named host | yes | that host |
 | a lane that adopted a session and would be placed only by a wrapper's default | no | where a new session would start is not where this one was found |
-| the same, with a host the lane names | yes | that host, when it is a Mac in the registry |
+| the same, with a host the lane names | yes | that host, only when it is the hub or a client in the registry; a lane host or worker is not shared |
 | any other wrapper, or a wrapper behind `env`, `caffeinate` and the like | no | the route is not placed |
 | Claude background lane that runs `claude` here (no host, or this Mac's own name) | yes | this Mac |
 | Claude background lane that cannot be placed (another host with no session id, a refusal line) | no | not placed |
 | plain shell, and any lane with no session id or name | no | no session |
 
 Keys are worked out once for each lane and kept until the lane or the registry changes (or a few seconds pass), so reading the rows does not build a launch each time.
+
+Only the hub and the clients are ever named in a key. The other Mac's attach asks tmux there by an absolute path (`/opt/homebrew/bin/tmux`, which exists on both Macs checked on 2026-11-28) and refuses unless that machine's `~/.config/agent-hosts/self` names it. Neither is known for a lane host or a worker, and the remote tmux path is not looked up per host, so a lane on any other host is left unshared until that is.
+
+Two inferences are made and are not changed here. A fresh lane under a host wrapper is keyed to the host the wrapper would choose; the probe at open corroborates it, because a session by that name must be found live on that host, and with none there is no recorded identity and so no automatic attach. And a local plain-program Claude lane with an adopted session id is taken to live on this Mac.
 
 A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
 
@@ -193,3 +197,14 @@ The first test is a person's decision and is not run by the package, the tests o
 ## A session stopped from the dashboard
 
 Stop in the dashboard ends a session from another process, which has no replica and writes nothing to the open set. The lane stays listed until the other Mac's check finds the session not running, and nothing attaches to it meanwhile, because every automatic attach checks the session on the Mac the key names first.
+
+## What to watch during the first live test
+
+- Each lane's key host in the hub file: it names the Mac the session really runs on, for every lane, on both Macs.
+- ssh rounds per minute stay low: one sync round at most every few minutes when nothing changes, and none from typing or selecting.
+- A view that ended by itself (`exit`, Ctrl-D, tmux detach, a dropped ssh) does not return.
+- A close on one Mac closes only that view on the other, and never stops the session.
+- A replaced or deleted hub file closes nothing on either Mac, and the next sync adds back only what the person opened.
+- Typing is never interrupted: no view closes, no selection moves, while keys are being typed.
+- Sleep and wake: nothing attaches while the Mac sleeps, and after the wake only a lane newly opened elsewhere connects.
+- A lane with no recorded identity (opened before its session existed, or from before the field) shows click-to-connect and nothing is attached.

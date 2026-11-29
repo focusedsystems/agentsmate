@@ -332,6 +332,19 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertFalse(written.contains(key("before")) || written.contains(key("while")), "neither is seeded")
     }
 
+    /// The other Mac's close, applied here, is the person's close: the lane leaves their set, so a later re-attach by a sync
+    /// cannot make it count as theirs at a re-seed.
+    func testACloseAppliedFromTheOtherMacTakesTheLaneOutOfThePersonsSet() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptop.personOpened("L-a"); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptop.replica.openedByPerson.contains(key("a").canonical))
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.closedViews, ["L-a"])
+        XCTAssertFalse(p.laptop.replica.openedByPerson.contains(key("a").canonical))
+    }
+
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
         let p = await pair(["a"])
         p.laptopHost.rows = []

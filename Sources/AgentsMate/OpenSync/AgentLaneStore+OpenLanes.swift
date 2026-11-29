@@ -48,25 +48,30 @@ extension AgentLaneStore: OpenLaneHost {
                                           state: .valid(registry), generation: 0).target
         switch target {
         case .thisMac: return registry.selfName
-        case .registryMac(let name): return name
+        case .registryMac(let name):
+            // Only the two Macs that sync (the hub and the clients) are named in a key. The other Mac's attach asks tmux there
+            // by an absolute path and checks the machine's own `self` file, which is known to hold for them and is not
+            // for a lane host or a worker, so a lane on any other host is left unshared.
+            return registry.hosts.first(where: { $0.name == name }).map { $0.role == .hub || $0.role == .client } == true ? name : nil
         case .uncertain: return nil
         }
     }
 
-    /// How long a lane's key is trusted without looking again: what its launch says can change with the agents list.
-    static let keyLifetime: TimeInterval = 5
-
-    /// A lane's key, worked out once and kept until what it was worked out from changes (the lane, the registry) or a few
-    /// seconds pass. Rows are asked for on every sync, catch-up and check, so this keeps that from building a launch each time.
+    /// A lane's key, worked out once and kept until what it was worked out from changes: the lane, the registry, or the
+    /// session name the backend gives it. Rows are asked for on every sync, catch-up and check, so this keeps that from
+    /// building a launch each time. There is no expiry by time. A Claude background lane's route follows the agents list,
+    /// which changes on its own, so that kind is worked out each time instead of kept.
     public func openLaneKey(forLane id: String) -> OpenLaneKey? {
         guard let lane = lanes.first(where: { $0.id == id }), let registry = agentHosts else { return nil }
-        let stamp = registry.selfName + "|" + registry.hosts.map { "\($0.name):\($0.role):\($0.platform ?? "")" }.joined(separator: ",")
-        if let held = openLaneKeyCache[id], held.lane == lane, held.registry == stamp, Date().timeIntervalSince(held.at) < Self.keyLifetime {
-            return held.key
-        }
+        let name = sessions[id]?.backend.sessionName(for: lane)
+        if let held = openLaneKeyCache[id], held.lane == lane, held.registry == registry, held.sessionName == name { return held.key }
         openLaneKeyResolutions += 1
         let key = resolveOpenLaneKey(lane)
-        openLaneKeyCache[id] = OpenLaneKeyEntry(lane: lane, registry: stamp, at: Date(), key: key)
+        if openLaneKind(of: lane) == "claude-bg" {
+            openLaneKeyCache.removeValue(forKey: id)
+        } else {
+            openLaneKeyCache[id] = OpenLaneKeyEntry(lane: lane, registry: registry, sessionName: name, key: key)
+        }
         return key
     }
 

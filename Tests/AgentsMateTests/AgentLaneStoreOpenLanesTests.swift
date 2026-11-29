@@ -83,6 +83,41 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
         XCTAssertEqual(store.openLaneKeyResolutions - before, lanes + 1)
     }
 
+    /// Backend-side state changes a key without the lane changing: the session name the backend gives a lane is part of what
+    /// a held key was made from, so it is never used stale; and there is no expiry by time.
+    func testAHeldKeyFollowsTheBackendsSessionNameAndHasNoTimeExpiry() {
+        let seen = LockedValue("t-first")
+        let backend = CommandLaneBackend.tmuxLane(id: "dyn", displayName: "D", command: "claude-remote", statusAgent: nil,
+                                                  tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: { _ in seen.value }))
+        let s = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-dyn-\(UUID().uuidString)")!)
+        s.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop"))
+        s.add(AgentLane(id: "d", title: "D", directory: URL(fileURLWithPath: "/w/d"), backendID: "dyn", isClosable: true), open: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "d")?.session, "t-first")
+        let n = s.openLaneKeyResolutions
+        _ = s.openLaneKey(forLane: "d")
+        XCTAssertEqual(s.openLaneKeyResolutions, n, "held while nothing changed")
+        seen.update { $0 = "t-second" }
+        XCTAssertEqual(s.openLaneKey(forLane: "d")?.session, "t-second", "the backend's name changed, the lane did not")
+        s.detachAll()
+    }
+
+    /// Only the Macs that sync are named in a key: a lane on a lane host or a worker, whose tmux path and `self` file this
+    /// does not know, is not shared.
+    func testALaneOnAHostThatIsNeitherTheHubNorAClientIsNotShared() {
+        let remote = CommandLaneBackend.tmuxLane(id: "rt", displayName: "R", command: "claude-remote", statusAgent: nil,
+                                                 tmuxSessions: TmuxLaneSessions(prefixes: ["r-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "r-"), host: "mini-1"))
+        let s = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [remote],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-mini-\(UUID().uuidString)")!)
+        s.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac"),
+                                                     .init(name: "mini-1", role: .lane, platform: "mac")], selfName: "hub-mac"))
+        var lane = AgentLane(id: "q", title: "Q", directory: URL(fileURLWithPath: "/w/q"), backendID: "rt", isClosable: true)
+        lane.sessionName = "r-q"
+        s.add(lane, open: false)
+        XCTAssertNil(s.openLaneKey(forLane: "q"))
+        s.detachAll()
+    }
+
     /// The wrapper behind `env` or `caffeinate` is not the first word, so it is not placed: not shared, never guessed.
     func testAWrapperHiddenBehindAnotherProgramIsNotShared() {
         for command in ["env claude-remote", "caffeinate claude-remote", "/usr/bin/env claude-remote"] {

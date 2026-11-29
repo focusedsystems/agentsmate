@@ -224,7 +224,16 @@ public struct OpenLaneReplica: Equatable, Sendable {
     }
 
     /// The view of a lane was closed here after the hub stopped listing it: it is no longer to be watched.
-    public mutating func acknowledgeClosed(_ key: OpenLaneKey) { confirmed.removeValue(forKey: key.canonical) }
+    /// The close was applied here: the other Mac's close is the person's close, so the lane leaves their set too and a later
+    /// re-attach by a sync cannot make it count as theirs at a re-seed.
+    public mutating func acknowledgeClosed(_ key: OpenLaneKey) {
+        var seen = confirmed
+        seen.removeValue(forKey: key.canonical)
+        var mine = openedByPerson
+        mine.remove(key.canonical)
+        set(board: board, confirmed: seen, queue: queue, appliedSelectionN: appliedSelectionN, contacted: contacted,
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage, openedByPerson: mine)
+    }
 
     /// Note that the selection with this change number was applied here, and only that one.
     public mutating func markSelectionApplied(_ n: UInt64) { appliedSelectionN = max(appliedSelectionN ?? 0, n) }

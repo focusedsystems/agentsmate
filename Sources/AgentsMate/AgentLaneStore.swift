@@ -1529,7 +1529,7 @@ public final class AgentLaneStore: ObservableObject {
     /// The saved copy is being read off the main thread before the coordinator is built.
     var openLaneStarting = false
     /// A lane's open-lane key, kept until what it was made from changes; see `openLaneKey(forLane:)`.
-    struct OpenLaneKeyEntry { var lane: AgentLane; var registry: String; var at: Date; var key: OpenLaneKey? }
+    struct OpenLaneKeyEntry { var lane: AgentLane; var registry: AgentHosts; var sessionName: String?; var key: OpenLaneKey? }
     var openLaneKeyCache: [AgentLane.ID: OpenLaneKeyEntry] = [:]
     /// How many keys were worked out rather than found held, for tests.
     var openLaneKeyResolutions = 0
