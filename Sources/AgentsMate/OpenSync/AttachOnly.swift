@@ -66,7 +66,7 @@ public enum AttachOnly {
         public var rows: Int?
         public static func == (a: TmuxIdentity, b: TmuxIdentity) -> Bool {
             a.name == b.name && a.id == b.id && a.created == b.created && a.serverPID == b.serverPID
-                && a.serverStart == b.serverStart && a.socket == b.socket && a.attached == b.attached && a.version == b.version
+                && a.serverStart == b.serverStart && a.socket == b.socket && a.version == b.version
         }
         public var name: String
         public var id: String
@@ -110,7 +110,7 @@ public enum AttachOnly {
     /// automatically, because the first client sizes its window.
     /// `socket` is for tests: the socket's name, passed as `-L`.
     public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>,
-                            tmux: String = "tmux", remoteTmux: String = "/opt/homebrew/bin/tmux", ssh: String = "/usr/bin/ssh",
+                            tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote, ssh: String = "/usr/bin/ssh",
                             sizing: Sizing = .ignoreSize, socket: String? = nil,
                             recorded: OpenLaneBoard.SessionRecord? = nil) -> Plan {
         guard provenKinds.contains(kind) else {
@@ -155,8 +155,8 @@ public enum AttachOnly {
     /// name: one line of fields, or nothing. Asked fresh, here or over ssh
     /// with the same quoting as the attach. `-u` is only for this query: it
     /// makes tmux print the tab between fields, and the attach does not use it.
-    public static func identityQuery(name: String, host: String, thisMac: Set<String>, tmux: String = "tmux",
-                                     remoteTmux: String = "/opt/homebrew/bin/tmux", ssh: String = "/usr/bin/ssh",
+    public static func identityQuery(name: String, host: String, thisMac: Set<String>, tmux: String = TmuxBinary.local,
+                                     remoteTmux: String = TmuxBinary.remote, ssh: String = "/usr/bin/ssh",
                                      socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh),
               socket.map(isSafeWord) ?? true else { return nil }
@@ -437,4 +437,20 @@ public struct AttachRunner: Sendable {
             return await launcher.launch(line: line, laneID: target.laneID)
         }
     }
+}
+
+/// The one tmux every automatic probe and attach uses, found once as an absolute path. A GUI app starts with launchd's
+/// PATH (`/usr/bin:/bin:/usr/sbin:/sbin`, no Homebrew), while the attach runs in a login shell with the person's own
+/// PATH, so a bare `tmux` would make the probe and the attach look at different binaries, or the probe at none.
+public enum TmuxBinary {
+    public static let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+
+    public static func resolve(candidates: [String] = TmuxBinary.candidates, fileManager: FileManager = .default) -> String? {
+        candidates.first { fileManager.isExecutableFile(atPath: $0) && AttachOnly.isSafeProgram($0) }
+    }
+
+    /// Resolved once. When none exists this is a path that does not exist, so a probe or attach fails closed.
+    public static let local: String = resolve() ?? candidates[0]
+    /// The path on the other Mac: the Homebrew path, where tmux is on both Macs.
+    public static let remote: String = candidates[0]
 }

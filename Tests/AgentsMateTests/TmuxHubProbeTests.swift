@@ -95,4 +95,27 @@ final class TmuxHubProbeTests: XCTestCase {
         let noBoard = await probe.livenessAndBoard(kind: "tmux", host: "hub-mac", session: "work")
         XCTAssertNil(noBoard, "no board file is no answer")
     }
+
+    /// A GUI app's PATH has no Homebrew: a bare tmux is not found by it, and the one binary both the probe and the attach use is an absolute path.
+    func testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath() async throws {
+        let guiPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+        XCTAssertTrue(TmuxBinary.local.hasPrefix("/"))
+        guard FileManager.default.isExecutableFile(atPath: TmuxBinary.local) else { throw XCTSkip("no tmux") }
+        // A name looked up in that PATH finds nothing here.
+        let lookup = Process(); lookup.executableURL = URL(fileURLWithPath: "/usr/bin/env"); lookup.arguments = ["tmux", "-V"]
+        lookup.environment = ["PATH": guiPath]; lookup.standardOutput = FileHandle.nullDevice; lookup.standardError = FileHandle.nullDevice
+        try? lookup.run(); lookup.waitUntilExit()
+        if !FileManager.default.isExecutableFile(atPath: "/usr/bin/tmux") { XCTAssertNotEqual(lookup.terminationStatus, 0, "a bare tmux is not found under a GUI app's PATH") }
+        // The runner refuses a bare name, and runs the absolute path under that PATH.
+        let runner = ProcessCommandRunner()
+        let bare = await runner.run(executable: "tmux", arguments: ["-V"], environment: ["PATH": guiPath], limit: 4096, timeout: 5)
+        XCTAssertNil(bare)
+        let absolute = await runner.run(executable: TmuxBinary.local, arguments: ["-V"], environment: ["PATH": guiPath], limit: 4096, timeout: 5)
+        XCTAssertTrue(String(decoding: absolute ?? Data(), as: UTF8.self).hasPrefix("tmux "))
+        // The attach line and the probe's query name that same binary.
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1)!, thisMac: ["h"]) else { return XCTFail() }
+        XCTAssertTrue(line.contains("'\(TmuxBinary.local)'"))
+        XCTAssertEqual(AttachOnly.identityQuery(name: "a", host: "h", thisMac: ["h"])?.executable, TmuxBinary.local)
+        XCTAssertNil(TmuxBinary.resolve(candidates: ["/nonexistent/tmux", "relative/tmux"]))
+    }
 }

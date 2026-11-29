@@ -13,8 +13,10 @@ public struct ProcessCommandRunner: BoundedCommandRunner {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable.hasPrefix("/") ? executable : "/usr/bin/env")
-                process.arguments = executable.hasPrefix("/") ? arguments : [executable] + arguments
+                // Only an absolute path is run, never a name looked up in whatever PATH this process has.
+                guard executable.hasPrefix("/") else { continuation.resume(returning: nil); return }
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
                 if let environment { process.environment = environment }
                 let out = Pipe()
                 process.standardOutput = out
@@ -34,7 +36,7 @@ public extension AttachOnly {
     /// board, read in the same reply. Both are made in one shell, here or over ssh with the automatic options.
     /// A reply with either half missing is no answer (see ``parseCombined(_:nonce:name:)``).
     static func combinedQuery(name: String, host: String, appID: String, nonce: String, thisMac: Set<String>,
-                              tmux: String = "tmux", remoteTmux: String = "/opt/homebrew/bin/tmux",
+                              tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote,
                               ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), SharedLanePaths.isValidAppID(appID), nonce.count == 16, nonce.allSatisfy(\.isHexDigit),
               isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
@@ -88,7 +90,7 @@ public struct TmuxHubProbe: SessionProbe {
     public var nonce: @Sendable () -> String
 
     public init(appID: String, hub: String, thisMac: Set<String>, runner: any BoundedCommandRunner = ProcessCommandRunner(),
-                timeout: TimeInterval = 10, tmux: String = "tmux", socket: String? = nil,
+                timeout: TimeInterval = 10, tmux: String = TmuxBinary.local, socket: String? = nil,
                 nonce: @escaping @Sendable () -> String = { String(format: "%016llx", UInt64.random(in: 0...UInt64.max)) }) {
         self.appID = appID; self.hub = hub; self.thisMac = thisMac; self.runner = runner
         self.timeout = timeout; self.tmux = tmux; self.socket = socket; self.nonce = nonce
