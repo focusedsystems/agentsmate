@@ -319,7 +319,36 @@ public struct AttachRunner: Sendable {
         }
     }
 
-    /// Probe, ask `stillAuthorised`, then attach. Anything but a live answer
+    /// What a fresh probe and the plan made of it: the line to run, or why none.
+    public enum Prepared: Equatable, Sendable {
+        case ready(line: String)
+        case sessionGone
+        case failed
+        case cancelled
+    }
+
+    /// The probe and the plan, and nothing else: it launches nothing and asks
+    /// nothing of the app. The caller makes its last authorisation check and
+    /// starts the line in one step with no suspension between them, which is
+    /// why this is separate from ``connect(_:thisMac:stillAuthorised:)``.
+    public func prepare(_ target: Target, thisMac: Set<String>) async -> Prepared {
+        guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
+        let answer = await probe.liveness(kind: target.kind, host: target.host, session: target.session)
+        guard !Task.isCancelled else { return .cancelled }
+        switch answer {
+        case .absent: return .sessionGone
+        case .unknown: return .failed
+        case .live(let identity):
+            if let known = target.known, known != identity { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac) else { return .failed }
+            return .ready(line: line)
+        }
+    }
+
+    /// Probe, ask `stillAuthorised`, then attach. The launcher must start the
+    /// launch before its first suspension (it is called straight after the
+    /// last check); a launcher that suspends first reopens the gap, and the
+    /// coordinator therefore uses ``prepare(_:thisMac:)`` and starts the line itself. Anything but a live answer
     /// is not attached; an unknown answer is a failure to retry, never a
     /// reason to start anything. A cancelled task launches nothing.
     public func connect(_ target: Target, thisMac: Set<String>,
