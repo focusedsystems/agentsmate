@@ -77,14 +77,15 @@ final class PasteMatrixTests: XCTestCase {
                     if content == .imageFile || content == .otherFile { XCTAssertFalse(sendsCtrlV, "a file never sends Ctrl+V: " + name) }
 
                     switch (content, entry) {
-                    case (.text, .ctrlV):
-                        XCTAssertFalse(r.intercepted, name)
+                    case (.text, .ctrlV), (.otherFile, .ctrlV):
+                        // Nothing image-like: the key goes to a program on this Mac, and is held back for another Mac or an unknown place.
+                        let held = mode != .legacy && target != .thisMac
+                        XCTAssertEqual(r.intercepted, held, name)
                         XCTAssertEqual(r.sent, [], name)
+                        XCTAssertEqual(r.notice != nil, held, name)
                     case (.text, _):
                         XCTAssertEqual(r.sent, ["hello"], name)
                         XCTAssertNil(r.notice, name)
-                    case (.otherFile, .ctrlV):
-                        XCTAssertFalse(r.intercepted, name)
                     case (.otherFile, _):
                         if mode == .legacy || target == .thisMac && mode != .broken || (mode == .broken && target == .thisMac) {
                             XCTAssertEqual(r.sent.count, 1, name)

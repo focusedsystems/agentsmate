@@ -105,7 +105,10 @@ enum RemoteImagePaste {
         }
         guard width <= maximumSide, height <= maximumSide, width * height <= maximumPixels else { return .failure(.tooLarge) }
         // Always re-encoded, so no metadata survives and the original bytes never leave.
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return .failure(.unreadable) }
+        // Drawn upright, so a photo's orientation is applied before the metadata is dropped.
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return .failure(.unreadable) }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
             return .failure(.unreadable)

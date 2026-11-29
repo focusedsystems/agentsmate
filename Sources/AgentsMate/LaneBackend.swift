@@ -371,11 +371,13 @@ public struct CommandLaneBackend: LaneBackend {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._/+-=:@%"))
         guard words.allSatisfy({ $0.unicodeScalars.allSatisfy(allowed.contains) }) else { return nil }
         let name = (first as NSString).lastPathComponent
+        // Only a program known to be a local agent counts; any other command could be anything.
+        let agents: Set<String> = ["claude", "codex"]
         let refused: Set<String> = ["env", "exec", "sudo", "doas", "command", "builtin", "nohup", "time", "nice", "xargs", "caffeinate",
                                     "bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "osascript", "open", "screen", "tmux",
                                     "ssh", "mosh", "mosh-client", "et", "autossh", "telnet", "rlogin", "rsh", "nc", "ncat", "socat",
                                     "tailscale", "sshpass", "python", "python3", "node", "ruby", "perl"]
-        return name.isEmpty || refused.contains(name) ? nil : name
+        return name.isEmpty || refused.contains(name) || !agents.contains(name) ? nil : name
     }
 
     /// `exec tmux attach-session -t =<name>` for a lane whose tmux session
@@ -395,8 +397,10 @@ public struct CommandLaneBackend: LaneBackend {
     private func remoteLaunch(_ tmux: TmuxLaneSessions, lane: AgentLane, wrapper: String, shell: String) -> TerminalLaunch {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let line: String
+        var attached = false
         if let name = sessionName(for: lane), let attach = tmux.remoteAttachLine(session: name) {
             line = attach
+            attached = true
         } else if let run = tmux.sshLine(remote: wrapper) {
             line = run
         } else {
@@ -404,8 +408,9 @@ public struct CommandLaneBackend: LaneBackend {
             line = "printf '%s\\n' " + ShellQuote.quote(message) + "; exec " + ShellQuote.quote(shell) + " -l"
         }
         // The lane's folder is on the host, so the local terminal starts at home.
-        // The app's own ssh, to exactly this alias; an unusable host ran nothing.
-        let route: PasteRoute = tmux.validHost.map { .ssh(alias: $0) } ?? .uncertain
+        // The app's own ssh attaching a session by name on exactly this alias.
+        // A wrapper run there chooses its own host, so that is not placed.
+        let route: PasteRoute = attached ? (tmux.validHost.map { .ssh(alias: $0) } ?? .uncertain) : .uncertain
         return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: home, route: route)
     }
 

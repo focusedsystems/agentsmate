@@ -35,11 +35,11 @@ final class PasteRouteTableTests: XCTestCase {
         var remote = TmuxLaneSessions(prefixes: ["a-"], host: "desk-hub")
         remote.ssh = "/usr/bin/ssh"
         let wrapper = CommandLaneBackend.tmuxLane(id: "x", displayName: "X", command: "w", statusAgent: nil, tmuxSessions: remote)
-        XCTAssertEqual(wrapper.launch(for: lane, shell: "/bin/zsh").route, .ssh(alias: "desk-hub"), "the wrapper line over ssh")
+        XCTAssertEqual(wrapper.launch(for: lane, shell: "/bin/zsh").route, .uncertain, "the wrapper line over ssh: it picks its own host there")
         XCTAssertEqual(wrapper.launch(for: named, shell: "/bin/zsh").route, .ssh(alias: "desk-hub"), "the attach line over ssh")
         var withUser = remote; withUser.host = "me@desk-hub"
         let user = CommandLaneBackend.tmuxLane(id: "x", displayName: "X", command: "w", statusAgent: nil, tmuxSessions: withUser)
-        XCTAssertEqual(user.launch(for: lane, shell: "/bin/zsh").route, .ssh(alias: "me@desk-hub"), "kept as given; the target then refuses it")
+        XCTAssertEqual(user.launch(for: named, shell: "/bin/zsh").route, .ssh(alias: "me@desk-hub"), "kept as given; the target then refuses it")
         XCTAssertEqual(PasteTargets.resolve(route: .ssh(alias: "me@desk-hub"), environment: [:], command: "",
                                             state: .valid(AgentHosts(hosts: [.init(name: "desk-hub", role: .hub, platform: "mac"), .init(name: "alpha", role: .client, platform: "mac")], selfName: "alpha")),
                                             generation: 1).target, .uncertain)

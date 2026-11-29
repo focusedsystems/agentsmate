@@ -100,6 +100,8 @@ final class PasteTargetTests: XCTestCase {
         try "ghost\n".write(to: dir.appendingPathComponent("self"), atomically: true, encoding: .utf8)
         XCTAssertEqual(AgentHosts.state(in: dir), .broken, "this Mac is not listed")
         try "alpha-book\n".write(to: dir.appendingPathComponent("self"), atomically: true, encoding: .utf8)
+        try "desk-hub hub mac\r\nalpha-book client mac\r\n".write(to: dir.appendingPathComponent("hosts.conf"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(AgentHosts.state(in: dir), .broken, "a wrapper reads the carriage return into the field")
         try "desk-hub hub mac\nalpha-book hub mac\n".write(to: dir.appendingPathComponent("hosts.conf"), atomically: true, encoding: .utf8)
         XCTAssertEqual(AgentHosts.state(in: dir), .broken, "two hubs")
     }
@@ -116,7 +118,9 @@ final class PasteTargetTests: XCTestCase {
         XCTAssertEqual(other.launch(for: lane, shell: "/bin/zsh").route, .uncertain)
         let remote = CommandLaneBackend.tmuxLane(id: "x", displayName: "X", command: "w", statusAgent: nil,
                                                  tmuxSessions: TmuxLaneSessions(prefixes: ["a-"], host: "desk-hub"))
-        XCTAssertEqual(remote.launch(for: lane, shell: "/bin/zsh").route, .ssh(alias: "desk-hub"))
+        XCTAssertEqual(remote.launch(for: lane, shell: "/bin/zsh").route, .uncertain, "a wrapper run there picks its own host")
+        var named = lane; named.sessionName = "a-one"
+        XCTAssertEqual(remote.launch(for: named, shell: "/bin/zsh").route, .ssh(alias: "desk-hub"), "an attach by name there")
         let bad = CommandLaneBackend.tmuxLane(id: "x", displayName: "X", command: "w", statusAgent: nil,
                                               tmuxSessions: TmuxLaneSessions(prefixes: ["a-"], host: "-bad"))
         XCTAssertEqual(bad.launch(for: lane, shell: "/bin/zsh").route, .uncertain)
@@ -127,7 +131,9 @@ final class PasteTargetTests: XCTestCase {
     }
 
     func testOnlyAPlainProgramNameIsAProgram() {
-        XCTAssertEqual(CommandLaneBackend.plainProgram("/opt/bin/agent --x"), "agent")
+        XCTAssertEqual(CommandLaneBackend.plainProgram("/opt/bin/claude --x"), "claude")
+        XCTAssertEqual(CommandLaneBackend.plainProgram("codex"), "codex")
+        for other in ["agent", "lima", "orb", "docker exec x", "gh codespace ssh"] { XCTAssertNil(CommandLaneBackend.plainProgram(other), other) }
         for hostile in ["", "A=b agent", "$(x) y", "-x agent", "a;b", "a|b", "`x`", "a&b", "\"q\" z", "a>b", "env X=1 claude",
                         "cd d && claude", "claude; ssh x", "bash -c x", "ssh hub", "sudo claude", "exec ssh x", "claude 'a b'", "claude\nssh x", "python3 x"] {
             XCTAssertNil(CommandLaneBackend.plainProgram(hostile), hostile)

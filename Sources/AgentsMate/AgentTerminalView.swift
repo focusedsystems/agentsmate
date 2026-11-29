@@ -357,7 +357,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
         }
         // Ctrl+V is the agent's own image paste, which on another Mac would
         // read that Mac's clipboard. A paste with nothing to send goes on.
-        if flags == .control, event.keyCode == 9, pasteImageIfNeeded(keystroke: true) {
+        let isCtrlV = flags.contains(.control) && flags.isSubset(of: [.control, .shift]) && event.charactersIgnoringModifiers?.lowercased() == "v"
+        if isCtrlV, pasteImageIfNeeded(keystroke: true) {
             return true
         }
         // Reopen As keys win over the app's own uses of them while the
@@ -578,7 +579,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
             // Without a registry a file is only ever its typed path, as before.
             pasteFiles([path])
         case .image, .imageFile, .promisedImage:
-            _ = pasteImageIfNeeded(keystroke: false)
+            _ = pasteImageIfNeeded(keystroke: false, content: content)
         case .files(let paths):
             pasteFiles(paths)
         default:
@@ -617,10 +618,21 @@ open class AgentTerminalView: LocalProcessTerminalView {
     ///   sent in place of a failed or refused copy.
     ///
     /// The path, unlike a clipboard, goes to wherever the program runs.
-    func pasteImageIfNeeded(keystroke: Bool) -> Bool {
-        let content = PasteContent(pasteboard)
-        guard content.isImage else { return false }
+    func pasteImageIfNeeded(keystroke: Bool, content given: PasteContent? = nil) -> Bool {
+        let content = given ?? PasteContent(pasteboard)
         let config = pasteConfiguration
+        if keystroke, !content.isImage {
+            // Ctrl+V with nothing image-like here still makes the agent read the
+            // clipboard of the Mac it runs on; for a lane set for another Mac or
+            // for no known place that key is not sent, with a message.
+            switch (config.mode, config.target) {
+            case (.legacy, _), (_, .thisMac): return false
+            default:
+                showNotice("Ctrl+V is not sent to a session on another Mac. Use ⌘V.")
+                return true
+            }
+        }
+        guard content.isImage else { return false }
         if config.mode == .legacy, case .imageFile = content { return false }
         if keystroke {
             // A physical Ctrl+V reaches the program, which reads the clipboard
@@ -696,6 +708,10 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// where anything goes. A small gap after the last check remains.
     func enqueuePaste(_ work: @escaping @MainActor () -> Void) {
         if pasteBusy || !pasteQueue.isEmpty {
+            guard pasteQueue.count < 8 else {
+                showNotice("Too many pastes are waiting, so this one was dropped.")
+                return
+            }
             pasteQueue.append(QueuedPaste(guarded: currentGuard(), work: work))
         } else {
             work()
@@ -808,9 +824,12 @@ open class AgentTerminalView: LocalProcessTerminalView {
         let cancel = PasteCancel()
         pasteCancel = cancel
         let copier = samePath
+        let startGuard = currentGuard()
         let still: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
+            // The terminal, its start, its foreground job and its input mode, and the target.
             return !cancel.isCancelled && self.currentIdentity() == started && self.pasteConfiguration == config
+                && startGuard.complete && self.currentGuard() == startGuard
         }
         Task { @MainActor [weak self] in
             guard let self else { cancel.cancel(); return }
@@ -830,11 +849,13 @@ open class AgentTerminalView: LocalProcessTerminalView {
                 self.showNotice(cancel.isCancelled ? "Paste cancelled." : "The session changed, so the image was not pasted.")
                 return
             }
-            let result: Result<String, SamePathPaste.Failure> = await Task.detached(priority: .userInitiated) {
-                do { return .success(try copier.run(png: png, alias: alias, cancel: cancel)) }
-                catch let failure as SamePathPaste.Failure { return .failure(failure) }
-                catch { return .failure(.writeFailed) }
-            }.value
+            let result: Result<String, SamePathPaste.Failure> = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do { continuation.resume(returning: .success(try copier.run(png: png, alias: alias, cancel: cancel))) }
+                    catch let failure as SamePathPaste.Failure { continuation.resume(returning: .failure(failure)) }
+                    catch { continuation.resume(returning: .failure(.writeFailed)) }
+                }
+            }
             switch result {
             case .failure(let failure):
                 RemoteImagePaste.log("image paste copy failed: \(failure)")
@@ -1034,6 +1055,7 @@ final class PasteNoticeView: NSVisualEffectView {
         label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
+        label.setAccessibilityElement(false)
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),

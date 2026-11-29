@@ -109,7 +109,7 @@ struct SamePathPaste: Sendable {
         } catch {
             if madeLocal { unlink(realPath) }
             if madeRemote, let alias { removeRemote(alias: alias, name: name, cancel: PasteCancel()) }
-            throw error
+            throw cancel.isCancelled ? Failure.cancelled : error
         }
     }
 

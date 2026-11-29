@@ -212,6 +212,27 @@ final class ImagePasteFlowTests: XCTestCase {
         }
     }
 
+    func testAProgramTakingTheTerminalDuringACopyGetsNoPath() async throws {
+        let h = try homes()
+        let rig = Rig(h, mode: .client, target: .registryMac("other-mac"))
+        var paster = h.paster()
+        paster.afterCopies = { [rig] _ in DispatchQueue.main.sync { rig.foreground = .init(group: 300, leader: 300, leaderStart: 9) } }
+        rig.view.samePath = paster
+        rig.putImage()
+        rig.view.paste(self)
+        await rig.settle()
+        XCTAssertTrue(rig.sent.isEmpty, "a password prompt or another program must not get the path")
+        XCTAssertEqual(h.files(in: h.local), [])
+    }
+
+    func testTooManyWaitingPastesAreDropped() async throws {
+        let rig = Rig(try homes(), mode: .hub, target: .thisMac)
+        rig.view.pasteBusy = true
+        for i in 0..<10 { rig.board.clearContents(); rig.board.setString("t\(i)", forType: .string); rig.view.paste(self) }
+        XCTAssertEqual(rig.view.pasteQueue.count, 8)
+        rig.view.cancelPaste()
+    }
+
     func testACancelledPasteTypesNothing() async throws {
         let h = try homes()
         setenv("FAKE_MODE", "slow", 1)

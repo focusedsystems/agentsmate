@@ -109,6 +109,7 @@ extension AgentHosts {
     static func strictConf(_ directory: URL) -> Bool {
         guard let conf = try? String(contentsOf: directory.appendingPathComponent("hosts.conf"), encoding: .utf8),
               let me = try? String(contentsOf: directory.appendingPathComponent("self"), encoding: .utf8),
+              !conf.unicodeScalars.contains("\r"), !me.unicodeScalars.contains("\r"),
               let firstLine = me.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).first,
               firstLine.trimmingCharacters(in: .whitespaces) == String(firstLine), !firstLine.isEmpty else { return false }
         for raw in conf.split(whereSeparator: \.isNewline) {
