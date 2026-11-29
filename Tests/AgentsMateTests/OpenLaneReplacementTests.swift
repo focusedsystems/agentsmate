@@ -55,6 +55,20 @@ final class OpenLaneReplacementTests: XCTestCase {
         XCTAssertEqual(base.snapshot, OpenLaneSnapshot(r), "a round started after is saved")
     }
 
+    func testARoundBoundToAnOlderGenerationSavesNothingAfterAdvance() {
+        let hub = FakeHub()
+        let base = MemoryCache()
+        let gate = OpenLaneCacheGate(base: base)
+        var r = OpenLaneReplica(actor: "laptop")!
+        let round = gate.cache()
+        gate.advance()
+        XCTAssertEqual(OpenLaneSyncEngine(transport: hub, cache: nil).sync(&r, now: t0, cache: round), .synced(wrote: false))
+        XCTAssertNil(base.snapshot, "the engine saved into the round's cache, which is refused")
+        var fresh = OpenLaneReplica(actor: "laptop")!
+        _ = OpenLaneSyncEngine(transport: hub, cache: nil).sync(&fresh, now: t0, cache: gate.cache())
+        XCTAssertNotNil(base.snapshot)
+    }
+
     func testDisableAndSavesAreSerialisedUnderOneLock() async throws {
         let base = MemoryCache()
         let gate = OpenLaneCacheGate(base: base)
