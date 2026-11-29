@@ -38,17 +38,19 @@ public extension AttachOnly {
     static func combinedQuery(name: String, host: String, appID: String, nonce: String, thisMac: Set<String>, registryNames: Set<String> = [],
                               tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote,
                               ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
-        guard isSafeWord(name), isSafeWord(host), SharedLanePaths.isValidAppID(appID), nonce.count == 16, nonce.allSatisfy(\.isHexDigit),
+        guard isSafeWord(name), isSafeWord(host), OpenLanePaths.isValidAppID(appID), nonce.utf8.count == 16, OpenLaneShell.isHex(nonce),
               isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
         let isLocal = AttachOnly.isThisMac(host, thisMac, registryNames: registryNames)
-        let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -u -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
+        let program = OpenLaneShell.quote(isLocal ? tmux : remoteTmux) + " -u -f /dev/null" + (socket.map { " -L " + OpenLaneShell.quote($0) } ?? "")
         let board = "$HOME/" + OpenLanePaths.relativePath(appID: appID)
-        let script = "printf '%s\\n' 'AMX-\(nonce)-1'; \(program) list-sessions -F \(ShellQuote.quote(queryFormat)) 2>/dev/null; "
+        let script = "printf '%s\\n' 'AMX-\(nonce)-1'; \(program) list-sessions -F \(OpenLaneShell.quote(queryFormat)) 2>/dev/null; "
             + "printf '%s\\n' 'AMX-\(nonce)-2'; if [ -f \"\(board)\" ]; then printf 'F\\n'; head -c \(OpenLaneBoard.maximumBytes + 1) \"\(board)\"; fi; "
             + "printf '\\n%s\\n' 'AMX-\(nonce)-3'"
+        guard OpenLaneShell.isPrintableASCII(script) else { return nil }
         if isLocal { return ("/bin/sh", ["-c", script]) }
         // The machine's own record must name the alias, as for the attach.
-        let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(ShellQuote.quote(host)) ]; then \(script); else exit 1; fi"
+        let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(OpenLaneShell.quote(host)) ]; then \(script); else exit 1; fi"
+        guard OpenLaneShell.isPrintableASCII(guarded) else { return nil }
         return (ssh, AutomaticSSH.options + ["--", host, guarded])
     }
 

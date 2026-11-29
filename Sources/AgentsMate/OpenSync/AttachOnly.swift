@@ -1,5 +1,37 @@
 import Foundation
 
+/// Everything this feature puts in a shell line or an ssh command goes through here. A value is checked against an explicit
+/// ASCII allow-list for its kind, scalar by scalar, and quoted scalar by scalar; each line is then checked as a whole
+/// before it is used (printable ASCII and tabs only), and a line that does not pass is not used.
+enum OpenLaneShell {
+    /// `s` in single quotes, each apostrophe closed, escaped and reopened.
+    static func quote(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.append("'")
+        for scalar in s.unicodeScalars {
+            if scalar == "'" { out.append(contentsOf: "'\\''".unicodeScalars) } else { out.append(scalar) }
+        }
+        out.append("'")
+        return String(out)
+    }
+
+    /// Whether every scalar is printable ASCII, or a tab.
+    static func isPrintableASCII(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { ($0.value >= 0x20 && $0.value <= 0x7E) || $0.value == 0x09 }
+    }
+
+    /// Whether every scalar is a digit 0-9: a tmux id's number, an epoch's digits.
+    static func isASCIIDigits(_ s: Substring) -> Bool { !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 } }
+    static func isHex(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66) || ($0.value >= 0x41 && $0.value <= 0x46) }
+    }
+    /// `$` and digits, at most 12 scalars: a tmux session id.
+    static func isSessionID(_ s: String) -> Bool {
+        let scalars = Array(s.unicodeScalars)
+        return scalars.count > 1 && scalars.count <= 12 && scalars[0] == "$" && isASCIIDigits(Substring(String(String.UnicodeScalarView(scalars.dropFirst()))))
+    }
+}
+
 /// Opening a lane because another Mac has it open must only ever attach to a
 /// session that is already running, and never start, resume, respawn, wake or
 /// fork one. This builds the one command that does that, from fixed text with
@@ -85,8 +117,7 @@ public enum AttachOnly {
         public init?(name: String, id: String, created: Int64, serverPID: Int64 = 1, serverStart: Int64 = 1,
                      socket: String = "/tmp/tmux/default", attached: Int = 1, version: String = AttachOnly.testedTmuxVersions.first!,
                      columns: Int? = nil, rows: Int? = nil) {
-            guard AttachOnly.isSafeWord(name), id.hasPrefix("$"), id.count > 1, id.count <= 12,
-                  id.dropFirst().allSatisfy(\.isASCII), id.dropFirst().allSatisfy(\.isNumber), created > 0,
+            guard AttachOnly.isSafeWord(name), OpenLaneShell.isSessionID(id), created > 0,
                   serverPID > 0, serverStart > 0, attached >= 0, AttachOnly.isSafePath(socket),
                   AttachOnly.isSafeVersion(version) else { return nil }
             self.name = name; self.id = id; self.created = created
@@ -133,7 +164,7 @@ public enum AttachOnly {
         }
         let isLocal = isThisMac(host, thisMac, registryNames: registryNames)
         // A remote shell's PATH is not the login shell's, so the program there is an absolute path.
-        let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
+        let program = OpenLaneShell.quote(isLocal ? tmux : remoteTmux) + " -f /dev/null" + (socket.map { " -L " + OpenLaneShell.quote($0) } ?? "")
         let id = identity.id
         let flags = sizing == .ignoreSize ? " -f ignore-size" : ""
         guard testedTmuxVersions.contains(identity.version) else {
@@ -146,14 +177,17 @@ public enum AttachOnly {
         ])
         let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
-        let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
-            + ShellQuote.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
-        if isLocal { return .attach(line: run) }
-        let me = ShellQuote.quote(host)
+        let run = "\(program) if-shell -F -t \(OpenLaneShell.quote(id)) \(OpenLaneShell.quote(condition)) \(OpenLaneShell.quote(attach)) "
+            + OpenLaneShell.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
+        func checked(_ line: String) -> Plan {
+            OpenLaneShell.isPrintableASCII(line) ? .attach(line: line) : .refused(reason: "The line holds a character outside the allowed set, so it was not used.")
+        }
+        if isLocal { return checked(run) }
+        let me = OpenLaneShell.quote(host)
         let remote = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(run); "
             + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
-        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t " + AutomaticSSH.options.map(ShellQuote.quote).joined(separator: " ")
-                       + " -- " + ShellQuote.quote(host) + " " + ShellQuote.quote(remote))
+        return checked("exec " + OpenLaneShell.quote(ssh) + " -t " + AutomaticSSH.options.map(OpenLaneShell.quote).joined(separator: " ")
+                       + " -- " + OpenLaneShell.quote(host) + " " + OpenLaneShell.quote(remote))
     }
 
     /// The read-only question that finds a tmux session's identity by exact
@@ -168,7 +202,8 @@ public enum AttachOnly {
         let base = ["-u", "-f", "/dev/null"] + (socket.map { ["-L", $0] } ?? [])
         let args = base + ["list-sessions", "-F", queryFormat]
         if isThisMac(host, thisMac, registryNames: registryNames) { return (tmux, args) }
-        let remote = ([ShellQuote.quote(remoteTmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
+        let remote = ([OpenLaneShell.quote(remoteTmux)] + args.map(OpenLaneShell.quote)).joined(separator: " ")
+        guard OpenLaneShell.isPrintableASCII(remote) else { return nil }
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 

@@ -31,6 +31,15 @@ public enum AutomaticSSH {
 /// beside (never inside) the lane list, so `lanes.json` and the restore
 /// script are untouched.
 public enum OpenLanePaths {
+    /// An app id that can go in a path and an ssh command: ASCII letters, digits, dot, underscore and dash, by scalar, not
+    /// starting with a dot and with no `..`. Anything else is not an app this feature serves.
+    public static func isValidAppID(_ appID: String) -> Bool {
+        !appID.isEmpty && appID.utf8.count <= 100 && !appID.hasPrefix(".") && !appID.contains("..") && appID.unicodeScalars.allSatisfy {
+            ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A)
+                || $0.value == 0x2E || $0.value == 0x5F || $0.value == 0x2D
+        }
+    }
+
     public static func relativePath(appID: String) -> String {
         ".local/state/agentsmate/\(appID)/open-lanes.v1.json"
     }
@@ -139,7 +148,7 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
         self.hub = hub; self.appID = appID; self.ssh = ssh; self.timeout = timeout
     }
 
-    var isUsable: Bool { AgentHosts.isValidName(hub) && SharedLanePaths.isValidAppID(appID) }
+    var isUsable: Bool { AttachOnly.isSafeWord(hub) && OpenLanePaths.isValidAppID(appID) }
     var path: String { "~/" + OpenLanePaths.relativePath(appID: appID) }
 
     /// Prints `F` and a newline before the file, so an empty file is told from no file.
@@ -180,6 +189,8 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
 
     public func read() throws -> Data? {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
+        // The exact text that goes to ssh is checked, not an earlier form of it.
+        guard OpenLaneShell.isPrintableASCII(readCommand), OpenLaneShell.isPrintableASCII(hub) else { throw OpenLaneStorageError(message: "not a usable command") }
         let result = try run(arguments(readCommand), input: nil)
         guard result.status == 0 else { throw OpenLaneStorageError(message: "ssh exited \(result.status)") }
         if result.output.isEmpty { return nil }
@@ -190,7 +201,9 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
     public func write(_ data: Data, replacing expected: Data?) throws -> Bool {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
         guard data.count <= OpenLaneBoard.maximumBytes else { throw OpenLaneStorageError(message: "too large") }
-        let result = try run(arguments(writeCommand(expected: expected, replacement: data)), input: data)
+        let command = writeCommand(expected: expected, replacement: data)
+        guard OpenLaneShell.isPrintableASCII(command), OpenLaneShell.isPrintableASCII(hub) else { throw OpenLaneStorageError(message: "not a usable command") }
+        let result = try run(arguments(command), input: data)
         switch result.status {
         case 0: return true
         case 3: return false

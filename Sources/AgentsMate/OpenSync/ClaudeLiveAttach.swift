@@ -21,6 +21,13 @@ public enum ClaudeLiveAttach {
         set { switches.update { $0.idle = newValue } }
     }
 
+    /// A Claude session's short id: ASCII letters, digits and dashes, by scalar.
+    static func isValidSessionID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 64 && !id.hasPrefix("-") && id.unicodeScalars.allSatisfy {
+            ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) || $0.value == 0x2D
+        }
+    }
+
     /// Off until the test that proves what attaching to a session that ended
     /// in between does (see `docs/open-lanes.md`) has been run and reviewed.
     public static var enabled: Bool {
@@ -94,7 +101,7 @@ public enum ClaudeLiveAttach {
                             claude: String = "claude", ssh: String = "/usr/bin/ssh") -> Plan {
         func click(_ why: String) -> Plan { .clickToConnect(reason: why) }
         guard enabled else { return click("Connecting a Claude session automatically is off.") }
-        guard HostSessions.isValidAgentID(expected.id), AttachOnly.isSafeWord(expected.host),
+        guard Self.isValidSessionID(expected.id), AttachOnly.isSafeWord(expected.host),
               AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return click("The session id or host is not usable.") }
         guard let e = evidence else { return click("The host's list could not be read.") }
         guard e.host == expected.host, e.id == expected.id, e.kind == "background" else { return click("The list does not show this session on this host.") }
@@ -109,14 +116,15 @@ public enum ClaudeLiveAttach {
         guard let pid = e.pid, pid > 1, e.processMatches else { return click("No running process was found for the session.") }
         if let want = expected.sessionID, e.sessionID != want { return click("The session's conversation is not the one this lane had.") }
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
-        let line = "exec " + ShellQuote.quote(claude) + " attach " + ShellQuote.quote(expected.id)
-        if AttachOnly.isThisMac(expected.host, thisMac, registryNames: registryNames) { return .attach(line: line) }
+        let line = "exec " + OpenLaneShell.quote(claude) + " attach " + OpenLaneShell.quote(expected.id)
+        func checked(_ text: String) -> Plan { OpenLaneShell.isPrintableASCII(text) ? .attach(line: text) : click("The line holds a character outside the allowed set.") }
+        if AttachOnly.isThisMac(expected.host, thisMac, registryNames: registryNames) { return checked(line) }
         // The machine's own record must name the alias, as on the tmux path.
-        let me = ShellQuote.quote(expected.host)
+        let me = OpenLaneShell.quote(expected.host)
         let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(line); "
             + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
-        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t " + AutomaticSSH.options.map(ShellQuote.quote).joined(separator: " ")
-                       + " -- " + ShellQuote.quote(expected.host) + " " + ShellQuote.quote(guarded))
+        return checked("exec " + OpenLaneShell.quote(ssh) + " -t " + AutomaticSSH.options.map(OpenLaneShell.quote).joined(separator: " ")
+                       + " -- " + OpenLaneShell.quote(expected.host) + " " + OpenLaneShell.quote(guarded))
     }
 
     // MARK: Producing the evidence
@@ -129,7 +137,7 @@ public enum ClaudeLiveAttach {
                                  ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
         guard AttachOnly.isSafeWord(host), AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
         if AttachOnly.isThisMac(host, thisMac, registryNames: registryNames) { return (claude, ["agents", "--json"]) }
-        let remote = ShellQuote.quote(claude) + " agents --json"
+        let remote = OpenLaneShell.quote(claude) + " agents --json"
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
@@ -138,7 +146,7 @@ public enum ClaudeLiveAttach {
         guard pid > 1, AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(ssh) else { return nil }
         let ps = ["-p", String(pid), "-o", "lstart=", "-o", "command="]
         if AttachOnly.isThisMac(host, thisMac, registryNames: registryNames) { return ("/bin/ps", ps) }
-        return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(ShellQuote.quote).joined(separator: " ")])
+        return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(OpenLaneShell.quote).joined(separator: " ")])
     }
 
     /// Whether a job record (`~/.claude/jobs/<id>/state.json`, read from the host) shows an idle session at its

@@ -7,7 +7,7 @@ extension AgentLaneStore {
     var sharesOpenLanes: Bool {
         // The cheapest checks first, and nothing read from disk: the registry was loaded when the store was made.
         guard OpenLaneSync.recordingEnabled, syncOpenLanesSetting, let settings = configuration.sharedLanes,
-              SharedLanePaths.isValidAppID(settings.appID), agentHosts?.hub != nil else { return false }
+              OpenLanePaths.isValidAppID(settings.appID), agentHosts?.hub != nil else { return false }
         return true
     }
 

@@ -33,7 +33,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         public var rows: Int?
 
         public init?(id: String, created: Int64, serverPID: Int64, serverStart: Int64, columns: Int? = nil, rows: Int? = nil) {
-            guard id.hasPrefix("$"), id.count > 1, id.count <= 12, id.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }),
+            guard OpenLaneShell.isSessionID(id),
                   created > 0, serverPID > 1, serverStart > 0,
                   columns == nil || Self.dimension(columns) != nil, rows == nil || Self.dimension(rows) != nil else { return nil }
             self.id = id; self.created = created; self.serverPID = serverPID; self.serverStart = serverStart
@@ -159,7 +159,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
 
     public static func newEpoch() -> String { String(format: "%016llx", UInt64.random(in: 0...UInt64.max)) }
 
-    static func isValidEpoch(_ s: String) -> Bool { s.count >= 8 && s.count <= 32 && s.allSatisfy { $0.isASCII && $0.isHexDigit } }
+    static func isValidEpoch(_ s: String) -> Bool { s.utf8.count >= 8 && s.utf8.count <= 32 && OpenLaneShell.isHex(s) }
 
     public var isNewerThanKnown: Bool { version > Self.currentVersion }
     public func lane(_ key: OpenLaneKey) -> Lane? { lanes[key.canonical] }

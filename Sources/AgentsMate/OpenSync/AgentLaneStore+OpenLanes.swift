@@ -83,7 +83,7 @@ extension AgentLaneStore: OpenLaneHost {
             guard let name = session.backend.sessionName(for: lane) else { return nil }
             return OpenLaneKey(kind: kind, host: host, session: name)
         default:
-            guard let agent = lane.agentSessionID, HostSessions.isValidAgentID(agent) else { return nil }
+            guard let agent = lane.agentSessionID, ClaudeLiveAttach.isValidSessionID(agent) else { return nil }
             return OpenLaneKey(kind: kind, host: host, session: agent)
         }
     }
