@@ -35,7 +35,7 @@ enum PasteContent: Equatable {
         let hasImage = Self.hasImageData(pasteboard)
         if !urls.isEmpty, !hasImage {
             // Files alone: no file is looked at, so a stalled mount cannot hold the paste.
-            self = urls.count == 1 && Self.isImageFile(urls[0]) ? .imageFile(urls[0].path) : .files(urls.map(\.path))
+            self = .files(urls.map(\.path))
             return
         }
         // An image beside file URLs: a file's icon, or a file that is gone. Only
