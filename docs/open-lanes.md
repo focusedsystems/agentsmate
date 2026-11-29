@@ -125,3 +125,22 @@ What it changes: it adds one background session to the person's list for its len
 that session's transcript; a trust entry for the folder is written to `~/.claude.json` if the folder was not
 already trusted. What cannot be undone: that trust entry (unless removed by hand), and the transcript file the
 session leaves under `~/.claude/projects` (`claude rm` removes the list entry, not the conversation).
+
+## What an automatic Claude attach does that a click does not
+
+A click on a Claude background row already runs the same command, `claude attach <exact id>`
+(`ClaudeBackgroundLaneBackend`), and Rod's apps do that while another Mac has the same lane open. The click
+path also refuses a session its cached list shows stopped. So an automatic attach does nothing a click does not
+already do to the session, with these differences only:
+
+- It happens without a click, at app launch, when the app comes to the front, or on wake, for every open Claude
+  row at once (a small number at a time), so several recaps and several resumes of idle sessions can happen
+  together instead of one the person chose.
+- It happens on a Mac the person is not looking at, for a lane that Mac did not have open.
+- Its check is stricter than the click's: a fresh list from the exact host, the exact job id, a live worker
+  process that began when the entry says, the same conversation, and one entry with that id, where a click
+  trusts a cached list.
+- The remaining risk is the one the person was told about: a session that stops between the check and the
+  attach can be opened again by it.
+
+Beyond doing it without a click, there is nothing a click does not do.
