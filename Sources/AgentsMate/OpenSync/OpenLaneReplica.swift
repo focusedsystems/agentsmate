@@ -30,26 +30,30 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public private(set) var needsSeed: Bool
     /// Counts replacements and losses of the file, so a result computed on a copy can be told from a continuation.
     public private(set) var lineage: UInt64
+    /// Lanes the person opened on this Mac (by canonical key), kept until the person closes them. Restore, sync and
+    /// automatic opens are never in it, so a re-seed publishes only what the person did here.
+    public private(set) var openedByPerson: Set<String>
 
     public init?(actor: String, board: OpenLaneBoard = OpenLaneBoard(), queue: [Action] = [], confirmed: [String: UInt64] = [:],
                  appliedSelectionN: UInt64? = nil, contacted: Bool = false, knownEpoch: String? = nil, knownRevision: UInt64 = 0,
-                 needsSeed: Bool = false) {
+                 needsSeed: Bool = false, openedByPerson: Set<String> = []) {
         guard OpenLaneKey.isValidActor(actor) else { return nil }
         self.installID = actor
         self.board = board; self.queue = queue; self.confirmed = confirmed
         self.appliedSelectionN = appliedSelectionN; self.contacted = contacted
         self.lastActionID = queue.map(\.id).max() ?? 0
         self.knownEpoch = knownEpoch; self.knownRevision = knownRevision
-        self.needsSeed = needsSeed; self.lineage = 0
+        self.needsSeed = needsSeed; self.lineage = 0; self.openedByPerson = openedByPerson
     }
 
     /// Every change to the fields that must move together goes through here, and each caller names every one of them,
     /// so a new transition cannot update some and forget the others.
     private mutating func set(board: OpenLaneBoard, confirmed: [String: UInt64], queue: [Action], appliedSelectionN: UInt64?,
-                              contacted: Bool, knownEpoch: String?, knownRevision: UInt64, needsSeed: Bool, lineage: UInt64) {
+                              contacted: Bool, knownEpoch: String?, knownRevision: UInt64, needsSeed: Bool, lineage: UInt64,
+                              openedByPerson: Set<String>) {
         self.board = board; self.confirmed = confirmed; self.queue = queue; self.appliedSelectionN = appliedSelectionN
         self.contacted = contacted; self.knownEpoch = knownEpoch; self.knownRevision = knownRevision
-        self.needsSeed = needsSeed; self.lineage = lineage
+        self.needsSeed = needsSeed; self.lineage = lineage; self.openedByPerson = openedByPerson
     }
 
     private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil,
@@ -75,6 +79,8 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// Rod opened a lane (here or from the dashboard). False when nothing was recorded.
     @discardableResult
     public mutating func recordOpen(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
+        // The person opened it here, whether or not the hub already lists it: only these are ever published by a re-seed.
+        openedByPerson.insert(key.canonical)
         guard effective.lane(key) == nil else { return false }
         enqueue(.open, key)
         return true
@@ -94,6 +100,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// a process ending, a filter or a merge are not it.
     @discardableResult
     public mutating func recordClose(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
+        openedByPerson.remove(key.canonical)
         // An open that never reached the hub is simply taken back.
         if board.lane(key) == nil, let index = queue.lastIndex(where: { $0.kind == .open && $0.key == key }) {
             queue.remove(at: index)
@@ -136,7 +143,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
             carried = carried.map { var a = $0; if a.dependsOnFile, a.epoch == nil { a.epoch = epoch }; return a }
         }
         set(board: hub, confirmed: seen, queue: carried, appliedSelectionN: appliedSelectionN, contacted: true,
-            knownEpoch: hub.epoch ?? knownEpoch, knownRevision: max(knownRevision, hub.revision), needsSeed: needsSeed, lineage: lineage)
+            knownEpoch: hub.epoch ?? knownEpoch, knownRevision: max(knownRevision, hub.revision), needsSeed: needsSeed, lineage: lineage, openedByPerson: openedByPerson)
     }
 
     /// The hub holds the board written, which included the queue: it is the truth now, the queue is spent,
@@ -148,7 +155,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
         var applied = appliedSelectionN
         if let ownSelection, ownSelection == written.revision { applied = ownSelection }
         set(board: written, confirmed: seen, queue: [], appliedSelectionN: applied, contacted: true,
-            knownEpoch: written.epoch ?? knownEpoch, knownRevision: max(knownRevision, written.revision), needsSeed: needsSeed, lineage: lineage)
+            knownEpoch: written.epoch ?? knownEpoch, knownRevision: max(knownRevision, written.revision), needsSeed: needsSeed, lineage: lineage, openedByPerson: openedByPerson)
     }
 
     /// A sync that ran on a copy of this replica is done: take its result (the hub's board, what it has
@@ -179,14 +186,14 @@ public struct OpenLaneReplica: Equatable, Sendable {
         let seed = spent ? result.needsSeed : (needsSeed || result.needsSeed || (result.contacted && !contacted))
         set(board: hubBoard, confirmed: result.confirmed, queue: remaining, appliedSelectionN: applied,
             contacted: result.contacted || contacted, knownEpoch: result.knownEpoch, knownRevision: result.knownRevision,
-            needsSeed: seed, lineage: result.lineage)
+            needsSeed: seed, lineage: result.lineage, openedByPerson: openedByPerson)
     }
 
     /// Sharing was turned off: what the person did and had not yet sent is dropped, so it is not uploaded if sharing is
     /// turned on again later. The board last read and the lanes seen on it stay, and no view is closed for them.
     public mutating func discardUnsent() {
         set(board: board, confirmed: [:], queue: [], appliedSelectionN: appliedSelectionN, contacted: contacted,
-            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage)
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, lineage: lineage, openedByPerson: openedByPerson)
     }
 
     /// Whether `hub` is not the file this Mac has been reading: another id, or a revision lower than one already seen
@@ -207,13 +214,13 @@ public struct OpenLaneReplica: Equatable, Sendable {
 
     private mutating func forgetFile() {
         set(board: OpenLaneBoard(), confirmed: [:], queue: queue.filter { !$0.dependsOnFile }, appliedSelectionN: nil,
-            contacted: contacted, knownEpoch: nil, knownRevision: 0, needsSeed: true, lineage: lineage &+ 1)
+            contacted: contacted, knownEpoch: nil, knownRevision: 0, needsSeed: true, lineage: lineage &+ 1, openedByPerson: openedByPerson)
     }
 
     /// This Mac's open lanes have been added to the file (or the file did not need them).
     public mutating func seeded() {
         set(board: board, confirmed: confirmed, queue: queue, appliedSelectionN: appliedSelectionN, contacted: contacted,
-            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: false, lineage: lineage)
+            knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: false, lineage: lineage, openedByPerson: openedByPerson)
     }
 
     /// The view of a lane was closed here after the hub stopped listing it: it is no longer to be watched.
