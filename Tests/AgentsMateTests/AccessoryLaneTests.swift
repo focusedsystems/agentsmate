@@ -117,7 +117,8 @@ final class AgentsCapsuleTests: XCTestCase {
         XCTAssertEqual(AgentsToolbar.agentsIcon, .bundled("bot"))
         XCTAssertNotNil(LaneIconLibrary.bundledImage("bot"))
         XCTAssertEqual(AgentsToolbar.agentsTitle, "Agents")
-        XCTAssertTrue(AgentsToolbar.windowItemLabels.contains("Agents"))
+        XCTAssertFalse(AgentsToolbar.windowItemLabels.contains("Agents"), "Agents is a segment now, not an item")
+        XCTAssertTrue(AgentsToolbar.windowItemLabels.isSuperset(of: ["Show Sidebar", "Hide Sidebar"]))
         XCTAssertEqual(AgentsToolbarAgent(isOn: false) {}.icon, AgentsToolbar.agentsIcon)
     }
 

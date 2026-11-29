@@ -28,7 +28,7 @@ public enum AgentsToolbar {
 
     /// The labels of the window-wide items, which AppKit keeps ahead of the
     /// app's own when the toolbar runs short.
-    public static let windowItemLabels: Set<String> = ["Back", "Forward", "Agents", "Search"]
+    public static let windowItemLabels: Set<String> = ["Back", "Forward", "Show Sidebar", "Hide Sidebar", "Search"]
 }
 
 /// What the toolbar's Agents button shows and does: one control for Agents
@@ -56,6 +56,84 @@ public struct AgentsToolbarAgent {
     func press() {
         if !isOn { store?.showHome() }
         action()
+    }
+
+    /// Choose the Agents segment of the switcher: enters Agents mode (on All
+    /// Agents) when it is off, and does nothing when it is already on.
+    @MainActor
+    func chooseSegment() {
+        guard !isOn else { return }
+        press()
+    }
+}
+
+/// Agents mode as a menu command: ⇧⌘A toggles it in every app, from the Agent
+/// menu, so the key is bound once and works with or without a toolbar. `isOn`
+/// is read when the menu is built.
+public struct AgentsModeSwitch {
+    public var isOn: @MainActor () -> Bool
+    public var store: AgentLaneStore?
+    public var toggle: @MainActor () -> Void
+
+    public init(isOn: @escaping @MainActor () -> Bool, store: AgentLaneStore? = nil,
+                toggle: @escaping @MainActor () -> Void) {
+        self.isOn = isOn
+        self.store = store
+        self.toggle = toggle
+    }
+
+    /// The menu item's title.
+    @MainActor
+    public var title: String { isOn() ? "Leave Agents" : "Work with Agents" }
+
+    /// Toggle: entering lands on All Agents.
+    @MainActor
+    public func perform() {
+        if !isOn() { store?.showHome() }
+        toggle()
+    }
+}
+
+/// The tabs of the centre switcher, Agents first. Agents is a segment of its
+/// own, not one of the app's tabs, so the apps' tab type is wrapped.
+public enum AgentsTabID<ID: Hashable>: Hashable {
+    case agents
+    case tab(ID)
+}
+
+enum AgentsSegments {
+    /// Agents (when the app has it) followed by the app's tabs.
+    static func tabs<ID: Hashable>(agent: AgentsToolbarAgent?, _ tabs: [CollapsingTab<ID>]) -> [CollapsingTab<AgentsTabID<ID>>] {
+        var all: [CollapsingTab<AgentsTabID<ID>>] = []
+        if let agent {
+            all.append(CollapsingTab(id: .agents, title: AgentsToolbar.agentsTitle, icon: agent.icon, shortcut: "⇧⌘A"))
+        }
+        all += tabs.map {
+            var tab = CollapsingTab<AgentsTabID<ID>>(id: .tab($0.id), title: $0.title, systemImage: $0.systemImage,
+                                                    shortcut: $0.shortcut)
+            tab.icon = $0.icon
+            return tab
+        }
+        return all
+    }
+
+    /// Agents is the only selected segment while Agents mode is on.
+    static func selected<ID: Hashable>(agent: AgentsToolbarAgent?, _ selection: ID) -> AgentsTabID<ID> {
+        agent?.isOn == true ? .agents : .tab(selection)
+    }
+
+    /// A click on a segment. Another tab leaves Agents mode through the
+    /// app's `onSelect`, which runs on every click, the open tab included,
+    /// and is where the app ends Agents mode; Agents itself is entered once.
+    @MainActor
+    static func choose<ID: Hashable>(_ segment: AgentsTabID<ID>, agent: AgentsToolbarAgent?, selection: Binding<ID>,
+                                     onSelect: () -> Void) {
+        switch segment {
+        case .agents: agent?.chooseSegment()
+        case .tab(let id):
+            onSelect()
+            selection.wrappedValue = id
+        }
     }
 }
 
@@ -152,9 +230,10 @@ public struct AgentsToolbarHistoryButtons: View {
     }
 }
 
-/// The main window's toolbar: Agent at the far left, Back and Forward, the
-/// tabs in the centre, then whatever the app puts at the right. The same in
-/// every app, so only the tabs and the trailing controls differ.
+/// The main window's toolbar: the sidebar toggle, Back and Forward, the
+/// switcher in the centre with Agents as its first segment, then whatever the
+/// app puts at the right. The same in every app, so only the tabs and the
+/// trailing controls differ.
 public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: ToolbarContent {
     private let agent: AgentsToolbarAgent?
     private let history: AgentsToolbarHistory
@@ -162,26 +241,26 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
     private let selection: Binding<ID>
     private let windowWidth: CGFloat
     private let onSelect: () -> Void
-    private let agentInSidebar: Bool
     private let sidebar: Binding<NavigationSplitViewVisibility>?
     private let trailing: Trailing?
 
-    /// `agentInSidebar` is true while the sidebar is expanded and carries the
-    /// Agents button in its own titlebar space (``View/agentsSidebarToolbar(_:visible:)``),
-    /// so the toolbar leaves it out; collapsed, it leads the toolbar.
+    /// `onSelect` runs when an app tab is chosen, the open one included, and
+    /// must leave Agents mode: choosing a tab while Agents is on is how the
+    /// person leaves it. `sidebar`, when the app has one, adds the toggle
+    /// that leads the toolbar while the sidebar is collapsed (the one that
+    /// leads an open sidebar is ``View/agentsSidebarToggle(_:)``).
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
-                selection: Binding<ID>, windowWidth: CGFloat, agentInSidebar: Bool = false,
+                selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
                 onSelect: @escaping () -> Void = {}, @ToolbarContentBuilder trailing: () -> Trailing) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  agentInSidebar: agentInSidebar, sidebar: sidebar, onSelect: onSelect, content: trailing())
+                  sidebar: sidebar, onSelect: onSelect, content: trailing())
     }
 
     private init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
-                 selection: Binding<ID>, windowWidth: CGFloat, agentInSidebar: Bool,
+                 selection: Binding<ID>, windowWidth: CGFloat,
                  sidebar: Binding<NavigationSplitViewVisibility>?, onSelect: @escaping () -> Void,
                  content: Trailing?) {
-        self.agentInSidebar = agentInSidebar
         self.sidebar = sidebar
         self.agent = agent
         self.history = history
@@ -193,41 +272,50 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
     }
 
     public var body: some ToolbarContent {
-        // Agent is the app's core action, so it sits at the far left, ahead
-        // of history, on every tab.
-        if let agent, !agentInSidebar {
-            ToolbarItem(placement: .navigation) {
-                AgentsToolbarButton(agent)
-            }
-            // Its own glass button, not one more chip in a shared group.
-            .sharedBackgroundVisibility(.hidden)
-        }
-        // Browser-style history, mirrored on ⌘[ / ⌘].
-        ToolbarItemGroup(placement: .navigation) {
-            AgentsToolbarHistoryButtons(history)
-        }
-        // With the sidebar closed its toggle follows Back and Forward, so the
-        // Agent button and the history stay where they are in every mode.
+        // The sidebar's toggle is the first control after the traffic lights.
+        // Open, it sits in the sidebar column's titlebar space; collapsed, it
+        // leads here, ahead of history. Never both.
         if let sidebar, sidebar.wrappedValue == .detailOnly {
             ToolbarItem(placement: .navigation) {
                 AgentsSidebarToggle(visibility: sidebar)
             }
         }
-        // A single tab needs no tab bar.
+        // Browser-style history, mirrored on the app's own shortcuts.
+        ToolbarItemGroup(placement: .navigation) {
+            AgentsToolbarHistoryButtons(history)
+        }
+        // A single segment needs no switcher. Agents counts as one.
         // The bar draws its own glass and hugs its visible tabs; the item
-        // reserves the room a hovered tab's name needs, so the system's glass
-        // behind the item is hidden or it shows empty on both sides.
-        if tabs.count > 1 {
+        // reserves a width that does not change with the selected tab or a
+        // hovered name, so the system's glass behind the item is hidden or it
+        // shows empty on both sides.
+        if tabs.count + (agent == nil ? 0 : 1) > 1 {
             ToolbarItem(placement: .principal) {
-                CollapsingTabBar(selection: selection, tabs: tabs,
-                                 availableWidth: windowWidth - AgentsToolbar.sideReserve * 2,
-                                 onSelect: onSelect)
+                AgentsSwitcher(agent: agent, tabs: tabs, selection: selection, windowWidth: windowWidth,
+                               onSelect: onSelect)
             }
             .sharedBackgroundVisibility(.hidden)
         }
         // Push every trailing control to the window's right edge.
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if let trailing { trailing }
+    }
+}
+
+/// The centre switcher: Agents, then the app's tabs.
+struct AgentsSwitcher<ID: Hashable>: View {
+    let agent: AgentsToolbarAgent?
+    let tabs: [CollapsingTab<ID>]
+    let selection: Binding<ID>
+    let windowWidth: CGFloat
+    let onSelect: () -> Void
+
+    var body: some View {
+        let combined = Binding<AgentsTabID<ID>>(
+            get: { AgentsSegments.selected(agent: agent, selection.wrappedValue) },
+            set: { AgentsSegments.choose($0, agent: agent, selection: selection, onSelect: onSelect) })
+        CollapsingTabBar(selection: combined, tabs: AgentsSegments.tabs(agent: agent, tabs),
+                         availableWidth: windowWidth - AgentsToolbar.sideReserve * 2)
     }
 }
 
@@ -242,11 +330,11 @@ public struct AgentsNoTrailing: ToolbarContent {
 extension AgentsMainToolbar where Trailing == AgentsNoTrailing {
     /// A toolbar with nothing after the tabs.
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
-                selection: Binding<ID>, windowWidth: CGFloat, agentInSidebar: Bool = false,
+                selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
                 onSelect: @escaping () -> Void = {}) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  agentInSidebar: agentInSidebar, sidebar: sidebar, onSelect: onSelect, content: nil)
+                  sidebar: sidebar, onSelect: onSelect, content: nil)
     }
 }
 
@@ -299,15 +387,15 @@ private struct WindowWidthReader: ViewModifier {
 }
 
 extension View {
-    /// The Agents button in the sidebar column's titlebar space, beside the
-    /// sidebar toggle, while the sidebar is `visible`. Put it on the sidebar's
-    /// content, and pass the same flag as `agentInSidebar` to
-    /// ``AgentsMainToolbar`` so the button is in one place at a time. The item
-    /// is declared either way (removing it left an empty glass pill) and only
-    /// its content comes and goes.
-    public func agentsSidebarToolbar(_ agent: AgentsToolbarAgent, visible: Bool,
-                                     sidebar: Binding<NavigationSplitViewVisibility>? = nil) -> some View {
-        modifier(AgentsSidebarToolbar(agent: agent, visible: visible, sidebar: sidebar))
+    /// The sidebar's toggle in the sidebar column's titlebar space, while the
+    /// sidebar is showing, so it is the first control after the traffic lights
+    /// whether the sidebar is open or collapsed. Put it on the sidebar's
+    /// content and pass the same `visibility` as `sidebar` to
+    /// ``AgentsMainToolbar``, which draws the toggle while it is collapsed.
+    /// The item is declared only while the sidebar shows, so none is left
+    /// behind, empty, when it is collapsed.
+    public func agentsSidebarToggle(_ visibility: Binding<NavigationSplitViewVisibility>) -> some View {
+        modifier(AgentsSidebarToolbar(visibility: visibility))
     }
 
     /// Gives the window the toolbar's chrome: the width the tab bar needs,
@@ -394,7 +482,6 @@ struct AgentsToolbarPriorityBridge: NSViewRepresentable {
                     priority = .high
                 } else if labels.contains(item.label) {
                     priority = .high
-                    if item.label == AgentsToolbar.agentsTitle { useAgentsIcon(item) }
                 } else {
                     priority = .low
                 }
@@ -408,22 +495,6 @@ struct AgentsToolbarPriorityBridge: NSViewRepresentable {
             }
             return item.view.map(find) ?? false
         }
-
-        /// The overflow menu drew Agents with a generic glyph; it is the
-        /// Agents icon everywhere.
-        private func useAgentsIcon(_ item: NSToolbarItem) {
-            let image: NSImage?
-            switch AgentsToolbar.agentsIcon {
-            case .symbol(let name): image = LaneIconLibrary.symbolImage(name)
-            case .bundled(let name): image = LaneIconLibrary.bundledImage(name)
-            }
-            guard let image else { return }
-            if item.image == nil { item.image = image }
-            if let menuItem = item.menuFormRepresentation, menuItem.image !== image {
-                menuItem.image = image
-                item.menuFormRepresentation = menuItem
-            }
-        }
     }
 }
 
@@ -435,32 +506,53 @@ public struct AgentsToolbarStrip<ID: Hashable, Trailing: View>: View {
     private let tabs: [CollapsingTab<ID>]
     private let selection: ID
     private let width: CGFloat
+    private let hovered: AgentsTabID<ID>?
     private let search: (prompt: String, hint: String)?
+    private let sidebarToggle: Bool
     private let trailing: Trailing?
 
     public init(agent: AgentsToolbarAgent?, tabs: [CollapsingTab<ID>], selection: ID, width: CGFloat,
-                search: (prompt: String, hint: String)? = nil, @ViewBuilder trailing: () -> Trailing) {
+                search: (prompt: String, hint: String)? = nil, sidebarToggle: Bool = false,
+                @ViewBuilder trailing: () -> Trailing) {
         self.agent = agent
         self.tabs = tabs
         self.selection = selection
         self.width = width
+        self.hovered = nil
         self.search = search
+        self.sidebarToggle = sidebarToggle
         self.trailing = trailing()
+    }
+
+    init(agent: AgentsToolbarAgent?, tabs: [CollapsingTab<ID>], selection: ID, width: CGFloat,
+         hovered: AgentsTabID<ID>?, search: (prompt: String, hint: String)? = nil, sidebarToggle: Bool = false,
+         @ViewBuilder trailing: () -> Trailing) {
+        self.agent = agent
+        self.tabs = tabs
+        self.selection = selection
+        self.width = width
+        self.hovered = hovered
+        self.search = search
+        self.sidebarToggle = sidebarToggle
+        self.trailing = trailing()
+    }
+
+    private func circle(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 30, height: 30)
+            .background(Color.primary.opacity(0.07), in: Circle())
     }
 
     public var body: some View {
         ZStack {
-            CollapsingTabBar(selection: .constant(selection), tabs: tabs,
-                             availableWidth: width - AgentsToolbar.sideReserve * 2, hovered: nil)
+            CollapsingTabBar(selection: .constant(AgentsSegments.selected(agent: agent, selection)),
+                             tabs: AgentsSegments.tabs(agent: agent, tabs),
+                             availableWidth: width - AgentsToolbar.sideReserve * 2, hovered: hovered)
             HStack(spacing: 8) {
-                if let agent { AgentsToolbarButton(agent, drawsGlass: false) }
-                ForEach(["chevron.left", "chevron.right"], id: \.self) { symbol in
-                    Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                }
+                if sidebarToggle { circle("sidebar.left") }
+                ForEach(["chevron.left", "chevron.right"], id: \.self) { circle($0) }
                 Spacer(minLength: 0)
                 trailing
                 if let search {
@@ -475,16 +567,14 @@ public struct AgentsToolbarStrip<ID: Hashable, Trailing: View>: View {
     }
 }
 
-/// The sidebar column's Agents item. The availability check is made on the
-/// view, not inside the toolbar builder, so no conditional toolbar content
-/// is built: an app target linking an older SwiftUI cannot resolve one.
+/// The sidebar column's toggle, declared only while the sidebar shows. The
+/// condition is a plain Bool, not an availability check: an app target linking
+/// an older SwiftUI cannot resolve limited-availability toolbar content.
 private struct AgentsSidebarToolbar: ViewModifier {
-    let agent: AgentsToolbarAgent
-    let visible: Bool
-    let sidebar: Binding<NavigationSplitViewVisibility>?
+    @Binding var visibility: NavigationSplitViewVisibility
 
     func body(content: Content) -> some View {
-        content.toolbar { AgentsSidebarItem(agent: agent, visible: visible, sidebar: sidebar) }
+        content.toolbar { AgentsSidebarItem(visibility: $visibility) }
     }
 }
 
@@ -506,18 +596,12 @@ struct AgentsSidebarToggle: View {
 }
 
 private struct AgentsSidebarItem: ToolbarContent {
-    let agent: AgentsToolbarAgent
-    let visible: Bool
-    let sidebar: Binding<NavigationSplitViewVisibility>?
+    @Binding var visibility: NavigationSplitViewVisibility
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
-            if visible { AgentsToolbarButton(agent) }
-        }
-        .sharedBackgroundVisibility(.hidden)
-        if let sidebar {
+        if visibility != .detailOnly {
             ToolbarItem(placement: .automatic) {
-                if visible { AgentsSidebarToggle(visibility: sidebar) }
+                AgentsSidebarToggle(visibility: $visibility)
             }
         }
     }

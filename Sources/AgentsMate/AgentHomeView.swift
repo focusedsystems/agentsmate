@@ -335,15 +335,7 @@ public struct AgentHomeView: View {
         let backends = store.availableBackends
         if backends.count > 1 {
             Menu("New Session") {
-                NewSessionDefaultItems(store: store) {
-                    Task { await store.newSessionLane(in: LaneGroup(section: nil, lanes: [])) }
-                }
-                ForEach(backends, id: \.id) { backend in
-                    Button("\(backend.displayName)…") {
-                        Task { await store.newLane(in: LaneGroup(section: nil, lanes: []), backendID: backend.id) }
-                    }
-                }
-                OpenSessionByIDItem(store: store, section: nil)
+                NewSessionMenuItems(store: store, group: LaneGroup(section: nil, lanes: []))
             }
             .fixedSize()
             .controlSize(.large)

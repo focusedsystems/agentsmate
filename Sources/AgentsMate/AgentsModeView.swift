@@ -177,6 +177,9 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         .contextMenu(forSelectionType: AgentLane.ID.self) { ids in
             if let id = ids.first, let session = store.sessions[id] {
                 LaneContextMenu(store: store, session: session, rowActions: rowActions)
+            } else if ids.isEmpty {
+                // The list's empty space: the + button's menu.
+                newLaneItems(LaneGroup(section: nil, lanes: []))
             }
         } primaryAction: { ids in
             if let id = ids.first { store.open(id) }
@@ -411,17 +414,11 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         }
     }
 
-    /// One item per agent; each asks for a folder, then starts the lane in
-    /// `group` and selects it.
+    /// The New Session menu for `group`, the same one the empty space's
+    /// context menu and the Agent menu show.
     @ViewBuilder
     private func newLaneItems(_ group: LaneGroup) -> some View {
-        NewSessionDefaultItems(store: store) { Task { await store.newSessionLane(in: group) } }
-        ForEach(store.availableBackends, id: \.id) { backend in
-            Button("\(backend.displayName)…") {
-                Task { await store.newLane(in: group, backendID: backend.id) }
-            }
-        }
-        OpenSessionByIDItem(store: store, section: group.isPinned ? nil : group.section)
+        NewSessionMenuItems(store: store, group: group)
     }
 
     private var selectionBinding: Binding<AgentLane.ID?> {

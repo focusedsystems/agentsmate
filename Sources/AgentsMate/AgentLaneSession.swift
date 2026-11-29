@@ -507,6 +507,16 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         }
     }
 
+    /// What every lane's process is told about the lane: its permanent id, and
+    /// for a lane that must start a session of its own, that it is fresh, so a
+    /// wrapper does not adopt the old conversation or ledger entry its session
+    /// name had.
+    static func laneEnvironment(for lane: AgentLane) -> [String: String] {
+        var env = ["AGENTSMATE_LANE": lane.id]
+        if lane.startsNewSession { env["AGENTSMATE_LANE_FRESH"] = "1" }
+        return env
+    }
+
     private func startProcess(configuration: AgentLaneStore.Configuration) {
         let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
         let attachOnly = attachOnlyLaunch
@@ -525,10 +535,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
         env["TERM_PROGRAM"] = configuration.termProgram
         env["COLORFGBG"] = (view.colorScheme ?? .light).colorFgBg
-        env["AGENTSMATE_LANE"] = lane.id
-        // A lane that must start a session of its own tells the wrapper not
-        // to adopt the old conversation or ledger entry its session name had.
-        if lane.startsNewSession { env["AGENTSMATE_LANE_FRESH"] = "1" }
+        for (key, value) in Self.laneEnvironment(for: lane) { env[key] = value }
         if let url = configuration.sessionFileDirectory?.appendingPathComponent(Self.fileName(lane.id) + ".json") {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             metadataURL = url

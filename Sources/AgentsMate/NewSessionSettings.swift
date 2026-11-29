@@ -84,24 +84,3 @@ public struct AgentNewSessionsSettingsSection: View {
                 .disabled(store.usage == nil || !store.switchesAgentNearLimit)
     }
 }
-
-/// The first items of a New Session menu: the agent a new session starts on
-/// now, headed by why when usage moved it ("Claude at 93%, using Codex").
-/// `start` runs it: it asks for the folder, and the agent is settled for
-/// that folder. Nothing when no agent is in play.
-struct NewSessionDefaultItems: View {
-    @ObservedObject var store: AgentLaneStore
-    let start: () -> Void
-
-    var body: some View {
-        let plan = store.newSessionPlan()
-        if let kind = plan.kind {
-            Section {
-                Button("Default Agent: \(kind.title)…") { start() }
-            } header: {
-                if let reason = plan.reason { Text(reason) }
-            }
-            Divider()
-        }
-    }
-}
