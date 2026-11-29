@@ -436,10 +436,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         generation += 1
         let view = self.view
         view.processDelegate = self
-        view.font = font
+        view.setLaneFont(font)
         view.followAppearance()
         view.installInputHandling()
-        view.getTerminal().changeHistorySize(configuration.scrollback)
+        view.setScrollbackLimit(configuration.scrollback)
         view.scrollSensitivity = configuration.scrollSensitivity
         view.registerForDraggedTypes(AgentTerminalView.droppedTypes)
         view.remoteHost = backend.remoteHost(for: lane)

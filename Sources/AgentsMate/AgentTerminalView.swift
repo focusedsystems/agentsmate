@@ -83,6 +83,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
     public private(set) var colorScheme: TerminalColorScheme?
     private var appAppearanceObservation: NSKeyValueObservation?
     private var inputMonitor: Any?
+    let scrollback = ScrollbackGovernor()
 
     open override func dataReceived(slice: ArraySlice<UInt8>) {
         let requests = colorRequests.scan(slice)
@@ -96,6 +97,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
             super.hideCursor(source: getTerminal())
             caretShown = false
         }
+        scrollback.willFeed(to: getTerminal())
         super.dataReceived(slice: slice)
         for request in requests { handleColorRequest(request) }
         scheduleCaretReveal()
@@ -494,6 +496,51 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// the initialisers; safe to call again.
     func routeSwiftTermLinks() {
         terminalDelegate = linkDelegate
+        scrollback.adopt(getTerminal())
+    }
+
+    /// The most history lines this terminal keeps. The memory behind them is
+    /// taken as output arrives rather than at once; see ``ScrollbackGovernor``.
+    public func setScrollbackLimit(_ lines: Int) {
+        scrollback.setLimit(lines, on: getTerminal())
+    }
+
+    /// Change the text size or face, first making room for the lines a larger
+    /// size rewraps into.
+    public func setLaneFont(_ newFont: NSFont) {
+        guard !newFont.isEqual(font) else { font = newFont; return }
+        scrollback.willChangeFont(from: font, to: newFont, terminal: getTerminal())
+        font = newFont
+        scrollback.didResize(getTerminal())
+    }
+
+    /// Whether a frame of `newSize` gives the columns and rows the terminal
+    /// already has, with room to spare either side, so that the resize is a
+    /// no-op for SwiftTerm and nothing needs cutting for it. SwiftTerm finds
+    /// the columns as (width minus its scroller) over the width of a cell; the
+    /// optimal frame gives that cell width back for the current columns, and
+    /// the scroller's width is unknown but between 0 and 40, so both ends are tried.
+    func gridIsUnchanged(for newSize: NSSize) -> Bool {
+        let terminal = getTerminal()
+        let cols = terminal.cols, rows = terminal.rows
+        let optimal = getOptimalFrameSize()
+        guard cols > 0, rows > 0, optimal.width > 40, optimal.height > 0, newSize.width > 40, newSize.height > 0 else { return false }
+        for scroller in [CGFloat(0), 40] {
+            let columns = Double(cols) * Double(newSize.width - scroller) / Double(optimal.width - scroller)
+            guard columns >= Double(cols) + 0.05, columns < Double(cols + 1) - 0.05 else { return false }
+        }
+        let height = Double(rows) * Double(newSize.height) / Double(optimal.height)
+        return height >= Double(rows) + 0.05 && height < Double(rows + 1) - 0.05
+    }
+
+    open override func setFrameSize(_ newSize: NSSize) {
+        guard scrollback.isEnabled, !gridIsUnchanged(for: newSize) else {
+            super.setFrameSize(newSize)
+            return
+        }
+        scrollback.willResize(from: frame.size, to: newSize, terminal: getTerminal())
+        super.setFrameSize(newSize)
+        scrollback.didResize(getTerminal())
     }
 
     public override init(frame: NSRect) {
@@ -949,6 +996,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     /// Clear the screen and scrollback, then ask the program to redraw.
     public func clearScreen() {
+        scrollback.willFeed(to: getTerminal())
         feed(text: "\u{1b}[2J\u{1b}[3J\u{1b}[H")
         send([0x0c])
     }
