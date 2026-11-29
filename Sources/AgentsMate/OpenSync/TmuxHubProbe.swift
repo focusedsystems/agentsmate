@@ -40,7 +40,7 @@ public extension AttachOnly {
                               ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
         guard isSafeWord(name), isSafeWord(host), SharedLanePaths.isValidAppID(appID), nonce.count == 16, nonce.allSatisfy(\.isHexDigit),
               isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
-        let isLocal = thisMac.map({ $0.lowercased() }).contains(host.lowercased())
+        let isLocal = AttachOnly.isThisMac(host, thisMac)
         let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -u -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
         let board = "$HOME/" + OpenLanePaths.relativePath(appID: appID)
         let script = "printf '%s\\n' 'AMX-\(nonce)-1'; \(program) list-sessions -F \(ShellQuote.quote(queryFormat)) 2>/dev/null; "

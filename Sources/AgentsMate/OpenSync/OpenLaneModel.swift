@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The package-level switches for sharing which lanes are open. Both are off
 /// until the whole path (record, merge, attach, apply) has passed its tests;
@@ -20,6 +21,29 @@ public enum OpenLaneSync {
     /// Whether a Mac that restarts lanes' views at launch uses the shared open set for the lanes it reopens, in place
     /// of its own saved snapshot. Its own switch, off: with it off, today's restore is untouched.
     public static var sharedRestoreEnabled = false
+
+    /// The launch argument that turns the feature on for a live test, for that launch of that app only.
+    public static let liveTestArgument = "--agentsmate-open-lanes-live-test"
+    /// Whether this launch was started with ``liveTestArgument``. Nothing stores it: the next launch without the argument
+    /// is a normal one, with every switch off, and the person's setting is read as it was.
+    public private(set) static var liveTestMode = false
+
+    /// Read once, when a lane store is made. With the argument present this turns on recording, automatic opening of tmux
+    /// lanes, and the sync setting for this launch, and says so in the log and in the app's settings. Without it nothing
+    /// changes: this never turns anything off, so a test that set the switches itself keeps them.
+    public static func applyLaunchArguments(_ arguments: [String] = CommandLine.arguments) {
+        guard arguments.contains(liveTestArgument), !liveTestMode else { return }
+        liveTestMode = true
+        recordingEnabled = true
+        automaticOpeningEnabled = true
+        automaticKinds = ["tmux"]
+        Logger(subsystem: "agentsmate", category: "open-lanes").notice("Open lanes live-test mode is ON for this launch only")
+    }
+
+    /// For tests: every switch back to its default.
+    static func resetForTesting() {
+        liveTestMode = false; recordingEnabled = false; automaticOpeningEnabled = false; automaticKinds = []; sharedRestoreEnabled = false
+    }
 }
 
 /// A JSON value, kept as read so a field this version does not know survives

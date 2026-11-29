@@ -110,7 +110,7 @@ public enum ClaudeLiveAttach {
         if let want = expected.sessionID, e.sessionID != want { return click("The session's conversation is not the one this lane had.") }
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
         let line = "exec " + ShellQuote.quote(claude) + " attach " + ShellQuote.quote(expected.id)
-        if thisMac.map({ $0.lowercased() }).contains(expected.host.lowercased()) { return .attach(line: line) }
+        if AttachOnly.isThisMac(expected.host, thisMac) { return .attach(line: line) }
         // The machine's own record must name the alias, as on the tmux path.
         let me = ShellQuote.quote(expected.host)
         let guarded = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(line); "
@@ -128,7 +128,7 @@ public enum ClaudeLiveAttach {
     public static func listQuery(host: String, thisMac: Set<String>, claude: String = "claude",
                                  ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
         guard AttachOnly.isSafeWord(host), AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
-        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (claude, ["agents", "--json"]) }
+        if AttachOnly.isThisMac(host, thisMac) { return (claude, ["agents", "--json"]) }
         let remote = ShellQuote.quote(claude) + " agents --json"
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
@@ -137,7 +137,7 @@ public enum ClaudeLiveAttach {
     public static func processQuery(pid: Int, host: String, thisMac: Set<String>, ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
         guard pid > 1, AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(ssh) else { return nil }
         let ps = ["-p", String(pid), "-o", "lstart=", "-o", "command="]
-        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return ("/bin/ps", ps) }
+        if AttachOnly.isThisMac(host, thisMac) { return ("/bin/ps", ps) }
         return (ssh, AutomaticSSH.options + ["--", host, (["/bin/ps"] + ps).map(ShellQuote.quote).joined(separator: " ")])
     }
 

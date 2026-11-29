@@ -319,3 +319,17 @@ actor AuthorisationCalls {
     private var n = 0
     func next() -> Int { defer { n += 1 }; return n }
 }
+
+/// One answer to "is this host this Mac": the app's own rule, not a copy of it.
+final class AttachThisMacRuleTests: XCTestCase {
+    func testTheAttachUsesTheAppsOneRuleForThisMac() {
+        let names: Set<String> = ["Rod-Desktop"], registry: Set<String> = ["mac-desktop"]
+        for host in ["Rod-Desktop", "rod-desktop", "mac-desktop", "mac-desktop.local", "MAC-DESKTOP.ts.net", "mac-desktop.tail1234.ts.net"] {
+            XCTAssertEqual(AttachOnly.isThisMac(host, names.union(registry), registryNames: registry), AgentHosts.namesThisMac(host, names: names.union(registry), registryNames: registry), host)
+        }
+        XCTAssertTrue(AttachOnly.isThisMac("mac-desktop.local", names.union(registry), registryNames: registry))
+        XCTAssertFalse(AttachOnly.isThisMac("mac-desktop.other.example", names.union(registry), registryNames: registry), "another domain is another machine")
+        XCTAssertFalse(AttachOnly.isThisMac("mac-laptop", names.union(registry), registryNames: registry))
+        XCTAssertFalse(AttachOnly.isThisMac("rod-desktop.example.net", names.union(registry), registryNames: registry), "a generic name's first label matches nothing")
+    }
+}

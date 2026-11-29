@@ -12,7 +12,8 @@ extension AgentLaneStore {
     }
 
     /// The person's setting. One reader, and a missing value is off: nothing here is on until it is turned on.
-    var syncOpenLanesSetting: Bool { defaults.object(forKey: keys.syncOpenLanes) as? Bool ?? false }
+    /// In a live-test launch it reads as on, for that launch only, without touching what the person stored.
+    var syncOpenLanesSetting: Bool { OpenLaneSync.liveTestMode || (defaults.object(forKey: keys.syncOpenLanes) as? Bool ?? false) }
 
     func startOpenLaneSync() {
         // Nothing here reads a file on the main thread: the registry was loaded when the store was made, and the saved copy
@@ -23,14 +24,13 @@ extension AgentLaneStore {
         let cacheFile = settings.cacheFile.deletingLastPathComponent().appendingPathComponent("open-lanes-state.json")
         Task.detached(priority: .utility) { [weak self] in
             let saved = FileOpenLaneCache(file: cacheFile).load()
-            // This Mac's names are worked out once per launch and the first time can take a while (a name lookup), so it is
-            // done here and not on the main actor.
-            let names = AgentHosts.thisMacNames.union([hosts.selfName])
-            await MainActor.run { self?.finishStartingOpenLaneSync(saved: saved, hosts: hosts, hub: hub, appID: settings.appID, cacheFile: cacheFile, thisMac: names) }
+            await MainActor.run { self?.finishStartingOpenLaneSync(saved: saved, hosts: hosts, hub: hub, appID: settings.appID, cacheFile: cacheFile) }
         }
     }
 
-    private func finishStartingOpenLaneSync(saved: OpenLaneSnapshot?, hosts: AgentHosts, hub: AgentHosts.Host, appID: String, cacheFile: URL, thisMac: Set<String>) {
+    private func finishStartingOpenLaneSync(saved: OpenLaneSnapshot?, hosts: AgentHosts, hub: AgentHosts.Host, appID: String, cacheFile: URL) {
+        // This Mac's names, by the app's one rule: nothing is looked up on the network and nothing waits.
+        let thisMac = AgentHosts.localNames(registry: hosts)
         openLaneStarting = false
         // It may have been turned off, or started some other way, while the saved copy was being read.
         guard openLaneCoordinator == nil, sharesOpenLanes else { return }

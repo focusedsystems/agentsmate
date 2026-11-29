@@ -93,7 +93,13 @@ public struct AgentLaneSettingsSection: View {
             // Hidden until the whole path is on, and for an app with no hosts registry: no change anyone can see.
             if OpenLaneSync.settingIsVisible, store.agentHosts?.hub != nil {
                 Toggle("Keep open lanes in sync between Macs", isOn: $syncOpenLanes)
+                    .disabled(OpenLaneSync.liveTestMode)
                     .help("Open the lanes you left open on your other Mac, and close the ones you closed there. Sessions are never started, stopped or typed into.")
+            }
+            if OpenLaneSync.liveTestMode {
+                Label("Open lanes live test: sync is on for this launch only. Quit and open the app normally to turn it off.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("openLanesLiveTestBanner")
             }
             if store.agentRenameAvailable {
                 Toggle("Rename the agent’s session too", isOn: Binding(get: { store.renamesAgentSession },

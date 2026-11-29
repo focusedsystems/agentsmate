@@ -12,7 +12,7 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
     }
     private let registry = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop")
 
-    override func tearDown() { OpenLaneSync.recordingEnabled = false }
+    override func tearDown() { OpenLaneSync.resetForTesting() }
 
     func testEverySwitchIsOffByDefault() {
         XCTAssertFalse(OpenLaneSync.recordingEnabled)
@@ -111,5 +111,30 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         XCTAssertFalse(s.openLaneStarting)
         XCTAssertNil(s.openLaneCoordinator, "turned off meanwhile: nothing was started")
         XCTAssertNil(s.openLaneTimer)
+    }
+
+    /// The live test is asked for by a launch argument and lasts for that launch: without it nothing is on, with it the three
+    /// switches and the sync setting read as on, and nothing is written to the person's stored setting.
+    func testTheLiveTestArgumentTurnsItOnForThatLaunchOnly() {
+        OpenLaneSync.applyLaunchArguments(["/Applications/App.app/Contents/MacOS/App", "-NSDocumentRevisionsDebugMode", "YES"])
+        XCTAssertFalse(OpenLaneSync.recordingEnabled); XCTAssertFalse(OpenLaneSync.liveTestMode)
+        XCTAssertFalse(OpenLaneSync.automaticOpeningEnabled); XCTAssertTrue(OpenLaneSync.automaticKinds.isEmpty)
+
+        let suite = "agentsmate-live-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        OpenLaneSync.applyLaunchArguments(["App", OpenLaneSync.liveTestArgument])
+        XCTAssertTrue(OpenLaneSync.liveTestMode && OpenLaneSync.recordingEnabled && OpenLaneSync.automaticOpeningEnabled)
+        XCTAssertEqual(OpenLaneSync.automaticKinds, ["tmux"])
+        XCTAssertFalse(OpenLaneSync.sharedRestoreEnabled, "restore stays off")
+        XCTAssertFalse(ClaudeLiveAttach.enabled, "and the Claude attach")
+        let s = store(shared: true, hosts: registry, defaults: defaults)
+        XCTAssertTrue(s.syncOpenLanesSetting, "the setting reads as on for this launch")
+        XCTAssertTrue(s.sharesOpenLanes)
+        XCTAssertNil(defaults.object(forKey: s.keys.syncOpenLanes), "and nothing was stored")
+
+        // The next normal launch is a new process: with everything back at its default the setting is off again.
+        OpenLaneSync.resetForTesting()
+        XCTAssertFalse(s.syncOpenLanesSetting)
+        XCTAssertFalse(s.sharesOpenLanes)
     }
 }

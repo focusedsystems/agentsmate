@@ -463,6 +463,8 @@ public final class AgentLaneStore: ObservableObject {
 
     public init(configuration: Configuration, backends: [any LaneBackend],
                 statusFeed: LaneStatusFeed? = LaneStatusFeed(), defaults: UserDefaults = .standard) {
+        // A live test of open lanes is asked for by a launch argument, for this launch only; without it this does nothing.
+        OpenLaneSync.applyLaunchArguments()
         self.configuration = configuration
         self.defaultRepositoryOrder = configuration.defaultRepositoryOrder
         self.keys = AgentsModeKeys(prefix: configuration.defaultsPrefix)

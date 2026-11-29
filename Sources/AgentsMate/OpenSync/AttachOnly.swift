@@ -131,7 +131,7 @@ public enum AttachOnly {
         guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
         }
-        let isLocal = thisMac.map({ $0.lowercased() }).contains(host.lowercased())
+        let isLocal = isThisMac(host, thisMac)
         // A remote shell's PATH is not the login shell's, so the program there is an absolute path.
         let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
         let id = identity.id
@@ -167,7 +167,7 @@ public enum AttachOnly {
               socket.map(isSafeWord) ?? true else { return nil }
         let base = ["-u", "-f", "/dev/null"] + (socket.map { ["-L", $0] } ?? [])
         let args = base + ["list-sessions", "-F", queryFormat]
-        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (tmux, args) }
+        if isThisMac(host, thisMac) { return (tmux, args) }
         let remote = ([ShellQuote.quote(remoteTmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
@@ -222,6 +222,12 @@ public enum AttachOnly {
         !name.isEmpty && name.utf8.count <= 200 && !name.hasPrefix("-") && name.utf8.allSatisfy {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2F || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
         }
+    }
+
+    /// Whether `host` names this Mac, by the app's one rule (`AgentHosts.namesThisMac`): this Mac's own names exactly, and
+    /// the registry's name for it also under `.local` or a tailnet. The registry is the app's cached read of it.
+    static func isThisMac(_ host: String, _ thisMac: Set<String>, registryNames: @autoclosure () -> Set<String> = AgentHosts.loadCached()?.selfNames ?? []) -> Bool {
+        AgentHosts.namesThisMac(host, names: thisMac, registryNames: registryNames())
     }
 
     /// An absolute path only, and only characters that need no quoting. A bare name would be looked up in whatever PATH
