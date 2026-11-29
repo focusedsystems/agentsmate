@@ -521,7 +521,11 @@ public final class AgentLaneStore: ObservableObject {
             // or is reopened hidden, still mirrors its rows: sync starts a few
             // seconds after launch whether or not the app is frontmost.
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.sharedLanesStartDelay) { [weak self] in
-                MainActor.assumeIsolated { self?.sharedLanes?.start() }
+                MainActor.assumeIsolated {
+                    self?.sharedLanes?.start()
+                    // Does nothing unless the open-lane switch is on, there is a hub, and the setting is on.
+                    self?.startOpenLaneSync()
+                }
             }
         }
         if configuration.hostSessions != nil {
@@ -1503,6 +1507,8 @@ public final class AgentLaneStore: ObservableObject {
     public var openLaneCoordinator: OpenLaneCoordinator?
     /// When the person last typed or clicked in a terminal here, for holding a synced selection back while they work.
     var lastUserInteraction: Date?
+    var openLaneObservers: [NSObjectProtocol] = []
+    var openLaneTimer: CadenceTimer?
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false

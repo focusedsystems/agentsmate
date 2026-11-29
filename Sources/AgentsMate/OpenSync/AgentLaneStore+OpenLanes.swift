@@ -61,6 +61,9 @@ extension AgentLaneStore: OpenLaneHost {
     public func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {
         guard let session = sessions[laneID], !session.isAttached, let lane = lanes.first(where: { $0.id == laneID }) else { return false }
         session.resumeOnStart = false
+        // The terminal starts at the window's size when it is known, so the first client of a session nobody has
+        // open does not give it a size nobody chose. A later layout may still change it.
+        if let size { session.view.getTerminal().resize(cols: size.columns, rows: size.rows) }
         session.attachOnlyLaunch = TerminalLaunch(executable: AgentLaneSession.loginShell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
         automaticViewOperations[laneID] = operation
         // Straight to the session: not the app's start hook, not its bindings, no selection, no focus, no ownership.
