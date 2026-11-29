@@ -47,7 +47,7 @@ public enum SessionTitle {
         return codexNames(parsing: data, droppingFirstLine: start > 0 && data.first != 0x0A)
     }
 
-    static func codexNames(parsing data: Data, droppingFirstLine: Bool = false) -> [String: String] {
+    public static func codexNames(parsing data: Data, droppingFirstLine: Bool = false) -> [String: String] {
         var names: [String: String] = [:]
         var lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
         if droppingFirstLine, !lines.isEmpty { lines.removeFirst() }

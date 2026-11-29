@@ -67,6 +67,9 @@ public struct HostSessionListing: Equatable, Sendable {
     /// The host's ledger files and job records, read in the same ask, when it
     /// sent them (see ``SessionLedger``). Nil from a host that sent none.
     var ledger: SessionLedger?
+    /// The titles that host's agents give their sessions, read in the same ask.
+    /// Empty from a host that sent none.
+    public var titles = RemoteTitles()
 
     public init(claude: [LaneStatus] = [], tmux: [String] = [], bindings: [String: String] = [:],
                 bindingsKnown: Bool = true, records: [LaneStatus] = []) {
@@ -75,6 +78,31 @@ public struct HostSessionListing: Equatable, Sendable {
         self.tmux = tmux
         self.bindings = bindings
         self.bindingsKnown = bindingsKnown
+    }
+}
+
+/// What a host's agents call their sessions, by the exact session id, read
+/// from that host's own conversation files and Codex name index. Only what
+/// was read: a session missing here has no known title, never an empty one.
+public struct RemoteTitles: Equatable, Sendable {
+    /// Claude's title for a session, as its conversation file gives it (a
+    /// title Claude generated is not one).
+    public var claude: [String: String] = [:]
+    /// Codex's name for a thread.
+    public var codex: [String: String] = [:]
+
+    public init(claude: [String: String] = [:], codex: [String: String] = [:]) {
+        self.claude = claude
+        self.codex = codex
+    }
+
+    /// The title of one session, nil when not known.
+    public func title(sessionID: String, agent: String?) -> String? {
+        switch agent?.lowercased() {
+        case "claude": claude[sessionID]
+        case "codex": codex[sessionID]
+        default: nil
+        }
     }
 }
 
@@ -106,6 +134,8 @@ enum HostSessions {
         var bindings: String { "<<agentsmate:\(nonce):bindings>>" }
         /// Before the host's lane status files, one record to a line.
         var records: String { "<<agentsmate:\(nonce):records>>" }
+        /// Before the titles its agents give the sessions the status files name.
+        var titles: String { "<<agentsmate:\(nonce):titles>>" }
         /// Before the host's ledger lines, after its lane status files.
         var ledger: String { "<<agentsmate:\(nonce):ledger>>" }
         /// Followed on its line by the bindings command's exit status.
@@ -124,6 +154,24 @@ enum HostSessions {
     static let recordsCommand = #"d="${AGENTSMATE_STATUS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate/lanes}"; "# +
         #"for f in "$d"/*.json; do [ -f "$f" ] && { tr -d '\n' < "$f"; echo; }; done"#
 
+    /// The `sh` command that prints, read-only and bounded, what the agents on
+    /// this host call the sessions the status files name: for each Claude
+    /// session whose file is under `~/.claude/projects/` and is named for the
+    /// session, the last few title lines of the file's final 256 KB, and the
+    /// last 300 lines of Codex's name index. At most 60 status files are
+    /// read, and every line is cut to 1000 characters.
+    static let titlesCommand = #"d="${AGENTSMATE_STATUS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate/lanes}"; n=0; "# +
+        #"for f in "$d"/*.json; do [ -f "$f" ] || continue; n=$((n+1)); [ "$n" -gt 60 ] && break; "# +
+        #"r=$(tr -d '\n' < "$f" | head -c 20000); "# +
+        #"id=$(printf '%s' "$r" | sed -n 's/.*"sessionID" *: *"\([A-Za-z0-9-]*\)".*/\1/p'); "# +
+        #"ag=$(printf '%s' "$r" | sed -n 's/.*"agent" *: *"\([a-z]*\)".*/\1/p'); "# +
+        #"t=$(printf '%s' "$r" | sed -n 's/.*"transcriptPath" *: *"\([^"]*\)".*/\1/p'); "# +
+        #"[ "$ag" = claude ] && [ -n "$id" ] || continue; "# +
+        #"case "$t" in *..*) continue;; "$HOME"/.claude/projects/*/"$id".jsonl) ;; *) continue;; esac; "# +
+        #"[ -f "$t" ] || continue; echo "@claude $id"; "# +
+        #"tail -c 262144 "$t" 2>/dev/null | grep -a -E '"type": *"(custom-title|agent-name|ai-title)"' | tail -n 6 | cut -c1-1000; done; "# +
+        #"x="$HOME/.codex/session_index.jsonl"; [ -f "$x" ] && { echo "@codex"; tail -n 300 "$x" 2>/dev/null | cut -c1-1000; }; true"#
+
     /// With `statusOnly`, the lighter ask that keeps remote status current:
     /// Claude's session list, the tmux names and the status files, without
     /// running the bindings command.
@@ -141,6 +189,8 @@ enum HostSessions {
         }
         lines.append("echo; echo " + ShellQuote.quote(marks.records))
         lines.append("/bin/sh -c " + ShellQuote.quote(recordsCommand) + " 2>/dev/null")
+        lines.append("echo; echo " + ShellQuote.quote(marks.titles))
+        lines.append("/bin/sh -c " + ShellQuote.quote(titlesCommand) + " 2>/dev/null")
         if !statusOnly {
             lines.append("echo; echo " + ShellQuote.quote(marks.ledger))
             lines.append("/bin/sh -c " + ShellQuote.quote(SessionLedger.listingCommand) + " 2>/dev/null")
@@ -174,15 +224,19 @@ enum HostSessions {
         let statusLines = lines.indices.filter { lines[$0].hasPrefix(marks.status) }
         let recordMarks = lines.indices.filter { lines[$0] == marks.records }
         let ledgerMarks = lines.indices.filter { lines[$0] == marks.ledger }
+        let titleMarks = lines.indices.filter { lines[$0] == marks.titles }
         guard let tmux = only(marks.tmux), let bindings = only(marks.bindings), let end = only(marks.end),
               statusLines.count == 1, case let status = statusLines[0], recordMarks.count <= 1, ledgerMarks.count <= 1,
+              titleMarks.count <= 1,
+              titleMarks.first.map({ (recordMarks.first ?? bindings) < $0 && $0 < (ledgerMarks.first ?? status) }) ?? true,
               tmux < bindings, bindings < status, status < end,
               recordMarks.first.map({ bindings < $0 && $0 < status }) ?? true,
               ledgerMarks.first.map({ (recordMarks.first ?? bindings) < $0 && $0 < status }) ?? true,
               let code = Int(lines[status].dropFirst(marks.status.count)) else { return nil }
         let recordsAt = recordMarks.first
         let ledgerAt = ledgerMarks.first
-        let records = (recordsAt.map { Array(lines[($0 + 1)..<(ledgerAt ?? status)]) } ?? []).compactMap { line -> LaneStatus? in
+        let titlesAt = titleMarks.first
+        let records = (recordsAt.map { Array(lines[($0 + 1)..<(titlesAt ?? ledgerAt ?? status)]) } ?? []).compactMap { line -> LaneStatus? in
             let text = line.trimmingCharacters(in: .whitespaces)
             return text.isEmpty ? nil : LaneStatusDirectory.decode(Data(text.utf8))
         }
@@ -192,15 +246,58 @@ enum HostSessions {
         // not known.
         let bindingsKnown = code == 0
         var bound: [String: String] = [:]
-        for line in lines[(bindings + 1)..<(recordsAt ?? ledgerAt ?? status)] {
+        for line in lines[(bindings + 1)..<(recordsAt ?? titlesAt ?? ledgerAt ?? status)] {
             let fields = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard fields.count == 2, !fields[0].isEmpty, isValidAgentID(fields[1]) else { continue }
             bound[fields[0]] = fields[1]
         }
         var listing = HostSessionListing(claude: claude, tmux: Array(names), bindings: bindingsKnown ? bound : [:],
                                          bindingsKnown: bindingsKnown, records: records)
+        listing.titles = titlesAt.map { parseTitles(Array(lines[($0 + 1)..<(ledgerAt ?? status)])) } ?? RemoteTitles()
         listing.ledger = ledgerAt.map { SessionLedger.parse(listing: Array(lines[($0 + 1)..<status])) }
         return listing
+    }
+
+    /// The most sessions' titles one answer carries.
+    static let maximumTitledSessions = 100
+
+    /// Titles from the lines of a host's titles section (see ``titlesCommand``).
+    /// A title is read as the agent's own conversation file would be read, so
+    /// one Claude generated is left out, and anything unreadable adds nothing.
+    static func parseTitles(_ lines: [String]) -> RemoteTitles {
+        var titles = RemoteTitles()
+        var claudeID: String?
+        var claudeLines: [String] = []
+        var codexLines: [String] = []
+        var inCodex = false
+        func finishClaude() {
+            guard let id = claudeID, titles.claude.count < maximumTitledSessions else { claudeID = nil; claudeLines = []; return }
+            var transcript = LaneTranscript(path: "", window: nil)
+            transcript.consume(Data((claudeLines.joined(separator: "\n") + "\n").utf8))
+            if let title = transcript.sessionTitle { titles.claude[id] = title }
+            claudeID = nil
+            claudeLines = []
+        }
+        for line in lines {
+            if line.hasPrefix("@claude ") {
+                finishClaude()
+                inCodex = false
+                let id = String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)
+                claudeID = isValidAgentID(id) ? id : nil
+            } else if line == "@codex" {
+                finishClaude()
+                inCodex = true
+            } else if inCodex {
+                codexLines.append(line)
+            } else if claudeID != nil {
+                claudeLines.append(line)
+            }
+        }
+        finishClaude()
+        if !codexLines.isEmpty {
+            titles.codex = SessionTitle.codexNames(parsing: Data((codexLines.joined(separator: "\n") + "\n").utf8))
+        }
+        return titles
     }
 
     /// Ask one host. Nil means unknown: ssh failed, timed out, or the

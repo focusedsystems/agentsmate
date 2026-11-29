@@ -15,6 +15,12 @@ public struct SharedLaneList: Equatable, Sendable {
         /// Reused forever; it is the lane's `$AGENTSMATE_LANE`.
         public var id: String
         public var title: String?
+        /// When ``title`` last changed, on the Mac that changed it. Nil for a
+        /// copy written before this field existed, or by a build that does not
+        /// know it: that copy's name never beats one with a time. The name
+        /// is merged on this alone, apart from the rest of the lane, so a pin
+        /// or a move made with an old name cannot carry it over a newer one.
+        public var titleUpdated: Date?
         /// The folder, with the home folder written `~`.
         public var directory: String?
         public var backendID: String
@@ -48,8 +54,9 @@ public struct SharedLaneList: Equatable, Sendable {
                     command: String? = nil, variantFlag: String? = nil, variant: String? = nil,
                     host: String? = nil, section: String? = nil, pinned: Bool? = nil,
                     icon: String? = nil, tint: String? = nil, sessionName: String? = nil,
-                    agentSessionID: String? = nil, overlay: Bool? = nil,
+                    agentSessionID: String? = nil, overlay: Bool? = nil, titleUpdated: Date? = nil,
                     order: Int = 0, updated: Date = SharedLaneList.now()) {
+            self.titleUpdated = titleUpdated
             self.icon = icon
             self.tint = tint
             self.sessionName = sessionName
@@ -75,6 +82,7 @@ public struct SharedLaneList: Equatable, Sendable {
             var a = self, b = other
             a.order = 0; b.order = 0
             a.updated = .distantPast; b.updated = .distantPast
+            a.titleUpdated = nil; b.titleUpdated = nil
             return a == b
         }
     }
@@ -128,11 +136,17 @@ public struct SharedLaneList: Equatable, Sendable {
         var lanes: [String: Lane] = [:]
         var firstSeen: [String] = []
         let restore = copies.allSatisfy(\.restore)
+        var titles: [String: Lane] = [:]
         for copy in copies {
             for close in copy.closed {
                 closedAt[close.id] = max(closedAt[close.id] ?? .distantPast, close.at)
             }
             for lane in copy.lanes {
+                if let held = titles[lane.id] {
+                    if nameWins(lane, over: held, now: now) { titles[lane.id] = lane }
+                } else {
+                    titles[lane.id] = lane
+                }
                 if let held = lanes[lane.id] {
                     if lane.updated >= held.updated { lanes[lane.id] = lane }
                 } else {
@@ -142,7 +156,15 @@ public struct SharedLaneList: Equatable, Sendable {
             }
         }
         var live = firstSeen.compactMap { id -> Lane? in
-            guard let lane = lanes[id] else { return nil }
+            guard var lane = lanes[id] else { return nil }
+            // The name is the newest change of the name, whichever copy of the
+            // rest of the lane won. Copies with no time for it never decide.
+            if let named = titles[id], let at = named.titleUpdated {
+                lane.title = named.title
+                lane.titleUpdated = min(at, now.addingTimeInterval(maxClockSkew))
+            } else if lane.titleUpdated != nil {
+                lane.titleUpdated = nil
+            }
             if let at = closedAt[id], at >= lane.updated { return nil }
             return lane
         }
@@ -170,6 +192,26 @@ public struct SharedLaneList: Equatable, Sendable {
         return SharedLaneList(lanes: ordered, closed: closed, restore: restore)
     }
 
+    /// How far ahead of this Mac's clock a name's time is believed. A Mac
+    /// whose clock runs fast can hold a name no longer than this past the
+    /// others' changes.
+    static let maxClockSkew: TimeInterval = 5 * 60
+
+    /// Whether `a`'s name beats `b`'s: the later change of the name wins, a
+    /// copy with no time never beats one with a time, and the same time
+    /// goes to the greater name, so every Mac settles on the same one.
+    static func nameWins(_ a: Lane, over b: Lane, now: Date) -> Bool {
+        switch (a.titleUpdated, b.titleUpdated) {
+        case (nil, _): return false
+        case (_?, nil): return true
+        case (let x?, let y?):
+            let limit = now.addingTimeInterval(maxClockSkew)
+            let (ax, by) = (min(x, limit), min(y, limit))
+            if ax != by { return ax > by }
+            return (a.title ?? "") > (b.title ?? "")
+        }
+    }
+
     /// One sync's merge. `local` is this Mac's lanes as they stand, their
     /// `updated` ignored: a lane unchanged since `base` (the list as last
     /// synced) keeps base's time and anything else changed here now.
@@ -189,6 +231,10 @@ public struct SharedLaneList: Equatable, Sendable {
         let stamped = local.map { lane -> Lane in
             var lane = lane
             if let known = base.lane(lane.id) {
+                // The name's own time: when the person or the session changed
+                // it, kept while it stays what the last sync saw.
+                if lane.title != known.title { lane.titleUpdated = lane.titleUpdated ?? now }
+                else { lane.titleUpdated = known.titleUpdated ?? lane.titleUpdated }
                 guard known.sameContent(as: lane) else {
                     lane.updated = now
                     return lane
@@ -207,6 +253,7 @@ public struct SharedLaneList: Equatable, Sendable {
             } else if let theirs = remote.lane(lane.id) {
                 return firstMerge(mine: lane, theirs: theirs, edited: edited, now: now)
             } else {
+                if lane.title != nil { lane.titleUpdated = lane.titleUpdated ?? min(edited ?? now, now) }
                 lane.updated = min(edited ?? now, now)
             }
             return lane
@@ -326,7 +373,7 @@ extension SharedLaneList.Closed {
 extension SharedLaneList.Lane: Codable {
     private enum CodingKeys: String, CodingKey {
         case id, title, directory, backendID, command, variantFlag, variant, host, section, pinned, order, updated
-        case icon, tint, sessionName, agentSessionID, overlay
+        case icon, tint, sessionName, agentSessionID, overlay, titleUpdated
     }
 
     public init(from decoder: Decoder) throws {
@@ -346,6 +393,7 @@ extension SharedLaneList.Lane: Codable {
         sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
         agentSessionID = try c.decodeIfPresent(String.self, forKey: .agentSessionID)
         overlay = try c.decodeIfPresent(Bool.self, forKey: .overlay)
+        titleUpdated = (try? c.decodeIfPresent(String.self, forKey: .titleUpdated)).flatMap { $0 }.flatMap { try? SharedLaneDate.decode($0) }
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
         updated = try c.decodeIfPresent(String.self, forKey: .updated).map(SharedLaneDate.decode) ?? .distantPast
     }
@@ -369,6 +417,7 @@ extension SharedLaneList.Lane: Codable {
         try c.encode(sessionName, forKey: .sessionName)
         try c.encode(agentSessionID, forKey: .agentSessionID)
         try c.encode(overlay, forKey: .overlay)
+        if let titleUpdated { try c.encode(SharedLaneDate.encode(titleUpdated), forKey: .titleUpdated) }
         try c.encode(order, forKey: .order)
         try c.encode(SharedLaneDate.encode(updated), forKey: .updated)
     }

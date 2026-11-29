@@ -45,6 +45,12 @@ struct LaneTitleSync: Equatable {
     /// What is saved with a queued rename, so a relaunch can still tell a
     /// session renamed meanwhile from the title the row was measured against.
     var savedBaseline: String? { pending != nil ? baseline : nil }
+
+    /// The row's name came from another Mac, and the agent's title has not
+    /// been read since: the first one read is settled, not a change.
+    private var learnFirst = false
+    /// The title read once since then, waiting for the same one a second time.
+    private var learning: String?
     /// The agent's title still showed the old name after every attempt, so
     /// the rename never arrived. The row keeps the person's name.
     private(set) var gaveUp = false
@@ -65,7 +71,7 @@ struct LaneTitleSync: Equatable {
 
     static func == (a: Self, b: Self) -> Bool {
         a.acknowledged == b.acknowledged && a.pending == b.pending && a.awaiting?.name == b.awaiting?.name
-            && a.candidate == b.candidate && a.gaveUp == b.gaveUp
+            && a.candidate == b.candidate && a.gaveUp == b.gaveUp && a.learnFirst == b.learnFirst
     }
 
     /// Whether two names are the same once flattened to one plain line.
@@ -80,11 +86,32 @@ struct LaneTitleSync: Equatable {
         baseline = seen ?? acknowledged
         baselineReadSince = false
         rival = nil
+        learnFirst = false
+        learning = nil
         pending = name
         awaiting = nil
         candidate = nil
         attempts = 0
         gaveUp = false
+    }
+
+    /// Another Mac gave the row this name. What the agent's title says now
+    /// (or, when it is not read yet, the first it says) is what that Mac saw
+    /// or older, so it never becomes the row's name; only a later change does.
+    /// A rename waiting here is dropped for the newer name.
+    mutating func nameSetElsewhere(sessionTitle: String?) {
+        baseline = nil
+        baselineReadSince = false
+        rival = nil
+        learning = nil
+        pending = nil
+        awaiting = nil
+        candidate = nil
+        attempts = 0
+        gaveUp = false
+        let clean = sessionTitle.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
+        acknowledged = clean
+        learnFirst = clean == nil
     }
 
     /// The row now shows another session, so nothing queued or settled
@@ -99,6 +126,8 @@ struct LaneTitleSync: Equatable {
         candidate = nil
         acknowledged = nil
         seen = nil
+        learnFirst = false
+        learning = nil
         attempts = 0
         gaveUp = false
     }
@@ -151,7 +180,17 @@ struct LaneTitleSync: Equatable {
                 }
             }
         }
-        guard let clean else { candidate = nil; rival = nil; return nil }
+        guard let clean else { candidate = nil; rival = nil; learning = nil; return nil }
+        if learnFirst {
+            // What the session says now is what that Mac saw or older: settled once
+            // the same title has been read twice in a row, and never the row's name.
+            guard Self.same(learning, clean) else { learning = clean; return nil }
+            learnFirst = false
+            learning = nil
+            acknowledged = clean
+            candidate = nil
+            return nil
+        }
         if let wanted = pending ?? awaiting?.name {
             // A title that is neither the old one nor the new, read after the
             // old one was read again, is the session's own rename, made after

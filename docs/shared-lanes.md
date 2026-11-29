@@ -119,6 +119,14 @@ A lane's `updated` changes only when this Mac changed the lane: its name,
 icon, colour, section, pin, host or folder, or where it sits in the list. A lane unchanged here takes the hub's copy, so a
 rename on one Mac reaches the others.
 
+### A lane's name
+
+A lane's name is merged on its own time, `titleUpdated`, apart from the rest of the lane, so a pin, move or colour change made with an old name cannot carry it over a newer one. The time is when the name last changed on the Mac that changed it, by that Mac's clock, and it is set only when the name changes (clearing one counts). The later time wins; a copy with no time never beats one with a time, and two copies with the same time go to the greater name, so every Mac ends with the same one. A time more than five minutes ahead of the Mac reading it counts as five minutes ahead.
+
+The field is optional. A build that does not know it ignores it, and drops it when it rewrites the file. After that the lane's name is decided as before, by the whole lane's time, until a Mac that knows the field changes the name again. Until every Mac has updated, an old build's edit with a stale name can still undo a newer rename.
+
+A name taken from another Mac settles the title the agent's session has now: the row follows only what the session changes after that.
+
 ### The first sync
 
 A Mac that meets a row for the first time merges it, so no row is lost and no
