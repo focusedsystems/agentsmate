@@ -254,10 +254,12 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     @Published public internal(set) var renameNotice: String?
     private var renameNoticeClear: DispatchWorkItem?
 
-    func showRenameNotice(_ text: String?, for seconds: TimeInterval = 8) {
+    /// Shown for `seconds`, or until replaced or cleared when that is nil,
+    /// which is how a rename still waiting to be sent stays on the row.
+    func showRenameNotice(_ text: String?, for seconds: TimeInterval? = 8) {
         renameNoticeClear?.cancel()
-        renameNotice = text
-        guard text != nil else { return }
+        if renameNotice != text { renameNotice = text }
+        guard text != nil, let seconds else { return }
         let clear = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.renameNotice = nil }
         }
@@ -342,8 +344,26 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         return currentDirectory.hasPrefix(home) ? "~" + currentDirectory.dropFirst(home.count) : currentDirectory
     }
 
-    func update(lane: AgentLane) {
-        self.lane = lane
+    func update(lane new: AgentLane) {
+        let old = lane
+        lane = new
+        if Self.isAnotherSession(old, new, backend: backend) {
+            titleSync.sessionChanged()
+            onSessionRebound?(self)
+        }
+    }
+
+    /// Told when the row starts showing a different session.
+    var onSessionRebound: ((AgentLaneSession) -> Void)?
+
+    /// Whether `new` attaches a different session from `old`: another host,
+    /// another named session, or another session id (a row that only learns
+    /// its id has not changed session).
+    static func isAnotherSession(_ old: AgentLane, _ new: AgentLane, backend: any LaneBackend) -> Bool {
+        if old.host != new.host { return true }
+        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return true }
+        if let a = backend.sessionName(for: old), let b = backend.sessionName(for: new), a != b { return true }
+        return false
     }
 
     func update(orphan: Bool) {

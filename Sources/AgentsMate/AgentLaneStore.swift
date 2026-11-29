@@ -1266,6 +1266,17 @@ public final class AgentLaneStore: ObservableObject {
         // send none to it, or they would rename it back and forth.
         if let short = sessions[id]?.record?.agentID,
            sessions.values.contains(where: { $0.id != id && $0.record?.agentID == short }) { return true }
+        // Two rows in one folder can both be matched to one record; neither
+        // may take its title, or they would swap names.
+        if let record = sessions[id]?.record {
+            func same(_ other: LaneStatus?) -> Bool {
+                guard let other else { return false }
+                if let a = record.sessionID, !a.isEmpty, a == other.sessionID { return true }
+                if let a = record.transcriptPath, !a.isEmpty, a == other.transcriptPath { return true }
+                return false
+            }
+            if sessions.values.contains(where: { $0.id != id && same($0.record) }) { return true }
+        }
         guard let lane = lanes.first(where: { $0.id == id }), let backend = backends[lane.backendID],
               let name = backend.sessionName(for: lane) else { return false }
         return lanes.contains { other in
@@ -2689,6 +2700,7 @@ public final class AgentLaneStore: ObservableObject {
         } else {
             session.titleSync.rowReset(sessionTitle: session.sessionTitle)
             saveTitleSync(id)
+            session.showRenameNotice(nil)
         }
     }
 
@@ -2740,9 +2752,12 @@ public final class AgentLaneStore: ObservableObject {
         case .notSupported, .disabled:
             session.titleSync.rowReset(sessionTitle: session.sessionTitle)
             saveTitleSync(id)
+            session.showRenameNotice(nil)
         case .notAttached, .agentNotInForeground, .busy, .askingPermission, .inputNotEmpty, .inputUnknown:
             if let command, startHeadlessRename(id, command: command, name: name) { return }
-            if showNotice { session.showRenameNotice(outcome.notice) }
+            // A rename that has not gone through stays on the row, so it
+            // never just fails to arrive without anyone seeing.
+            session.showRenameNotice(outcome.notice, for: nil)
         }
     }
 
@@ -2790,9 +2805,14 @@ public final class AgentLaneStore: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.headlessRenames[id] = renamed ? nil : Date().addingTimeInterval(Self.headlessRetryDelay)
-                guard renamed, let session = self.sessions[id], session.titleSync.pending == name else { return }
+                guard let session = self.sessions[id], session.titleSync.pending == name else { return }
+                guard renamed else {
+                    session.showRenameNotice("Agent rename waits: the session didn’t take it, trying again", for: nil)
+                    return
+                }
                 session.titleSync.typed()
                 self.saveTitleSync(id)
+                session.showRenameNotice(nil)
             }
         }
         return true
@@ -2824,6 +2844,11 @@ public final class AgentLaneStore: ObservableObject {
         if sharesBackendSession(id) { return }
         if let name = session.titleSync.observe(title: title, rowName: session.customTitle) { setName(id, to: name) }
         if session.titleSync != before { saveTitleSync(id) }
+        if session.titleSync.gaveUp {
+            session.showRenameNotice("Agent rename didn’t take: rename it in the session", for: nil)
+        } else if before.hasPending, !session.titleSync.hasPending, session.renameNotice != nil, !session.titleSync.hasPending {
+            session.showRenameNotice(nil)
+        }
     }
 
     private func saveTitleSync(_ id: AgentLane.ID) {
@@ -3281,6 +3306,7 @@ public final class AgentLaneStore: ObservableObject {
                                               (defaults.dictionary(forKey: keys.titlePending) as? [String: String])?[id]
                                                   .flatMap { $0 == name ? $0 : nil }
                                           })
+        session.onSessionRebound = { [weak self] _ in self?.saveTitleSync(id) }
         session.onShortcut = { [weak self] shortcut in self?.handle(shortcut, from: id) ?? false }
         session.shortcutResolver = { [weak self] event in self?.shortcuts.terminalShortcut(for: event) }
         session.onOpenLink = { [weak self] url in self?.onOpenLink?(url, id) ?? false }

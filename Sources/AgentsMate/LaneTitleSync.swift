@@ -17,12 +17,21 @@ struct LaneTitleSync: Equatable {
     /// How long a typed rename may take to show up in the agent's title.
     static let awaitingWindow: TimeInterval = 30
 
+    /// How many times a rename is typed before it is given up on.
+    static let maxAttempts = 3
+
     /// The last session title that is already settled with the row.
     var acknowledged: String?
     /// A row name waiting for the agent to be idle.
     private(set) var pending: String?
-    private var awaiting: (name: String, until: Date)?
+    private var awaiting: (name: String, until: Date, before: String?)?
+    /// The title last read, whatever it was.
+    private var seen: String?
     private var candidate: String?
+    private var attempts = 0
+    /// The agent's title still showed the old name after every attempt, so
+    /// the rename never arrived. The row keeps the person's name.
+    private(set) var gaveUp = false
 
     init(acknowledged: String? = nil, pending: String? = nil) {
         self.acknowledged = acknowledged
@@ -31,7 +40,7 @@ struct LaneTitleSync: Equatable {
 
     static func == (a: Self, b: Self) -> Bool {
         a.acknowledged == b.acknowledged && a.pending == b.pending && a.awaiting?.name == b.awaiting?.name
-            && a.candidate == b.candidate
+            && a.candidate == b.candidate && a.gaveUp == b.gaveUp
     }
 
     /// Whether two names are the same once flattened to one plain line.
@@ -46,6 +55,21 @@ struct LaneTitleSync: Equatable {
         pending = name
         awaiting = nil
         candidate = nil
+        attempts = 0
+        gaveUp = false
+    }
+
+    /// The row now shows another session, so nothing queued or settled
+    /// about the old one applies: a rename the person made for it is never
+    /// typed into this one, and this one's title is read afresh.
+    mutating func sessionChanged() {
+        pending = nil
+        awaiting = nil
+        candidate = nil
+        acknowledged = nil
+        seen = nil
+        attempts = 0
+        gaveUp = false
     }
 
     /// The person sent the row back to its automatic name. The agent's own
@@ -55,27 +79,41 @@ struct LaneTitleSync: Equatable {
         pending = nil
         awaiting = nil
         candidate = nil
+        attempts = 0
+        gaveUp = false
         acknowledged = sessionTitle.flatMap { LaneRename.cleanName($0).isEmpty ? nil : LaneRename.cleanName($0) }
     }
 
     /// The rename was typed into the agent.
     mutating func typed(now: Date = Date()) {
         guard let name = pending else { return }
-        awaiting = (name, now.addingTimeInterval(Self.awaitingWindow))
+        awaiting = (name, now.addingTimeInterval(Self.awaitingWindow), acknowledged ?? seen)
         pending = nil
+        attempts += 1
     }
 
     /// The agent's title as just read. Returns the name the row should take,
     /// or nil when it should stay as it is.
     mutating func observe(title: String?, rowName: String?, now: Date = Date()) -> String? {
-        if let waiting = awaiting, now >= waiting.until { awaiting = nil }
         let clean = title.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
+        if let clean { seen = clean }
+        if let waiting = awaiting, now >= waiting.until {
+            awaiting = nil
+            // The old title still showing means the typed command did not
+            // land: queue it again. An unreadable title proves nothing, and
+            // a different one is somebody's own rename, which wins.
+            if let clean, Self.same(clean, waiting.before), !Self.same(clean, waiting.name) {
+                if attempts < Self.maxAttempts { pending = waiting.name } else { gaveUp = true }
+            }
+        }
         guard let clean else { candidate = nil; return nil }
         if let wanted = pending ?? awaiting?.name {
             if Self.same(clean, wanted) {
                 if pending != nil { pending = nil }
                 awaiting = nil
                 acknowledged = clean
+                attempts = 0
+                gaveUp = false
             }
             candidate = nil
             return nil

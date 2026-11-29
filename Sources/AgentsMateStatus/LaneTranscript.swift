@@ -204,9 +204,21 @@ public struct LaneTranscript: Equatable, Sendable {
             default: break
             }
         case "custom-title":
-            if let title = object["customTitle"] as? String { setSessionTitle(title) }
+            if let title = object["customTitle"] as? String {
+                customTitle = Self.trimmed(title)
+                setSessionTitle(title)
+            }
+        case "ai-title":
+            // Claude's own generated title, which it follows with an
+            // `agent-name` line of the same text. No person typed it.
+            if let title = object["aiTitle"] as? String { generatedTitle = Self.trimmed(title) }
         case "agent-name":
-            if let title = object["agentName"] as? String { setSessionTitle(title) }
+            // The same line is written for a /rename and for a generated
+            // title; only the first is a title a person gave.
+            if let title = object["agentName"] as? String {
+                let text = Self.trimmed(title)
+                if text == nil || text != generatedTitle || text == customTitle { setSessionTitle(title) }
+            }
         case "queue-operation":
             // A notice queued for the agent's next turn arrives here first.
             if object["operation"] as? String == "enqueue", let content = object["content"] as? String {
@@ -216,9 +228,16 @@ public struct LaneTranscript: Equatable, Sendable {
         }
     }
 
-    private mutating func setSessionTitle(_ title: String) {
+    private var customTitle: String?
+    private var generatedTitle: String?
+
+    private static func trimmed(_ title: String) -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        sessionTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(200))
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(200))
+    }
+
+    private mutating func setSessionTitle(_ title: String) {
+        sessionTitle = Self.trimmed(title)
     }
 
     private mutating func userText(_ text: String, meta: Bool) {
