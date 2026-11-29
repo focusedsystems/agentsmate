@@ -1427,6 +1427,7 @@ public final class AgentLaneStore: ObservableObject {
         setName(entry.id, to: entry.title, at: entry.titleUpdated)
         guard let session = sessions[entry.id] else { return }
         session.titleSync.nameSetElsewhere(sessionTitle: session.sessionTitle)
+        session.showRenameNotice(nil)
         saveTitleSync(entry.id)
     }
 

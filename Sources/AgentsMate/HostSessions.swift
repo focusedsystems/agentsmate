@@ -273,6 +273,9 @@ enum HostSessions {
         func finishClaude() {
             guard let id = claudeID, titles.claude.count < maximumTitledSessions else { claudeID = nil; claudeLines = []; return }
             var transcript = LaneTranscript(path: "", window: nil)
+            // The host sends the last few title lines of a long file, so a
+            // generated title's own line may be just before the first one.
+            transcript.startsMidStream = true
             transcript.consume(Data((claudeLines.joined(separator: "\n") + "\n").utf8))
             if let title = transcript.sessionTitle { titles.claude[id] = title }
             claudeID = nil

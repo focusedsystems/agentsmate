@@ -210,6 +210,14 @@ final class RemoteTitleTests: XCTestCase {
         XCTAssertTrue(HostSessions.parseTitles(try run(home: home)).claude.isEmpty)
     }
 
+    func testAnAgentNameWhoseGeneratedTitleLineWasCutOffByTheHostsTailIsNotTaken() {
+        let lines = [#"{"type":"agent-name","agentName":"Generated","sessionId":"s"}"#,
+                     #"{"type":"custom-title","customTitle":"Typed","sessionId":"s"}"#,
+                     #"{"type":"agent-name","agentName":"Typed","sessionId":"s"}"#]
+        XCTAssertEqual(HostSessions.parseTitles(["@claude \(sid)"] + [lines[0]]).claude, [:])
+        XCTAssertEqual(HostSessions.parseTitles(["@claude \(sid)"] + lines).claude, [sid: "Typed"])
+    }
+
     func testCodexNamesComeFromTheIndexAndAMissingOneIsNotKnown() throws {
         let home = try tempHome()
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
