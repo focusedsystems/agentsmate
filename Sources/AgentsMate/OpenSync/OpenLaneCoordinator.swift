@@ -50,6 +50,13 @@ public protocol OpenLaneHost: AnyObject, Sendable {
     /// (selecting a row in an app normally opens it, so a host that maps this
     /// onto its ordinary selection must suppress that). False when it could not.
     func selectLane(_ id: String, operation: OpenLaneOperation) -> Bool
+    /// Run `changes`, which make several of the calls above, so the app can
+    /// publish once for all of them. The default just runs it.
+    func performBatch(_ changes: () -> Void)
+}
+
+public extension OpenLaneHost {
+    func performBatch(_ changes: () -> Void) { changes() }
 }
 
 /// The runner's launcher slot is unused here: the coordinator starts the line itself.
@@ -90,15 +97,15 @@ public final class OpenLaneCoordinator {
     private weak var host: (any OpenLaneHost)?
     private let runner: AttachRunner
     private let readIO: @Sendable () async -> OpenLaneSet?
+    private var knownIdentity: [String: AttachOnly.TmuxIdentity] = [:]
     private var launched: [String: (attempt: AttachAttempt, operation: OpenLaneOperation, stamp: OpenLaneStamp)] = [:]
     private let thisMac: Set<String>
     private let now: @Sendable () -> Date
     private let persist: @Sendable (OpenLaneReplica) -> Void
-    private let syncIO: @Sendable (OpenLaneReplica, Date) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)
+    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)
     private var syncing = false
     private var rerun = false
     private var syncTask: Task<Void, Never>?
-    private var generation: UInt64 = 0
     private var lastSyncOK: Date?
     private var authorised: [String: Authorisation] = [:]
     private var tasks: [AttachAttempt: Task<Void, Never>] = [:]
@@ -113,7 +120,7 @@ public final class OpenLaneCoordinator {
                 now: @escaping @Sendable () -> Date = { Date() },
                 persist: @escaping @Sendable (OpenLaneReplica) -> Void = { _ in },
                 readIO: @escaping @Sendable () async -> OpenLaneSet?,
-                syncIO: @escaping @Sendable (OpenLaneReplica, Date) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)) {
+                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)) {
         self.host = host; self.replica = replica; self.thisMac = thisMac
         self.now = now; self.persist = persist; self.syncIO = syncIO
         self.readIO = readIO
@@ -127,20 +134,53 @@ public final class OpenLaneCoordinator {
 
     // MARK: What the person does
 
-    private func isEcho(_ origin: OpenLaneOrigin) -> Bool {
-        if case .sync = origin { echoesIgnored += 1; return true }
-        return false
+    private enum EchoAction { case open, close, select }
+    /// Operations a catch-up gave the host, by what they were for. A call back
+    /// that carries one is the echo of that very change, once; anything else
+    /// is the person's.
+    private var pendingEchoes: [OpenLaneOperation: (lane: String, action: EchoAction)] = [:]
+    private var echoOrder: [OpenLaneOperation] = []
+    static let maximumPendingEchoes = 256
+
+    private func expect(_ operation: OpenLaneOperation, lane: String, _ action: EchoAction) {
+        pendingEchoes[operation] = (lane, action)
+        echoOrder.append(operation)
+        while echoOrder.count > Self.maximumPendingEchoes { pendingEchoes.removeValue(forKey: echoOrder.removeFirst()) }
+    }
+
+    private func isEcho(_ origin: OpenLaneOrigin, lane: String, _ action: EchoAction) -> Bool {
+        guard case .sync(let operation) = origin, let pending = pendingEchoes[operation],
+              pending.lane == lane, pending.action == action else { return false }
+        pendingEchoes.removeValue(forKey: operation)
+        echoOrder.removeAll { $0 == operation }
+        echoesIgnored += 1
+        return true
+    }
+
+    /// Opens the person made here whose lane had no confirmed key yet, so nothing was recorded.
+    /// They are recorded once the key is confirmed, and no catch-up closes their views meanwhile.
+    private var openedHere: Set<String> = []
+
+    private func confirmPendingOpens() {
+        guard let host else { return }
+        for id in openedHere.sorted() {
+            guard let key = host.openLaneKey(forLane: id) else { continue }
+            openedHere.remove(id)
+            if replica.recordOpen(key, now: now()) { changed() }
+        }
     }
 
     /// The person opened a lane (here or from the dashboard).
     public func personOpened(_ laneID: String, origin: OpenLaneOrigin = .person) {
-        guard !isEcho(origin), OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
+        guard !isEcho(origin, lane: laneID, .open), OpenLaneSync.recordingEnabled else { return }
+        guard let key = host?.openLaneKey(forLane: laneID) else { openedHere.insert(laneID); return }
         if replica.recordOpen(key, now: now()) { changed() }
     }
 
     /// The person closed a lane's terminal. Whatever was about to connect it is void.
     public func personClosed(_ laneID: String, origin: OpenLaneOrigin = .person) {
-        guard !isEcho(origin) else { return }
+        guard !isEcho(origin, lane: laneID, .close) else { return }
+        openedHere.remove(laneID)
         cancelAttempts(forLane: laneID)
         guard OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
         if replica.recordClose(key, now: now()) { changed() }
@@ -148,12 +188,20 @@ public final class OpenLaneCoordinator {
 
     /// The person selected a lane.
     public func personSelected(_ laneID: String, origin: OpenLaneOrigin = .person) {
-        guard !isEcho(origin), OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
+        guard !isEcho(origin, lane: laneID, .select), OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
         if replica.recordSelection(key, now: now()) { changed() }
     }
 
+    private let ioQueue = DispatchQueue(label: "agentsmate.open-lanes.io", qos: .utility)
+
+    /// Writes the cache in order off the main actor: a copy is handed over, never shared.
+    private func save() {
+        let copy = replica, persist = self.persist
+        ioQueue.async { persist(copy) }
+    }
+
     private func changed() {
-        persist(replica)
+        save()
         sync()
     }
 
@@ -173,6 +221,7 @@ public final class OpenLaneCoordinator {
         scheduler.forgetAll()
         authorised = [:]
         launched = [:]
+        knownIdentity = [:]
     }
 
     public func systemWillSleep() { asleep = true; invalidateAll() }
@@ -204,18 +253,19 @@ public final class OpenLaneCoordinator {
         if syncing { rerun = true; return }
         syncing = true
         status = .syncing
-        let snapshot = replica, time = now(), mine = generation
+        let snapshot = replica, time = now()
+        let seed = replica.contacted ? [] : (host?.openLaneRows().filter(\.isAttached).compactMap(\.key) ?? [])
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.syncIO(snapshot, time)
+            let result = await self.syncIO(snapshot, time, seed)
             self.syncing = false
-            guard !self.stopped, mine == self.generation else { return }
+            guard !self.stopped else { return }
             switch result.outcome {
             case .synced, .readOnly, .contended:
                 self.status = .idle
                 if case .contended = result.outcome {} else { self.lastSyncOK = self.now() }
                 if let set = result.set { self.replica.merge(remote: set) }
-                self.persist(self.replica)
+                self.save()
             case .offline:
                 self.status = .offline
                 self.invalidateAll()
@@ -247,33 +297,55 @@ public final class OpenLaneCoordinator {
 
     private func applyPlan() {
         guard allowed, let host, !host.isLoadingRows else { return }
-        let plan = replica.catchUp(rows: host.openLaneRows(), canSwitchSelection: !host.hasUnsentText)
+        confirmPendingOpens()
+        // The rows are read once for the whole catch-up, not once per action.
+        let rows = host.openLaneRows()
+        let plan = replica.catchUp(rows: rows, canSwitchSelection: !host.hasUnsentText)
         guard !plan.actions.isEmpty else { return }
         // Everything below reads the replica between host calls, never during one.
         let planned = replica.set
         var wanted: [String] = []
         var selectedLane: String?
+        var closes: [(id: String, operation: OpenLaneOperation)] = []
+        var selects: [(id: String, operation: OpenLaneOperation, stamp: OpenLaneStamp)] = []
         for action in plan.actions {
             switch action {
             case .closeView(let id, let key):
-                guard let stamp = planned.entry(key)?.stamp,
-                      mayApply(laneID: id, key: key, state: .closed, stamp: stamp, attached: true) else { skippedAsStale += 1; continue }
+                // A view the person opened here and whose open is not recorded yet is never closed by a catch-up.
+                guard !openedHere.contains(id), let stamp = planned.entry(key)?.stamp,
+                      mayApply(laneID: id, key: key, state: .closed, stamp: stamp, attached: true, rows: rows) else { skippedAsStale += 1; continue }
                 cancelAttempts(forLane: id)
-                hostCalls += 1
-                _ = host.closeView(laneID: id, operation: newOperation(), ifStartedBy: nil)
+                let operation = newOperation()
+                expect(operation, lane: id, .close)
+                closes.append((id, operation))
             case .attach(let id, let key):
                 guard OpenLaneSync.automaticKinds.contains(key.kind), let entry = replica.set.entry(key), entry.state == .open,
                       entry.stamp == planned.entry(key)?.stamp else { skippedAsStale += 1; continue }
+                // A lane that was connected (or found not running) under an older open is wanted again under a new one,
+                // and a connected one whose view has gone is wanted again.
+                if let known = authorised[id], known.stamp != entry.stamp { scheduler.forget(id) }
+                if scheduler.states[id] == .connected || scheduler.states[id] == .gaveUp && authorised[id]?.stamp != entry.stamp { scheduler.forget(id) }
                 authorised[id] = Authorisation(key: key, stamp: entry.stamp)
                 wanted.append(id)
                 if key == planned.selection?.key { selectedLane = id }
             case .select(let id, let key):
                 guard let stamp = planned.selection?.stamp, replica.set.selection?.stamp == stamp, replica.set.selection?.key == key,
                       !host.hasUnsentText, let entry = replica.set.entry(key),
-                      mayApply(laneID: id, key: key, state: .open, stamp: entry.stamp, attached: true) else { skippedAsStale += 1; continue }
-                hostCalls += 1
-                if host.selectLane(id, operation: newOperation()) { replica.markSelectionApplied(stamp) }
+                      mayApply(laneID: id, key: key, state: .open, stamp: entry.stamp, attached: true, rows: rows) else { skippedAsStale += 1; continue }
+                let operation = newOperation()
+                expect(operation, lane: id, .select)
+                selects.append((id, operation, stamp))
             }
+        }
+        // One batch, so the app publishes once for all of them; no replica change is in progress meanwhile.
+        if !closes.isEmpty || !selects.isEmpty {
+            var selected: [OpenLaneStamp] = []
+            hostCalls += closes.count + selects.count
+            host.performBatch {
+                for c in closes { _ = host.closeView(laneID: c.id, operation: c.operation, ifStartedBy: nil) }
+                for s in selects where host.selectLane(s.id, operation: s.operation) { selected.append(s.stamp) }
+            }
+            for stamp in selected { replica.markSelectionApplied(stamp) }
         }
         scheduler.want(wanted, selected: selectedLane)
         connectNext()
@@ -288,12 +360,13 @@ public final class OpenLaneCoordinator {
     /// matches, exactly one row has that key, the record has the state and
     /// stamp that allowed the action, and the row is (or is not) attached as
     /// the action needs.
-    private func mayApply(laneID: String, key: OpenLaneKey, state: OpenLaneEntry.State, stamp: OpenLaneStamp?, attached: Bool) -> Bool {
+    private func mayApply(laneID: String, key: OpenLaneKey, state: OpenLaneEntry.State, stamp: OpenLaneStamp?, attached: Bool,
+                          rows: [OpenLaneRow]? = nil) -> Bool {
         guard allowed, let host, !host.isLoadingRows, status == .idle, let ok = lastSyncOK,
               now().timeIntervalSince(ok) <= Self.maximumSyncAge else { return false }
         guard host.laneIsInScope(laneID), host.openLaneKey(forLane: laneID) == key else { return false }
         guard let entry = replica.set.entry(key), entry.state == state, stamp == nil || entry.stamp == stamp else { return false }
-        let matching = host.openLaneRows().filter { $0.key == key }
+        let matching = (rows ?? host.openLaneRows()).filter { $0.key == key }
         return matching.count == 1 && matching[0].laneID == laneID && matching[0].isAttached == attached
     }
 
@@ -309,7 +382,7 @@ public final class OpenLaneCoordinator {
                 continue
             }
             hostCalls += 1
-            let target = AttachRunner.Target(laneID: attempt.id, kind: key.kind, host: key.host, session: session)
+            let target = AttachRunner.Target(laneID: attempt.id, kind: key.kind, host: key.host, session: session, known: knownIdentity[attempt.id])
             tasks[attempt] = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let result = await self.connect(attempt, target)
@@ -317,7 +390,7 @@ public final class OpenLaneCoordinator {
                 let wasCurrent = self.scheduler.isCurrent(attempt)
                 self.scheduler.finish(attempt, result, now: self.now())
                 // A late result for an attempt that was replaced changes nothing of the newer one.
-                guard wasCurrent else { return }
+                guard wasCurrent else { if !self.stopped { self.connectNext() }; return }
                 // A selection that waited for this lane to be attached can now be applied.
                 if result == .attached { self.catchUp() }
                 if result == .cancelled {
@@ -346,18 +419,19 @@ public final class OpenLaneCoordinator {
         case .cancelled: return .cancelled
         case .failed: return .failed
         case .sessionGone: return .sessionGone
-        case .ready(let line):
+        case .ready(let line, let identity):
             // A missing or failed copy is a click, not an attach.
             guard let fresh = await readIO() else { return .failed }
             guard !Task.isCancelled else { return .cancelled }
             replica.merge(remote: fresh)
             lastSyncOK = now()
-            let read = replica.set
             // ---- the last step: no suspension from here to the launch ----
-            guard !Task.isCancelled, replica.set == read, isAuthorised(attempt), let host, let auth = authorised[attempt.id] else { return .cancelled }
+            guard !Task.isCancelled, isAuthorised(attempt), let host, let auth = authorised[attempt.id] else { return .cancelled }
             let operation = newOperation()
+            expect(operation, lane: attempt.id, .open)
             guard host.startAttach(laneID: attempt.id, line: line, operation: operation) else { return .failed }
             launched[attempt.id] = (attempt, operation, auth.stamp)
+            knownIdentity[attempt.id] = identity
             checkAfterAttach(laneID: attempt.id, key: auth.key, stamp: auth.stamp, operation: operation)
             return .attached
         }
