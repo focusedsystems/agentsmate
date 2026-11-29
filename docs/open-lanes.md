@@ -171,6 +171,10 @@ Which host is this Mac is decided by the app's one rule (`AgentHosts.namesThisMa
 
 A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
 
+## What is and is not the person's act
+
+Only an explicit command of the person's records anything: opening, closing or selecting a lane from the lane list, the menu, a shortcut, search, a button or a notification they click. Showing, hiding, closing or recreating a window, a mode or tab change (an app that now opens on its Metrics tab instead of Agents mode, for one), quitting, sleeping, restoring at launch, and the app opening its single main lane when its Agents mode appears are all `system`: never the person's open or close, never recorded, and never sent to the other Mac. If an app moves from one window to several, closing or recreating a window stays `system` in the same way.
+
 ## When a lane connects by itself
 
 A lane connects automatically only when it is newly opened on the other Mac, once for each open. After that, a view that ends by itself (the person types `exit` or Ctrl-D, tmux detaches, an ssh drop, the session ending) is not connected again: the row stays and shows click-to-connect, as it does today, and it is not recorded as a close, so the other Mac is unaffected. Turning the setting off and on again, a wake, or a lost and found hub does not bring it back; opening the lane again on the other Mac does, once.
