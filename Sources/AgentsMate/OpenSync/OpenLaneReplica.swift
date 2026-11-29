@@ -137,6 +137,13 @@ public struct OpenLaneReplica: Equatable, Sendable {
         queue = remaining
     }
 
+    /// Sharing was turned off: what the person did and had not yet sent is dropped, so it is not uploaded if sharing is
+    /// turned on again later. The board last read and the lanes seen on it stay, and no view is closed for them.
+    public mutating func discardUnsent() {
+        queue = []
+        confirmed = [:]
+    }
+
     /// The hub file was not there although this Mac had read one: nothing it held says a lane was
     /// closed, so no view is closed for it.
     public mutating func hubWasMissing() {

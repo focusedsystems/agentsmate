@@ -81,8 +81,7 @@ public struct OpenLaneSyncEngine: Sendable {
 
     /// `seed` runs on this Mac's first contact with the hub, and again if the file has gone missing,
     /// and may only add opens.
-    public func sync(_ replica: inout OpenLaneReplica, now: Date,
-                     seed: ((inout OpenLaneReplica) -> Void)? = nil) -> Outcome {
+    public func sync(_ replica: inout OpenLaneReplica, now: Date, seed: ((inout OpenLaneReplica) -> Void)? = nil, canWrite: (@Sendable () -> Bool)? = nil) -> Outcome {
         var seeded = false
         let firstContact = !replica.contacted
         for _ in 0..<maximumAttempts {
@@ -121,6 +120,8 @@ public struct OpenLaneSyncEngine: Sendable {
             }
             let bytes: Data
             do { bytes = try next.encoded() } catch { return .paused("no room: \(error)") }
+            // Asked again right before the write: sharing turned off while this round ran writes nothing.
+            guard canWrite?() ?? true else { return .paused("sharing is off") }
             do {
                 if try transport.write(bytes, replacing: raw) {
                     replica.confirm(written: next)

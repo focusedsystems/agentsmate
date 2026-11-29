@@ -296,6 +296,21 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(mac.hubBoard?.openKeys, [y])
     }
 
+    func testSharingTurnedOffDuringARoundWritesNothingAndDiscardsWhatWasUnsent() {
+        let hub = FakeHub()
+        var desk = SimMac("desk", hub: hub)
+        desk.act { $0.recordOpen(laneKey("a")) }
+        var copy = desk.replica
+        let outcome = desk.engine.sync(&copy, now: t0, canWrite: { false })
+        if case .paused = outcome {} else { XCTFail("paused, not written") }
+        XCTAssertNil(hub.data)
+        XCTAssertEqual(hub.writes, 0)
+        desk.replica.discardUnsent()
+        XCTAssertTrue(desk.replica.queue.isEmpty, "not uploaded if it is turned on again later")
+        XCTAssertEqual(desk.sync(), .synced(wrote: false))
+        XCTAssertNil(hub.data)
+    }
+
     func testASessionRecordIsKeptForAnOpenLaneOnlyAndReachesTheOtherMac() {
         let hub = FakeHub()
         var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
