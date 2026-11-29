@@ -83,4 +83,21 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         store.open("b", origin: .person)
         XCTAssertTrue(coordinator.replica.queue.isEmpty, "and nothing more is recorded")
     }
+
+    func testShowingHidingClosingTheWindowAndQuittingNeverRecordAnything() {
+        store.open("a", origin: .person)
+        let recorded = coordinator.replica.queue
+        XCTAssertFalse(recorded.isEmpty)
+        // The panel's toggle: showing opens the selected lane as system, hiding closes nothing.
+        store.showDock()
+        XCTAssertEqual(coordinator.replica.queue, recorded, "showing the panel re-records nothing")
+        store.hideDock()
+        XCTAssertEqual(coordinator.replica.queue, recorded, "hiding the panel is not closing a lane")
+        // Closing the window ends terminals the way teardown does; quitting freezes the restore and then ends them.
+        store.detachAll()
+        XCTAssertEqual(coordinator.replica.queue, recorded, "closing the window or tearing down is not the person closing")
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        store.detachAll()
+        XCTAssertEqual(coordinator.replica.queue, recorded, "quitting is not the person closing")
+    }
 }
