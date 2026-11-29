@@ -111,8 +111,9 @@ final class SessionOrRowWinsTests: XCTestCase {
         XCTAssertNil(sync.observe(title: "Old", rowName: "Row name", now: t0))
         XCTAssertTrue(sync.hasPending)
         XCTAssertNil(sync.observe(title: "Session name", rowName: "Row name", now: t0))
-        XCTAssertFalse(sync.hasPending, "the session's own newer rename wins")
+        XCTAssertTrue(sync.hasPending, "one read is not enough")
         XCTAssertEqual(sync.observe(title: "Session name", rowName: "Row name", now: t0), "Session name")
+        XCTAssertFalse(sync.hasPending, "the session's own newer rename wins")
     }
 
     func testASessionTitleThatWasNeverSeenUnchangedDoesNotBeatTheRow() {
@@ -260,9 +261,13 @@ final class RemoteTitleTests: XCTestCase {
         store.adoptRemoteTitles(now: now.addingTimeInterval(HostSessionsTitleAge.tooOld + 1))
         XCTAssertNil(session.customTitle, "an old answer is not believed")
         store.adoptRemoteTitles(now: now)
-        XCTAssertNil(session.customTitle, "read twice before it is taken")
         store.adoptRemoteTitles(now: now)
-        XCTAssertEqual(session.customTitle, "Renamed there")
+        XCTAssertNil(session.customTitle, "one answer is one read, however often the rows are swept")
+        let next = now.addingTimeInterval(30)
+        store.receivedStatus(listing, from: "other-mac", now: next)
+        session.update(record: record, polled: nil, remote: .init(host: "other-mac", at: next, known: true, alive: true))
+        store.adoptRemoteTitles(now: next)
+        XCTAssertEqual(session.customTitle, "Renamed there", "the same title in a second answer")
         XCTAssertFalse(session.titleSync.hasPending)
     }
 }

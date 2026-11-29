@@ -2916,6 +2916,8 @@ public final class AgentLaneStore: ObservableObject {
         var until: Date
     }
     var headlessRuns: [AgentLane.ID: HeadlessRun] = [:]
+    /// The answer each row last took a remote title from.
+    var remoteTitleReadAt: [AgentLane.ID: Date] = [:]
 
     /// The attach that types a rename; replaced in tests.
     var headlessRun: @Sendable (TerminalLaunch, String, [String: String]) async -> Bool = { launch, command, environment in
@@ -3019,8 +3021,11 @@ public final class AgentLaneStore: ObservableObject {
         for (id, session) in sessions {
             guard let host = session.remoteStatus?.host, let reading = hostStatus[host],
                   now.timeIntervalSince(reading.at) <= Self.remoteStatusMaxAge,
+                  // One answer is one read, however often the rows are swept.
+                  remoteTitleReadAt[id] != reading.at,
                   let record = session.record, let sessionID = record.sessionID, !sessionID.isEmpty,
                   let title = reading.titles.title(sessionID: sessionID, agent: record.agent) else { continue }
+            remoteTitleReadAt[id] = reading.at
             adopt(sessionTitle: title, for: id)
         }
     }
