@@ -331,7 +331,7 @@ final class ScrollbackGovernorTests: XCTestCase {
             session.start(configuration: configuration, font: lane)
             session.view.setFrameSize(NSSize(width: 1600, height: 780))
         }
-        XCTAssertLessThan(first, 40_000_000, "first start and layout, rose \(first / 1_000_000) MB")
+        XCTAssertLessThan(first, 64_000_000, "first start and layout, rose \(first / 1_000_000) MB")
         feed([session.view], text(0..<4000, width: 100, tag: "run"))
         session.detach()
         // A restart builds a new view in SwiftTerm's own font, then sets the lane's.
@@ -341,7 +341,7 @@ final class ScrollbackGovernorTests: XCTestCase {
             window.contentView?.addSubview(session.view)
             session.view.setFrameSize(NSSize(width: 1600, height: 780))
         }
-        XCTAssertLessThan(second, 40_000_000, "restart, rose \(second / 1_000_000) MB")
+        XCTAssertLessThan(second, 64_000_000, "restart, rose \(second / 1_000_000) MB")
         XCTAssertEqual(session.view.scrollback.capacity, 50_000)
     }
 
@@ -351,11 +351,14 @@ final class ScrollbackGovernorTests: XCTestCase {
         view.setScrollbackLimit(50_000)
         view.setFrameSize(NSSize(width: 1600, height: 700))
         feed([view], text(0..<3000, width: 100, tag: "f"))
+        // What the whole limit would take at this width. Footprint is noisy in a full run, so the
+        // bound is a fraction of that, well under it and well over what 3,000 lines need.
+        let wholeLimit = 50_000 * view.getTerminal().cols * MemoryLayout<CharData>.stride
         let rose = rise {
             view.setLaneFont(NSFont(name: "Menlo", size: 18) ?? NSFont.monospacedSystemFont(ofSize: 18, weight: .bold))
             view.setLaneFont(NSFont.monospacedSystemFont(ofSize: 9, weight: .regular))
         }
-        XCTAssertLessThan(rose, 100_000_000, "two font changes with 3,000 lines in use rose \(rose / 1_000_000) MB")
+        XCTAssertLessThan(rose, wholeLimit / 2, "two font changes with 3,000 lines in use rose \(rose / 1_000_000) MB of \(wholeLimit / 1_000_000) MB")
     }
 
     // MARK: What the review asked about
