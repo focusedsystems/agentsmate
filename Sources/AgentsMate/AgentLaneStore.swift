@@ -2738,6 +2738,15 @@ public final class AgentLaneStore: ObservableObject {
 
     private var headlessRenames: [AgentLane.ID: Date] = [:]
 
+    /// Whether a session is still listed with a live process, asked just
+    /// before a rename attaches it; and the attach itself. Replaced in tests.
+    var headlessLiveCheck: @Sendable (String, String?, HostSessionsConfiguration) async -> Bool = { id, host, config in
+        await HeadlessRenameLiveCheck.isLive(agentID: id, host: host, config: config)
+    }
+    var headlessRun: @Sendable (TerminalLaunch, String, [String: String]) async -> Bool = { launch, command, environment in
+        await HeadlessAgentRename.run(launch, command: command, environment: environment)
+    }
+
     /// Rename the lane's Claude session through an attach of its own, off
     /// the main thread. True when one is under way; the rename stays queued
     /// until the agent's title shows it, so a failed one is tried again.
@@ -2747,8 +2756,20 @@ public final class AgentLaneStore: ObservableObject {
         headlessRenames[id] = .distantFuture
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "AGENTSMATE_LANE")
+        let agentID = session.polledRecord?.agentID ?? ""
+        let host = remoteStatusHost(for: session.lane)
+        let config = configuration.hostSessions ?? HostSessionsConfiguration()
+        let isLive = headlessLiveCheck, run = headlessRun
         Task { [weak self] in
-            let renamed = await HeadlessAgentRename.run(launch, command: command, environment: environment)
+            // Attaching can start a session that has stopped, so the session
+            // is asked for again, now, and nothing is attached unless it is
+            // still listed with a live process.
+            let renamed: Bool
+            if await isLive(agentID, host, config) {
+                renamed = await run(launch, command, environment)
+            } else {
+                renamed = false
+            }
             await MainActor.run {
                 guard let self else { return }
                 self.headlessRenames[id] = renamed ? nil : Date().addingTimeInterval(Self.headlessRetryDelay)
