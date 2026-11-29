@@ -23,14 +23,18 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// Whether this Mac has ever read the hub's board.
     public private(set) var contacted: Bool
     private var lastActionID: UInt64
+    /// The file's id and the highest revision this Mac has read, to tell a file that went backwards or was replaced.
+    public private(set) var knownEpoch: String?
+    public private(set) var knownRevision: UInt64
 
     public init?(actor: String, board: OpenLaneBoard = OpenLaneBoard(), queue: [Action] = [], confirmed: [String: UInt64] = [:],
-                 appliedSelectionN: UInt64? = nil, contacted: Bool = false) {
+                 appliedSelectionN: UInt64? = nil, contacted: Bool = false, knownEpoch: String? = nil, knownRevision: UInt64 = 0) {
         guard OpenLaneKey.isValidActor(actor) else { return nil }
         self.installID = actor
         self.board = board; self.queue = queue; self.confirmed = confirmed
         self.appliedSelectionN = appliedSelectionN; self.contacted = contacted
         self.lastActionID = queue.map(\.id).max() ?? 0
+        self.knownEpoch = knownEpoch; self.knownRevision = knownRevision
     }
 
     private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil) {
@@ -96,12 +100,16 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func absorb(_ hub: OpenLaneBoard) {
         board = hub
         contacted = true
+        if let epoch = hub.epoch { knownEpoch = epoch }
+        knownRevision = max(knownRevision, hub.revision)
         for lane in hub.lanes.values { confirmed[lane.key.canonical] = lane.n }
     }
 
     /// The hub holds the board written, which included the queue: it is the truth now, the queue is spent,
     /// and any selection made here is applied already.
     public mutating func confirm(written: OpenLaneBoard) {
+        if let epoch = written.epoch { knownEpoch = epoch }
+        knownRevision = max(knownRevision, written.revision)
         let ownSelection = queue.contains { $0.kind == .select } ? written.selection?.n : nil
         board = written
         queue = []
@@ -144,11 +152,29 @@ public struct OpenLaneReplica: Equatable, Sendable {
         confirmed = [:]
     }
 
+    /// Whether `hub` is not the file this Mac has been reading: another id, or a revision lower than one already seen
+    /// (a restore, a rollback, a file made again). Nothing in it says a lane was closed.
+    public func isReplacement(by hub: OpenLaneBoard) -> Bool {
+        guard contacted else { return false }
+        if let known = knownEpoch, hub.epoch != known { return true }
+        return hub.revision < knownRevision
+    }
+
+    /// The hub's file is a different one: no view is closed for what the old one listed, and this Mac starts reading afresh.
+    public mutating func hubWasReplaced() {
+        board = OpenLaneBoard()
+        confirmed = [:]
+        knownEpoch = nil
+        knownRevision = 0
+    }
+
     /// The hub file was not there although this Mac had read one: nothing it held says a lane was
     /// closed, so no view is closed for it.
     public mutating func hubWasMissing() {
         board = OpenLaneBoard()
         confirmed = [:]
+        knownEpoch = nil
+        knownRevision = 0
     }
 
     /// The view of a lane was closed here after the hub stopped listing it: it is no longer to be watched.

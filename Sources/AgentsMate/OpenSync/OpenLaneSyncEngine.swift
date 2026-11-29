@@ -10,15 +10,28 @@ public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
     public var confirmed: [String: UInt64]
     public var appliedSelectionN: UInt64?
     public var contacted: Bool
+    public var knownEpoch: String?
+    public var knownRevision: UInt64
 
     public init(_ replica: OpenLaneReplica) {
         installID = replica.installID; board = replica.board; queue = replica.queue; confirmed = replica.confirmed
         appliedSelectionN = replica.appliedSelectionN; contacted = replica.contacted
+        knownEpoch = replica.knownEpoch; knownRevision = replica.knownRevision
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, installID, board, queue, confirmed, appliedSelectionN, contacted, knownEpoch, knownRevision }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        installID = try c.decode(String.self, forKey: .installID); board = try c.decode(OpenLaneBoard.self, forKey: .board)
+        queue = try c.decode([OpenLaneBoard.Action].self, forKey: .queue); confirmed = try c.decode([String: UInt64].self, forKey: .confirmed)
+        appliedSelectionN = try c.decodeIfPresent(UInt64.self, forKey: .appliedSelectionN); contacted = try c.decode(Bool.self, forKey: .contacted)
+        knownEpoch = try c.decodeIfPresent(String.self, forKey: .knownEpoch); knownRevision = try c.decodeIfPresent(UInt64.self, forKey: .knownRevision) ?? 0
     }
 
     public var replica: OpenLaneReplica? {
         OpenLaneReplica(actor: installID, board: board, queue: queue, confirmed: confirmed,
-                        appliedSelectionN: appliedSelectionN, contacted: contacted)
+                        appliedSelectionN: appliedSelectionN, contacted: contacted, knownEpoch: knownEpoch, knownRevision: knownRevision)
     }
 }
 
@@ -26,6 +39,16 @@ public protocol OpenLaneCache: Sendable {
     /// The last saved snapshot, nil when there is none or it is unreadable.
     func load() -> OpenLaneSnapshot?
     func save(_ snapshot: OpenLaneSnapshot) throws
+}
+
+/// A cache that saves only while `allowed` says so. A round carries one whose check is the setting and the
+/// generation it started under, so a round still running when sharing is turned off cannot write the saved queue back.
+public struct GuardedOpenLaneCache: OpenLaneCache {
+    public var base: any OpenLaneCache
+    public var allowed: @Sendable () -> Bool
+    public init(base: any OpenLaneCache, allowed: @escaping @Sendable () -> Bool) { self.base = base; self.allowed = allowed }
+    public func load() -> OpenLaneSnapshot? { base.load() }
+    public func save(_ snapshot: OpenLaneSnapshot) throws { guard allowed() else { return }; try base.save(snapshot) }
 }
 
 /// The snapshot as a private file under the app's caches folder.
@@ -106,8 +129,13 @@ public struct OpenLaneSyncEngine: Sendable {
             // At the revision limit nothing can be written, and "nothing to change" must not be read from that:
             // pause before anything is absorbed or confirmed, so the queue stays as it is.
             guard hub.canBeChanged || replica.queue.isEmpty else { return .paused("revision limit") }
+            // A file that went backwards, was restored, or is another file says nothing about a lane being closed:
+            // the old board is dropped (no view closes for it), the new one is read afresh, and what this Mac has open
+            // is added to it.
+            let replaced = raw != nil && replica.isReplacement(by: hub)
+            if replaced { replica.hubWasReplaced() }
             if raw != nil { replica.absorb(hub) }
-            if !seeded, firstContact || raw == nil {
+            if !seeded, firstContact || raw == nil || replaced {
                 seed?(&replica)
                 seeded = true
             }
