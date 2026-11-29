@@ -274,6 +274,46 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(OpenLaneCoordinator.openID(OpenLaneBoard.Lane(key: key("a"), n: 4)), "n4", "a lane from before tokens falls back to its number")
     }
 
+    func testAViewThePersonIsTypingInIsNotClosedByACatchUpUntilTheyStop() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptop.personClosed("L-a"); await p.laptop.waitUntilIdle()
+        p.deskHost.hasUnsentText = true
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertTrue(p.deskHost.closedViews.isEmpty, "typing holds the close")
+        p.deskHost.hasUnsentText = false
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(p.deskHost.closedViews, ["L-a"], "and it closes once they stop, the lane still being watched")
+    }
+
+    func testAHubFileThatWentMissingIsMadeAgainFromWhatThisMacHasOpen() async {
+        let p = await pair(["a", "b"])
+        XCTAssertNotNil(p.hub.transport.data)
+        p.hub.transport.data = nil
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        let board = p.hub.transport.data.flatMap { try? OpenLaneBoard.decode($0) }
+        XCTAssertEqual(Set(board?.openKeys ?? []), [key("a"), key("b")], "not an empty file")
+    }
+
+    func testAViewThatEndedByItselfIsNeverAttachedAgainButANewOpenConnectsOnce() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"])
+        // The terminal ended by itself (an exit, a detach, a dropped ssh, the session ending): the row stays and shows
+        // click-to-connect. Nothing connects it again, at the next activation, after a wake, or after the hub was lost.
+        p.laptopHost.rows[0].isAttached = false
+        for _ in 0..<3 { p.laptop.sync(); await p.laptop.waitUntilIdle() }
+        p.laptop.invalidateAll(); p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"], "not attached again")
+        XCTAssertTrue(p.laptopHost.closedViews.isEmpty)
+        XCTAssertNotNil(p.laptop.replica.effective.lane(key("a")), "and it is not recorded as a close by the person: the other Mac is unaffected")
+        // A lane newly opened on the other Mac, though, connects once.
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle(); p.desk.personOpened("L-a")
+        for _ in 0..<4 { await p.desk.waitUntilIdle() }
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a", "L-a"], "a new open connects it once")
+    }
+
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {
         let p = await pair(["a"])
         p.laptopHost.rows = []

@@ -5,9 +5,10 @@ import AppKit
 extension AgentLaneStore {
     /// Whether this app shares its open lanes: the package switch, a hosts registry with a hub, and the person's setting.
     var sharesOpenLanes: Bool {
-        guard OpenLaneSync.recordingEnabled, let settings = configuration.sharedLanes, SharedLanePaths.isValidAppID(settings.appID),
-              settings.resolve()?.hosts.hub != nil else { return false }
-        return syncOpenLanesSetting
+        // The cheapest checks first, and nothing read from disk: the registry was loaded when the store was made.
+        guard OpenLaneSync.recordingEnabled, syncOpenLanesSetting, let settings = configuration.sharedLanes,
+              SharedLanePaths.isValidAppID(settings.appID), agentHosts?.hub != nil else { return false }
+        return true
     }
 
     /// The person's setting. One reader, and a missing value is off: nothing here is on until it is turned on.
@@ -31,19 +32,20 @@ extension AgentLaneStore {
         let cache = FileOpenLaneCache(file: cacheFile)
         let replica = cache.load().flatMap { $0.installID == install ? $0.replica : nil } ?? OpenLaneReplica(actor: install)
         guard let replica else { return }
-        let engine = OpenLaneSyncEngine(transport: transport, cache: cache)
+        let gate = OpenLaneCacheGate(base: cache)
+        let engine = OpenLaneSyncEngine(transport: transport, cache: nil)
         let probe = TmuxHubProbe(appID: appID, hub: hub.name, thisMac: thisMac)
         // Every call below that waits on a file or on ssh runs off the main actor, with its own time limit; the
         // lane rows are never held up by them.
         let coordinator = OpenLaneCoordinator(
             host: self, replica: replica, probe: probe, thisMac: thisMac,
-            persist: { snapshot in try? cache.save(OpenLaneSnapshot(snapshot)) },
+            gate: gate,
             readIO: { await Task.detached(priority: .utility) { (try? transport.read()).flatMap { $0 }.flatMap { try? OpenLaneBoard.decode($0) } }.value },
-            syncIO: { replica, now, seed, canWrite in
+            syncIO: { replica, now, seed, canWrite, roundCache in
                 // Detached tasks do not inherit cancellation, so the engine asks `canWrite` right before it writes.
                 await Task.detached(priority: .utility) {
                     var copy = replica
-                    let outcome = engine.sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite)
+                    let outcome = engine.sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite, cache: roundCache)
                     return (copy, outcome)
                 }.value
             })
@@ -70,11 +72,22 @@ extension AgentLaneStore {
     }
 
     /// Watch the setting while the app runs: off stops everything, on starts it.
+    /// Not installed at all until the package switch is on: an app that never shares pays nothing for this.
     func observeOpenLaneSetting() {
-        guard openLaneSettingObserver == nil else { return }
+        guard openLaneSettingObserver == nil, OpenLaneSync.recordingEnabled else { return }
+        openLaneLastSetting = syncOpenLanesSetting
         openLaneSettingObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.openLaneSettingMayHaveChanged() }
+            MainActor.assumeIsolated { self?.defaultsMayHaveChanged() }
         }
+    }
+
+    /// Every defaults write lands here (the selected lane is written on each selection, among others). Only a change
+    /// to this setting goes further.
+    func defaultsMayHaveChanged() {
+        let now = syncOpenLanesSetting
+        guard now != openLaneLastSetting else { return }
+        openLaneLastSetting = now
+        openLaneSettingMayHaveChanged()
     }
 
     func openLaneSettingMayHaveChanged() {

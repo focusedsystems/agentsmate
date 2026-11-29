@@ -21,10 +21,27 @@ extension AgentLaneStore: OpenLaneHost {
         return nil
     }
 
+    /// The wrappers that run a lane on the hub when no host is named, which is what a lane with no host means for
+    /// them: they read the same registry's hub, run in place on it and go over ssh from any other Mac.
+    static let hubDefaultingWrappers: Set<String> = ["claude-remote", "codex-remote"]
+
+    /// The Mac a lane's session really runs on, or nil when that is not known for certain, and then the lane is not shared.
+    /// - A host the lane names is where its wrapper is told to run it.
+    /// - With none named, on the hub a lane's tmux is on the hub; on any other Mac it is only where the lane's
+    ///   wrapper is known to default to the hub. Any other command, and a Claude background lane, might run on
+    ///   this Mac, and another Mac must not attach a same-named session on the hub.
+    private func openLaneHost(of lane: AgentLane, kind: String, hub: String) -> String? {
+        if let named = lane.host, !named.isEmpty { return named }
+        if agentHosts?.isHub == true { return hub }
+        guard kind == "tmux", let command = (sessions[lane.id]?.backend as? CommandLaneBackend)?.command else { return nil }
+        let program = command.split(separator: " ", omittingEmptySubsequences: true).first.map { ($0 as NSString).lastPathComponent }
+        return program.map(Self.hubDefaultingWrappers.contains) == true ? hub : nil
+    }
+
     public func openLaneKey(forLane id: String) -> OpenLaneKey? {
         guard let lane = lanes.first(where: { $0.id == id }), lane.accessory == nil, let kind = openLaneKind(of: lane),
               let hub = agentHosts?.hub?.name, let session = sessions[id] else { return nil }
-        let host = lane.host.flatMap { $0.isEmpty ? nil : $0 } ?? hub
+        guard let host = openLaneHost(of: lane, kind: kind, hub: hub) else { return nil }
         switch kind {
         case "tmux":
             guard let name = session.backend.sessionName(for: lane) else { return nil }
@@ -76,6 +93,8 @@ extension AgentLaneStore: OpenLaneHost {
     public func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy started: OpenLaneOperation?) -> Bool {
         guard let session = sessions[laneID], session.isAttached else { return false }
         if let started, automaticViewOperations[laneID] != started { return false }
+        // Not a view the person is typing in: a catch-up that finds one waits for the next, and the lane stays watched.
+        if started == nil, hasUnsentText { return false }
         automaticViewOperations.removeValue(forKey: laneID)
         session.detach()
         return true

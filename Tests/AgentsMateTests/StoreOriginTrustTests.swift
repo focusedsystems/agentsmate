@@ -20,10 +20,10 @@ final class StoreOriginTrustTests: XCTestCase {
         config.defaultsPrefix = "trust.\(UUID().uuidString)."
         let suite = "agentsmate-trust-\(UUID().uuidString)"
         store = AgentLaneStore(configuration: config, backends: [backend], statusFeed: nil, defaults: UserDefaults(suiteName: suite)!)
-        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "hub-mac"))
         UserDefaults(suiteName: suite)!.set(true, forKey: store.keys.syncOpenLanes)
         let hub = SharedHub(), clock = TestClock()
-        coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["laptop"],
+        coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"],
                                           now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
         store.openLaneCoordinator = coordinator
     }

@@ -16,10 +16,10 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
                                statusFeed: nil, defaults: UserDefaults(suiteName: suite)!)
         UserDefaults(suiteName: suite)!.set(true, forKey: store.keys.syncOpenLanes)   // the person turned it on
-        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "hub-mac"))
         let hub = SharedHub()
         let clock = self.clock
-        coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["laptop"],
+        coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"],
                                           now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
         store.add(AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/alpha"), backendID: "t", isClosable: true), open: false, origin: .system)
         store.add(AgentLane(id: "b", title: "B", directory: URL(fileURLWithPath: "/w/beta"), backendID: "t", isClosable: true), open: false, origin: .system)
@@ -99,5 +99,29 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
         store.detachAll()
         XCTAssertEqual(coordinator.replica.queue, recorded, "quitting is not the person closing")
+    }
+
+    /// After an automatic attach, a manual open or a close that follows behaves as it does today: the person's act ends
+    /// the automatic attach's claim on the view, and nothing the attach set is left to change a later start.
+    func testAManualOpenOrCloseAfterAnAutomaticAttachLeavesNoClaimOnTheView() {
+        let op = OpenLaneOperation(id: 7)
+        XCTAssertTrue(store.startAttach(laneID: "a", line: "exec sleep 30", size: nil, operation: op))
+        XCTAssertNil(store.sessions["a"]?.attachOnlyLaunch, "the launch was used up by the start")
+        XCTAssertFalse(store.sessions["a"]?.resumeOnStart ?? true)
+        store.open("a", origin: .person)
+        XCTAssertFalse(store.closeView(laneID: "a", operation: OpenLaneOperation(id: 8), ifStartedBy: op), "now the person's view")
+        XCTAssertTrue(store.sessions["a"]?.isAttached ?? false)
+        // A view closed by the person, then opened by the person, is theirs even if the first attach's check is late.
+        XCTAssertTrue(store.startAttach(laneID: "b", line: "exec sleep 30", size: nil, operation: OpenLaneOperation(id: 9)))
+        store.close("b", origin: .person)
+        XCTAssertFalse(store.closeView(laneID: "b", operation: OpenLaneOperation(id: 10), ifStartedBy: OpenLaneOperation(id: 9)))
+    }
+
+    func testCloseViewWaitsWhileThePersonIsTyping() {
+        XCTAssertTrue(store.startAttach(laneID: "a", line: "exec sleep 30", size: nil, operation: OpenLaneOperation(id: 1)))
+        store.lastUserInteraction = Date()
+        XCTAssertFalse(store.closeView(laneID: "a", operation: OpenLaneOperation(id: 2), ifStartedBy: nil), "not while typing")
+        store.lastUserInteraction = Date().addingTimeInterval(-60)
+        XCTAssertTrue(store.closeView(laneID: "a", operation: OpenLaneOperation(id: 3), ifStartedBy: nil))
     }
 }

@@ -406,7 +406,7 @@ public final class OpenLaneCoordinator {
             switch action {
             case .closeView(let id, let key):
                 // A view the person opened here and the hub has not confirmed is never closed by a catch-up.
-                guard !openedHere.contains(id), planned.lane(key) == nil,
+                guard !openedHere.contains(id), planned.lane(key) == nil, !host.hasUnsentText,
                       mayApply(laneID: id, key: key, state: .closed, n: nil, attached: true, rows: rows) else { skippedAsStale += 1; continue }
                 cancelAttempts(forLane: id)
                 let operation = newOperation()

@@ -1524,6 +1524,8 @@ public final class AgentLaneStore: ObservableObject {
     var openLaneObservers: [NSObjectProtocol] = []
     var openLaneTimer: CadenceTimer?
     var openLaneSettingObserver: NSObjectProtocol?
+    /// The setting as last acted on, so a defaults write that is not a change to it costs one comparison and nothing else.
+    var openLaneLastSetting = false
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false
@@ -3312,7 +3314,11 @@ public final class AgentLaneStore: ObservableObject {
         if focus { session.wantsFocus = true }
         updateShown()
         if starting, !detachedIDs.contains(id) { claimAfterAttach() }
-        if origin == .person { openLaneCoordinator?.personOpened(id); openLaneCoordinator?.personSelected(id) }
+        if origin == .person {
+            // The person has taken the view: an earlier automatic attach no longer has a say in closing it.
+            automaticViewOperations.removeValue(forKey: id)
+            openLaneCoordinator?.personOpened(id); openLaneCoordinator?.personSelected(id)
+        }
     }
 
     /// Show Home in place of the terminal (``AgentHomeView``), keeping the
@@ -3642,6 +3648,7 @@ public final class AgentLaneStore: ObservableObject {
 
     public func detach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id], session.isAttached else { return }
+        automaticViewOperations.removeValue(forKey: id)
         session.detach()
         if origin == .person { openLaneCoordinator?.personClosed(id) }
         // Detaching leaves the pane as it was on a row that is not on show, so
@@ -3690,6 +3697,7 @@ public final class AgentLaneStore: ObservableObject {
     /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
     /// opened is taken away; a lane the app lists stays, its terminal ended.
     public func close(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
+        automaticViewOperations.removeValue(forKey: id)
         if origin == .person { openLaneCoordinator?.personClosed(id) }
         if detachedIDs.contains(id) { return closeFound(id) }
         guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }

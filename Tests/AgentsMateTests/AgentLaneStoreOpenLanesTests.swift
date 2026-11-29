@@ -8,15 +8,18 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
     private var store: AgentLaneStore!
 
     override func setUp() {
-        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "lane-wrapper", statusAgent: nil,
+        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "claude-remote", statusAgent: nil,
                                                   tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
-        store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend, CommandLaneBackend.shell],
+        let other = CommandLaneBackend.tmuxLane(id: "o", displayName: "O", command: "lane-wrapper", statusAgent: nil,
+                                                tmuxSessions: TmuxLaneSessions(prefixes: ["o-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "o-")))
+        store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend, other, CommandLaneBackend.shell],
                                statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-openlanes-\(UUID().uuidString)")!)
         store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
         store.add(AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/alpha"), backendID: "t", isClosable: true), open: false)
         store.add(AgentLane(id: "s", title: "Shell", directory: URL(fileURLWithPath: "/w/shell"), backendID: "shell", isClosable: true), open: false)
         store.add(AgentLane(id: "r", title: "Remote", directory: URL(fileURLWithPath: "/w/r"), backendID: "t", isClosable: true), open: false)
         store.setHost("r", to: "laptop", reattach: false)
+        store.add(AgentLane(id: "w", title: "Wrapper", directory: URL(fileURLWithPath: "/w/w"), backendID: "o", isClosable: true), open: false)
     }
 
     override func tearDown() { store.detachAll() }
@@ -30,9 +33,20 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
         XCTAssertNil(store.openLaneKey(forLane: "a"), "without a registry no host is confirmed")
     }
 
+    /// A lane with no host runs where its wrapper puts it: the hub for the wrappers that default to it, and on the hub
+    /// itself anything local. Anywhere else it may run on this Mac, so it has no key and is never shared.
+    func testALaneWithNoHostIsKeyedToTheHubOnlyWhenThatIsWhereItReallyRuns() {
+        XCTAssertNil(store.openLaneKey(forLane: "w"), "an unknown wrapper on a non-hub Mac may run here")
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "hub-mac"))
+        XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "hub-mac", "on the hub it is the hub's")
+        XCTAssertEqual(store.openLaneKey(forLane: "a")?.host, "hub-mac")
+        store.setHost("w", to: "laptop", reattach: false)
+        XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "laptop", "a named host is where it is told to run")
+    }
+
     func testRowsCarryTheKeyAndWhetherTheTerminalIsAttached() {
         let rows = store.openLaneRows()
-        XCTAssertEqual(rows.map(\.laneID).sorted(), ["a", "r", "s"])
+        XCTAssertEqual(rows.map(\.laneID).sorted(), ["a", "r", "s", "w"])
         XCTAssertTrue(rows.allSatisfy { !$0.isAttached })
     }
 

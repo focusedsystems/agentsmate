@@ -16,11 +16,20 @@ public enum ClaudeLiveAttach {
     /// prompt (nothing asked, nothing in flight) also qualifies. Only for after the test in `docs/open-lanes.md`
     /// shows that attaching a second terminal to such a session changes nothing about it. A session really
     /// waiting on a question or permission never qualifies here.
-    nonisolated(unsafe) public static var attachesIdleAtPrompt = false
+    public static var attachesIdleAtPrompt: Bool {
+        get { switches.value.idle }
+        set { switches.update { $0.idle = newValue } }
+    }
 
     /// Off until the test that proves what attaching to a session that ended
     /// in between does (see `docs/open-lanes.md`) has been run and reviewed.
-    nonisolated(unsafe) public static var enabled = false
+    public static var enabled: Bool {
+        get { switches.value.enabled }
+        set { switches.update { $0.enabled = newValue } }
+    }
+
+    private struct Switches { var enabled = false; var idle = false }
+    private static let switches = LockedValue(Switches())
 
     /// What one entry of `claude agents --json` on the exact host said, with a
     /// check of its process made in the same query.
@@ -175,7 +184,18 @@ public enum ClaudeLiveAttach {
         guard let began = formatter.date(from: parts[0..<5].joined(separator: " ")) else { return false }
         let command = parts[5...].joined(separator: " ")
         let program = (String(parts[5]) as NSString).lastPathComponent
-        guard program == "claude" || command.contains("/claude") else { return false }
+        // The program itself, never a path that merely has claude in it.
+        _ = command
+        guard program == "claude" else { return false }
         return abs(began.timeIntervalSince1970 - Double(started) / 1000) <= 5
     }
+}
+
+/// A value several threads read and one sets, behind a lock, so a switch needs no unchecked concurrency.
+final class LockedValue<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value { lock.withLock { stored } }
+    func update(_ change: (inout Value) -> Void) { lock.withLock { change(&stored) } }
 }

@@ -58,4 +58,39 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         defaults.set(false, forKey: s.keys.syncOpenLanes)
         XCTAssertFalse(s.sharesOpenLanes)
     }
+
+    /// Every defaults write reaches the observer (the selected lane is written on each selection). Only a change to the
+    /// setting does anything: a burst of unrelated writes causes no sync, no hub read and no change to the coordinator.
+    func testABurstOfUnrelatedDefaultsWritesCausesNoSync() async {
+        OpenLaneSync.recordingEnabled = true
+        let suite = "agentsmate-gate-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let s = store(shared: true, hosts: registry, defaults: defaults)
+        defaults.set(true, forKey: s.keys.syncOpenLanes)
+        let hub = SharedHub()
+        let clock = TestClock()
+        let host = s
+        let c = OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["laptop"],
+                                    now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        s.openLaneCoordinator = c
+        s.observeOpenLaneSetting()
+        for i in 0..<200 { defaults.set(i, forKey: "unrelated-\(i % 7)") }
+        for _ in 0..<5 { defaults.set("lane-\(Int.random(in: 0..<9))", forKey: s.keys.selectedLane) }
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(hub.transport.reads, 0, "no sync ran")
+        XCTAssertEqual(c.status, .idle)
+        XCTAssertNotNil(s.openLaneCoordinator)
+        defaults.set(false, forKey: s.keys.syncOpenLanes)
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(s.openLaneCoordinator, "a real change to the setting is still acted on")
+    }
+
+    func testTheObserverIsNotInstalledWhileThePackageSwitchIsOff() {
+        OpenLaneSync.recordingEnabled = false
+        let s = store(shared: true, hosts: registry)
+        s.observeOpenLaneSetting()
+        XCTAssertNil(s.openLaneSettingObserver)
+    }
 }
