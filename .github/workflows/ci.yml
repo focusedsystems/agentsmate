@@ -21,6 +21,10 @@ jobs:
   build:
     name: Build and test
     runs-on: xcode-27
+    env:
+      # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
+      AGENTSMATE_REQUIRE_TMUX: "1"
+      TMUX_VERSION: "3.8"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,15 +33,34 @@ jobs:
       - name: Select newest Xcode 27
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
 
-      - name: Report the runner (temporary)
+      - name: Check the checker for the tmux tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Make tmux available, at the version the app is validated against
         run: |
-          set +e
-          uname -a; sw_vers; whoami; echo "PATH=$PATH"
-          for c in tmux brew python3 script git; do printf '%s: ' "$c"; command -v "$c" || echo "not found"; done
-          command -v brew >/dev/null && { brew --version | head -1; brew list --versions tmux || echo "tmux not installed by brew"; brew info tmux 2>/dev/null | head -3; }
-          command -v tmux >/dev/null && tmux -V
-          /usr/bin/script -q /dev/null /bin/sh -c 'test -t 0 && test -t 1' </dev/null; echo "pty through script: exit $?"
-          ls -ld /private/tmp /tmp 2>&1 | head -3; echo "TERM=${TERM-unset}"
+          set -euo pipefail
+          # The app attaches automatically only to a tmux it has been validated against, so the version is not left to drift:
+          # the version below must equal the app's own list, and what is installed must equal it, or the job fails here.
+          validated="$(sed -n 's/.*testedTmuxVersions: \[String\] = \["\([^"]*\)"\].*/\1/p' Sources/AgentsMate/OpenSync/AttachOnly.swift)"
+          if [ "$validated" != "$TMUX_VERSION" ]; then
+            echo "This workflow expects tmux $TMUX_VERSION but the app is validated against '$validated'; change them together."
+            exit 1
+          fi
+          if ! command -v tmux >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install tmux
+          fi
+          path="$(command -v tmux)"
+          version="$(tmux -V)"
+          echo "tmux path: $path"
+          echo "tmux version: $version"
+          if [ "$version" != "tmux $TMUX_VERSION" ]; then
+            echo "Expected tmux $TMUX_VERSION and found '$version'. The real attach tests need exactly the validated version."
+            exit 1
+          fi
+          case "$path" in
+            /opt/homebrew/bin/tmux|/usr/local/bin/tmux|/usr/bin/tmux) ;;
+            *) echo "tmux is at $path, which the tests do not look in."; exit 1 ;;
+          esac
 
       - name: Build
         run: |
@@ -45,4 +68,17 @@ jobs:
           swift build -c release --product agentsmate-status
 
       - name: Test
-        run: swift test
+        id: test
+        env:
+          # The attach tests start a real client, which needs a terminal type that tmux accepts; a runner's default is dumb.
+          TERM: xterm-256color
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+
+      - name: Check that the real tmux attach tests ran and passed
+        if: ${{ always() && steps.test.outcome != 'skipped' }}
+        run: |
+          python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/swift-test.log" \
+            --source Tests/AgentsMateTests/AttachOnlyTmuxTests.swift \
+            --exit-status "${{ steps.test.outcome == 'success' && '0' || '1' }}"

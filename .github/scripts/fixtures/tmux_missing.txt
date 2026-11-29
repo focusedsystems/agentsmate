@@ -1,0 +1,33 @@
+Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AttachOnlyTmuxTests' started at 2026-01-01 00:00:00.000
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionRecreatedUnderTheSameNameIsNotAttached]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testASessionRecreatedUnderTheSameNameIsNotAttached] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionRecreatedUnderTheSameNameIsNotAttached]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' started.
+Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' skipped (0.010 seconds).
+Test Suite 'AttachOnlyTmuxTests' passed at 2026-01-01 00:01:00.000
+	 Executed 9 tests, with 9 tests skipped and 0 failures (0 unexpected) in 0.100 (0.101) seconds
+Test Suite 'All tests' passed at 2026-01-01 00:01:00.000

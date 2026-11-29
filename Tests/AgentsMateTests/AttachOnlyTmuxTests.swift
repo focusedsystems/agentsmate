@@ -3,6 +3,11 @@ import XCTest
 
 /// The attach line run against a real tmux, on a socket of its own that the
 /// test creates and removes. Skipped where tmux is not installed.
+/// Thrown where tmux is required (the workflow sets `AGENTSMATE_REQUIRE_TMUX=1`) and not found: the test fails, it does not skip.
+struct TmuxRequiredButMissing: Error, CustomStringConvertible {
+    var description: String { "tmux is required here (AGENTSMATE_REQUIRE_TMUX=1) and was not found" }
+}
+
 final class AttachOnlyTmuxTests: XCTestCase {
     private var socket = ""
     private var tmux = ""
@@ -10,6 +15,9 @@ final class AttachOnlyTmuxTests: XCTestCase {
 
     override func setUpWithError() throws {
         guard let found = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: FileManager.default.isExecutableFile) else {
+            // CI sets this, so a runner without tmux fails here instead of skipping the tests that show an automatic attach
+            // never touches the wrong session. A local run without tmux still skips.
+            if ProcessInfo.processInfo.environment["AGENTSMATE_REQUIRE_TMUX"] == "1" { throw TmuxRequiredButMissing() }
             throw XCTSkip("tmux is not installed")
         }
         tmux = found

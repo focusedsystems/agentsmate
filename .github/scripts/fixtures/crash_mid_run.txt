@@ -1,0 +1,14 @@
+Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AttachOnlyTmuxTests' started at 2026-01-01 00:00:00.000
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected]' started.
+Fatal error: Unexpectedly found nil while unwrapping an Optional value
+error: Process 'xctest' exited with signal 5
