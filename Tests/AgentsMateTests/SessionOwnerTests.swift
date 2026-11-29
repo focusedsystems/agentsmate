@@ -34,6 +34,15 @@ final class SessionOwnerTests: XCTestCase {
         return store
     }
 
+    /// Runs the main loop until `condition` holds, so a test is as fast as the machine allows and
+    /// still passes when it is loaded. A fixed pause here raced the reload it was waiting for.
+    private func waitFor(_ what: String, timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line,
+                         _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(condition(), "gave up waiting for \(what)", file: file, line: line)
+    }
+
     private func notifies(_ store: AgentLaneStore, _ id: String = "one") -> Bool { store.shouldNotify(for: store.sessions[id]!) }
 
     func testOnlyTheAppTheSessionWasWorkedInNotifiesAndTheHandoffMovesIt() {
@@ -54,9 +63,9 @@ final class SessionOwnerTests: XCTestCase {
         a.ownership?.flush()
         a.ownership?.reload()
         b.ownership?.reload()
-        let expectation = expectation(description: "reloaded")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { expectation.fulfill() }
-        wait(for: [expectation], timeout: 2)
+        waitFor("both stores to read app.a's claim") {
+            a.ownership?.snapshot.entries.isEmpty == false && b.ownership?.snapshot.entries.isEmpty == false
+        }
         XCTAssertTrue(a.ownsSession(a.sessions["one"]!))
         XCTAssertFalse(b.ownsSession(b.sessions["one"]!))
     }
@@ -125,9 +134,7 @@ final class SessionOwnerTests: XCTestCase {
         a.open("one")
         a.ownership?.flush()
         b.ownership?.reload()
-        let expectation = expectation(description: "reloaded")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { expectation.fulfill() }
-        wait(for: [expectation], timeout: 2)
+        waitFor("app.b to read app.a's claim") { b.ownership?.snapshot.entries.isEmpty == false }
         XCTAssertEqual(a.displayedExport().rows.first?.ownerApp, "app.a")
         XCTAssertEqual(b.displayedExport().rows.first?.ownerApp, "app.a")
     }

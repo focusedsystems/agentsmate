@@ -302,7 +302,7 @@ final class SharedLaneStoreTests: XCTestCase {
     }
 
     private func makeStore(workspaceFile: URL? = nil, sharing transport: MemoryTransport? = nil, me: String = "hub-mac",
-                           cache: URL? = nil) -> AgentLaneStore {
+                           cache: URL? = nil, defaults: UserDefaults? = nil) -> AgentLaneStore {
         let hosts = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "mini-1", role: .lane),
                                        .init(name: "laptop", role: .client)], selfName: me)
         let settings = transport.map {
@@ -313,7 +313,7 @@ final class SharedLaneStoreTests: XCTestCase {
         let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: workspaceFile,
                                                   findsDetachedSessions: false, sharedLanes: settings)
         return AgentLaneStore(configuration: config, backends: [wrapper], statusFeed: nil,
-                              defaults: UserDefaults(suiteName: "agentsmate-shared-\(UUID().uuidString)")!)
+                              defaults: defaults ?? UserDefaults(suiteName: "agentsmate-shared-\(UUID().uuidString)")!)
     }
 
     private func sync(_ store: AgentLaneStore) {
@@ -425,21 +425,35 @@ final class SharedLaneStoreTests: XCTestCase {
         XCTAssertEqual(stops.stops, 0, "closing elsewhere never stops a session")
     }
 
-    func testFirstSyncOnTwoMacsKeepsEveryRowAndEveryPin() throws {
+    /// Two Macs that each made a lane called "two" before they ever synced. Which copy of the lane
+    /// wins is decided by when each Mac last edited its layout, to the second: the newer copy wins
+    /// the whole lane, and on the same second the hub's. The test used to leave that to the clock, and
+    /// failed whenever a second boundary fell between the two Macs' edits. The edit times are set here
+    /// so the outcome is the same on every run.
+    private func twoMacsFirstSync(desktopEditedAt: Date? = nil, laptopEditedAt: Date? = nil) -> (desktop: AgentLaneStore, laptop: AgentLaneStore) {
         let hub = MemoryTransport()
-        let desktop = makeStore(sharing: hub)
+        let desktopDefaults = UserDefaults(suiteName: "agentsmate-shared-\(UUID().uuidString)")!
+        let desktop = makeStore(sharing: hub, defaults: desktopDefaults)
         desktop.add(folderLane("one"), open: false)
         desktop.add(folderLane("two"), open: false)
         desktop.layout.setPinned("one", true)
         desktop.setIcon(LaneIcon.symbol("bolt"), tint: "#112233", for: "two")
-        let laptop = makeStore(sharing: hub, me: "laptop")
+        if let desktopEditedAt { desktopDefaults.set(desktopEditedAt, forKey: desktop.keys.layoutChanged) }
+        let laptopDefaults = UserDefaults(suiteName: "agentsmate-shared-\(UUID().uuidString)")!
+        let laptop = makeStore(sharing: hub, me: "laptop", defaults: laptopDefaults)
         laptop.add(folderLane("three"), open: false)
         laptop.add(folderLane("two"), open: false)
         laptop.layout.setPinned("two", true)
         laptop.layout.setPinned("three", true)
+        if let laptopEditedAt { laptopDefaults.set(laptopEditedAt, forKey: laptop.keys.layoutChanged) }
         sync(desktop)
         sync(laptop)
         sync(desktop)
+        return (desktop, laptop)
+    }
+
+    func testFirstSyncOnTwoMacsKeepsEveryRowAndEveryPin() throws {
+        let (desktop, laptop) = twoMacsFirstSync(laptopEditedAt: Date(timeIntervalSinceNow: -3600))
         for store in [desktop, laptop] {
             XCTAssertEqual(Set(store.lanes.map(\.id)), ["one", "two", "three"])
             XCTAssertEqual(store.layout.pinned, ["one", "two", "three"])
@@ -449,6 +463,19 @@ final class SharedLaneStoreTests: XCTestCase {
         XCTAssertEqual(stops.stops, 0)
         XCTAssertTrue(desktop.sessions.values.allSatisfy { !$0.isAttached }, "syncing attaches nothing")
         XCTAssertTrue(laptop.sessions.values.allSatisfy { !$0.isAttached })
+    }
+
+    /// The other side of the same rule, as the store behaves today: when the laptop edited later, its
+    /// copy of the lane wins whole. Rows and pins from both Macs still survive; the desktop's icon and
+    /// colour for that lane do not, because lanes are merged as a unit and not field by field.
+    func testWhenTheLaptopEditedLaterItsCopyOfASharedLaneWinsWhole() throws {
+        let (desktop, laptop) = twoMacsFirstSync(desktopEditedAt: Date(timeIntervalSinceNow: -3600))
+        for store in [desktop, laptop] {
+            XCTAssertEqual(Set(store.lanes.map(\.id)), ["one", "two", "three"])
+            XCTAssertEqual(store.layout.pinned, ["one", "two", "three"])
+            XCTAssertNil(store.layout.icons["two"], "the older copy's icon is not merged in")
+            XCTAssertNil(store.layout.tints["two"])
+        }
     }
 
     func testListSyncedForMirroringOnlyAsksNothingToRestoreIt() {
