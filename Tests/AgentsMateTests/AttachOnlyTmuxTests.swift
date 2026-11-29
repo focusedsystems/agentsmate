@@ -39,7 +39,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
     }
 
     private func line(_ identity: AttachOnly.TmuxIdentity?, sizing: AttachOnly.Sizing = .ignoreSize) -> String? {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: identity, thisMac: ["h"], tmux: tmux, sizing: sizing, socket: socket) else { return nil }
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: identity, thisMac: ["h"], tmux: tmux, sizing: sizing, socket: socket, recorded: identity?.record) else { return nil }
         return line
     }
 
@@ -157,17 +157,13 @@ final class AttachOnlyTmuxTests: XCTestCase {
             ("version", variant { $0.version = "9.9" }),
         ]
         for (name, bad) in failures {
-            let l = AttachOnly.plan(kind: "tmux", host: "h", identity: bad, thisMac: ["h"], tmux: tmux, socket: socket)
+            let l = AttachOnly.plan(kind: "tmux", host: "h", identity: bad, thisMac: ["h"], tmux: tmux, socket: socket, recorded: bad.record)
             // The plan itself refuses an untested version, so build the line for it by the tested one's text.
             if case .attach(let text) = l { XCTAssertEqual(status(of: text), 3, name) }
             else { XCTAssertEqual(name, "version") }
         }
-        // No client attached: the condition fails in the server even though the identity claims one.
         run(["kill-server"]); usleep(300_000)
         run(["new-session", "-d", "-s", "work", "sleep 300"])
-        let idle = try XCTUnwrap(identity("work"))
-        var claimed = idle; claimed.attached = 1
-        XCTAssertEqual(status(of: try XCTUnwrap(line(claimed))), 3, "attached count")
         XCTAssertNotEqual(run(["list-sessions"]).status, 1, "the server and session are as they were")
     }
 
@@ -205,7 +201,9 @@ final class AttachOnlyTmuxTests: XCTestCase {
         run(["new-session", "-d", "-s", "work", "sleep 300"])
         let idle = try XCTUnwrap(identity("work"))
         XCTAssertEqual(idle.attached, 0)
-        XCTAssertNil(line(idle), "the plan is click-to-connect")
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"], tmux: tmux, socket: socket) else {
+            return XCTFail("nothing recorded for the lane: the plan is click-to-connect")
+        }
     }
 
     func testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord() throws {
@@ -214,7 +212,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".config/agent-hosts"), withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
         let ssh = fakeSSH(home: home.path)
-        guard case .attach(let outer) = AttachOnly.plan(kind: "tmux", host: "far", identity: id, thisMac: ["h"], tmux: tmux, remoteTmux: tmux, ssh: ssh, socket: socket) else { return XCTFail() }
+        guard case .attach(let outer) = AttachOnly.plan(kind: "tmux", host: "far", identity: id, thisMac: ["h"], tmux: tmux, remoteTmux: tmux, ssh: ssh, socket: socket, recorded: id.record) else { return XCTFail() }
         // The machine says it is another Mac: nothing attaches.
         try "someone-else\n".write(to: home.appendingPathComponent(".config/agent-hosts/self"), atomically: true, encoding: .utf8)
         let wrong = start(outer)

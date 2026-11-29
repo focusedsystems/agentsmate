@@ -113,9 +113,13 @@ final class TmuxHubProbeTests: XCTestCase {
         let absolute = await runner.run(executable: TmuxBinary.local, arguments: ["-V"], environment: ["PATH": guiPath], limit: 4096, timeout: 5)
         XCTAssertTrue(String(decoding: absolute ?? Data(), as: UTF8.self).hasPrefix("tmux "))
         // The attach line and the probe's query name that same binary.
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1)!, thisMac: ["h"]) else { return XCTFail() }
+        let probeIdentity = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000)!
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: probeIdentity, thisMac: ["h"], recorded: probeIdentity.record) else { return XCTFail() }
         XCTAssertTrue(line.contains("'\(TmuxBinary.local)'"))
         XCTAssertEqual(AttachOnly.identityQuery(name: "a", host: "h", thisMac: ["h"])?.executable, TmuxBinary.local)
-        XCTAssertNil(TmuxBinary.resolve(candidates: ["/nonexistent/tmux", "relative/tmux"]))
+        XCTAssertNil(TmuxBinary.resolve(candidates: ["/nonexistent/tmux", "relative/tmux", "tmux"]))
+        XCTAssertFalse(AttachOnly.isSafeProgram("tmux"), "a bare name is never accepted")
+        guard case .refused = AttachOnly.plan(kind: "tmux", host: "h", identity: probeIdentity, thisMac: ["h"], tmux: "tmux", recorded: probeIdentity.record) else { return XCTFail("a bare tmux is refused by the plan") }
+        XCTAssertNil(AttachOnly.identityQuery(name: "a", host: "h", thisMac: ["h"], tmux: "tmux"), "and by the query")
     }
 }
