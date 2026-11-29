@@ -46,7 +46,7 @@ final class FakeHost: OpenLaneHost {
         attached.append(laneID)
         lines.append(line)
         startedBy[laneID] = operation
-        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true; rows[i].startedBySync = true }
+        if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true }
         return true
     }
     func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy: OpenLaneOperation?) -> Bool {
@@ -242,19 +242,36 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertNil(p.laptop.replica.confirmed[key("a").canonical])
     }
 
-    /// A hub file that was lost is made again from what the person opened here, never from views a sync attached.
-    func testTheReSeedPublishesOnlyViewsThePersonOpened() async {
+    /// A hub file that was lost is made again from what the person opened here: not from views a sync attached, a restore
+    /// showed, or an automatic open made.
+    func testTheReSeedPublishesOnlyLanesThePersonOpenedHere() async {
         let p = await pair(["a"])
-        p.laptop.sync(); await p.laptop.waitUntilIdle()
-        XCTAssertTrue(p.laptopHost.rows[0].startedBySync)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()          // "a" was attached by the sync
         p.laptopHost.rows.append(OpenLaneRow(key: key("c"), laneID: "L-c", isAttached: true))
+        p.laptop.personOpened("L-c")                              // the person opened this one here
+        p.laptopHost.rows.append(OpenLaneRow(key: key("d"), laneID: "L-d", isAttached: true))   // restored at launch: never the person's act
+        p.laptopHost.rows.append(OpenLaneRow(key: key("e"), laneID: "L-e", isAttached: true))
         for _ in 0..<50 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(100))
         await p.laptop.waitUntilIdle()
         p.hub.transport.data = nil
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         let board = p.hub.transport.data.flatMap { try? OpenLaneBoard.decode($0) }
-        XCTAssertEqual(board?.openKeys ?? [], [key("c")], "only the person's own view, not the one the sync attached")
+        XCTAssertEqual(board?.openKeys ?? [], [key("c")], "only the lane the person opened")
+        // The same after the file was replaced rather than lost.
+        p.hub.transport.data = try? OpenLaneBoard(revision: 9, lanes: [], epoch: OpenLaneBoard.newEpoch()).encoded()
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual((p.hub.transport.data.flatMap { try? OpenLaneBoard.decode($0) })?.openKeys ?? [], [key("c")])
+        // Closing it by the person takes it out of what can be published.
+        p.laptop.personClosed("L-c"); await p.laptop.waitUntilIdle()
+        XCTAssertFalse(p.laptop.replica.openedByPerson.contains(key("c").canonical))
+    }
+
+    /// One open of a lane is named by its token, which a reused change number cannot imitate.
+    func testAnOpenIsNamedByTheLanesTokenNotItsNumber() {
+        let a = OpenLaneBoard.Lane(key: key("a"), n: 4, token: "aaaaaaaaaaaaaaaa"), b = OpenLaneBoard.Lane(key: key("a"), n: 4, token: "bbbbbbbbbbbbbbbb")
+        XCTAssertNotEqual(OpenLaneCoordinator.openID(a), OpenLaneCoordinator.openID(b))
+        XCTAssertEqual(OpenLaneCoordinator.openID(OpenLaneBoard.Lane(key: key("a"), n: 4)), "n4", "a lane from before tokens falls back to its number")
     }
 
     func testAnEmptyLaptopLaunchNeitherErasesNorRecordsAnything() async {

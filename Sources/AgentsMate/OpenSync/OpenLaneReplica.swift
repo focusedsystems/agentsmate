@@ -251,12 +251,10 @@ public struct OpenLaneRow: Equatable, Sendable {
     public var laneID: String
     /// Whether its terminal is attached in the app now.
     public var isAttached: Bool
-    /// Whether the view was started by a sync (an automatic attach), not by the person.
-    public var startedBySync: Bool
     public var kind: String { key?.kind ?? "" }
 
-    public init(key: OpenLaneKey?, laneID: String, isAttached: Bool, startedBySync: Bool = false) {
-        self.key = key; self.laneID = laneID; self.isAttached = isAttached; self.startedBySync = startedBySync
+    public init(key: OpenLaneKey?, laneID: String, isAttached: Bool) {
+        self.key = key; self.laneID = laneID; self.isAttached = isAttached
     }
 }
 
