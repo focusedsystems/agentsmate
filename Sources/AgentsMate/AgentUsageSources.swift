@@ -44,7 +44,7 @@ public enum AgentUsageSources {
         var seen = Set<String>()
         return ([host ?? ""] + named).map { $0.trimmingCharacters(in: .whitespaces) }.filter { name in
             TmuxLaneSessions.isValidHost(name)
-                && !AgentHosts.namesThisMac(name, names: own, registryName: registry?.selfName) && seen.insert(name.lowercased()).inserted
+                && !AgentHosts.namesThisMac(name, names: own, registryNames: registry?.selfNames ?? []) && seen.insert(name.lowercased()).inserted
         }
     }
 

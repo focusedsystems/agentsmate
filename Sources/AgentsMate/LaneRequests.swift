@@ -61,7 +61,7 @@ extension AgentLaneStore {
                          names: Set<String> = AgentHosts.thisMacNames) -> Bool {
         let local = AgentHosts.localNames(registry: registry, names: names)
         func norm(_ h: String?) -> String {
-            guard let h, !h.isEmpty, !AgentHosts.namesThisMac(h, names: local, registryName: registry?.selfName) else { return "" }
+            guard let h, !h.isEmpty, !AgentHosts.namesThisMac(h, names: local, registryNames: registry?.selfNames ?? []) else { return "" }
             return h.lowercased()
         }
         return norm(a) == norm(b)

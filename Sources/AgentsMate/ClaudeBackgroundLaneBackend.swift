@@ -45,13 +45,13 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
     /// one of them runs here, the same as a lane with no host. That includes
     /// the name the hosts registry gives this Mac, which is the name lanes carry.
     public var localHostNames: Set<String> = AgentHosts.localNames()
-    /// The name the hosts registry gives this Mac, which a fully qualified form of it also names. See ``AgentHosts/namesThisMac(_:names:registryName:)``.
-    public var registryHostName: String? = AgentHosts.loadCached()?.selfName
+    /// The names the hosts registry gives this Mac, which the same name under `.local` or a tailnet also names. See ``AgentHosts/namesThisMac(_:names:registryNames:)``.
+    public var registryHostNames: Set<String> = AgentHosts.loadCached()?.selfNames ?? []
 
     /// Whether `host` is another machine: set, and not one of this Mac's names.
     func isRemote(_ host: String?) -> Bool {
         guard let host, !host.isEmpty else { return false }
-        return !AgentHosts.namesThisMac(host, names: localHostNames, registryName: registryHostName)
+        return !AgentHosts.namesThisMac(host, names: localHostNames, registryNames: registryHostNames)
     }
 
     public func remoteHost(for lane: AgentLane) -> String? {

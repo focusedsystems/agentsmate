@@ -28,12 +28,17 @@ public struct AgentHosts: Equatable, Sendable {
         public var name: String
         public var role: Role
         public var platform: String?
+        /// Other names for the same machine, a fourth column of comma-separated
+        /// names (`mac-desktop hub mac mac-desktop.example.net`). They are exact
+        /// names, each as valid as a host name.
+        public var aliases: [String]
         public var id: String { name }
 
-        public init(name: String, role: Role, platform: String? = nil) {
+        public init(name: String, role: Role, platform: String? = nil, aliases: [String] = []) {
             self.name = name
             self.role = role
             self.platform = platform
+            self.aliases = aliases
         }
 
         /// Whether a lane can be sent to run here.
@@ -76,7 +81,8 @@ public struct AgentHosts: Equatable, Sendable {
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             guard fields.count >= 2, isValidName(fields[0]), let role = Role(rawValue: fields[1].lowercased()),
                   !hosts.contains(where: { $0.name == fields[0] }) else { continue }
-            hosts.append(Host(name: fields[0], role: role, platform: fields.count > 2 ? fields[2] : nil))
+            let aliases = fields.count > 3 ? fields[3].split(separator: ",").map(String.init).filter(isValidName) : []
+            hosts.append(Host(name: fields[0], role: role, platform: fields.count > 2 ? fields[2] : nil, aliases: aliases))
         }
         return hosts
     }
@@ -118,7 +124,7 @@ public struct AgentHosts: Equatable, Sendable {
                                     defaults: UserDefaults = .standard,
                                     lookup: @Sendable @escaping () -> [String] = systemConfigurationNames,
                                     background: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }) -> Set<String> {
-        let stored = defaults.stringArray(forKey: systemNamesKey) ?? []
+        let stored = sanitisedStoredNames(defaults.stringArray(forKey: systemNamesKey) ?? [])
         var names: Set<String> = []
         for raw in [kernelName()] + stored where !raw.isEmpty {
             names.insert(raw)
@@ -130,6 +136,20 @@ public struct AgentHosts: Equatable, Sendable {
             if !found.isEmpty, found != stored { defaults.set(found, forKey: systemNamesKey) }
         }
         return names
+    }
+
+    /// What may be kept of the stored system names. Another process running as
+    /// the user can write to the defaults, so the value is not trusted: at most
+    /// four names, each at most 100 characters and made of letters, digits,
+    /// spaces, hyphens, dots, underscores and apostrophes, which is what a
+    /// computer name and a Bonjour name are made of. Anything else is dropped.
+    /// ``localNames(registry:names:)`` then drops a name that is another
+    /// registry host's.
+    static func sanitisedStoredNames(_ stored: [String]) -> [String] {
+        stored.prefix(4).filter { name in
+            !name.isEmpty && name.count <= 100
+                && name.allSatisfy { $0.isLetter || $0.isNumber || " -._'\u{2019}".contains($0) }
+        }
     }
 
     /// `gethostname`: a read of the kernel's own host name. It does no lookup.
@@ -150,34 +170,55 @@ public struct AgentHosts: Equatable, Sendable {
         return found
     }
 
-    /// Every name that means this Mac: ``thisMacNames`` and the name the
-    /// hosts registry gives it.
+    /// The names the registry gives this Mac: its name in `self` and the
+    /// aliases on its line in `hosts.conf`.
+    public var selfNames: Set<String> {
+        Set([selfName] + (hosts.first { $0.name.lowercased() == selfName.lowercased() }?.aliases ?? []))
+    }
+
+    /// Every name that means this Mac: ``thisMacNames`` and the names the
+    /// hosts registry gives it. A local name that is another registry host's
+    /// name or alias, or whose first label is, is left out, so a value written
+    /// into the stored names cannot make another Mac this one.
     public static func localNames(registry: AgentHosts? = loadCached(), names: Set<String> = thisMacNames) -> Set<String> {
-        names.union(registry.map { [$0.selfName] } ?? [])
+        guard let registry else { return names }
+        let mine = registry.selfNames
+        let mineLowered = Set(mine.map { $0.lowercased() })
+        let others = Set(registry.hosts.filter { $0.name.lowercased() != registry.selfName.lowercased() }
+            .flatMap { [$0.name] + $0.aliases }.map { $0.lowercased() })
+        let kept = names.filter { name in
+            let lowered = name.lowercased()
+            if mineLowered.contains(lowered) { return true }
+            if others.contains(lowered) { return false }
+            if lowered.contains("."), let first = lowered.split(separator: ".").first, others.contains(String(first)) { return false }
+            return true
+        }
+        return kept.union(mine)
     }
 
     /// Whether `host` names this Mac. Every place that asks uses this, so
     /// they cannot disagree.
     ///
-    /// A host matches when it is one of `names` (this Mac's own names, and the
-    /// registry's name for it), ignoring case. It also matches when it is a
-    /// fully qualified form of the registry's name: its first label, after any
-    /// `user@`, is the registry name and it has a domain, as in
-    /// `registry-name.tailnet.example.ts.net`. That is the one place the first
-    /// label counts, because the registry name is a name the owner chose for
-    /// this Mac and anything under it is this Mac to every app. It is not
-    /// applied to the kernel or computer names, which are generic: a Mac
-    /// called `MacBook-Pro` must not make someone else's
-    /// `macbook-pro.example.net` this Mac. A host whose first label is another
-    /// registry host's name is that host.
-    public static func namesThisMac(_ host: String?, names: Set<String>, registryName: String?) -> Bool {
+    /// A host matches when it is one of `names` (this Mac's own names and the
+    /// registry's names for it, aliases included), ignoring case. It also
+    /// matches when it is the registry name with one of the two domains a
+    /// Mac's own name legitimately appears under: `.local`, and a tailnet,
+    /// which ends in `.ts.net`. That is the registry name only. Under any
+    /// other domain a name is another machine unless it is written out in the
+    /// registry as an alias: `registry-name.other.example` may be a different
+    /// machine, and a lane meant for it must not be started, stopped or
+    /// resumed here. The kernel and computer names are generic, so they match
+    /// exactly and their first labels match nothing: a Mac called `MacBook-Pro`
+    /// does not make `macbook-pro.example.net` this Mac.
+    public static func namesThisMac(_ host: String?, names: Set<String>, registryNames: Set<String>) -> Bool {
         guard let host, !host.isEmpty else { return false }
         let lowered = host.lowercased()
         if names.contains(where: { $0.lowercased() == lowered }) { return true }
-        guard let registryName = registryName?.lowercased(), !registryName.isEmpty else { return false }
         let bare = LaneRunsOn.bare(lowered)
-        guard bare.contains("."), let first = bare.split(separator: ".").first else { return false }
-        return String(first) == registryName
+        guard let dot = bare.firstIndex(of: ".") else { return false }
+        let rest = bare[dot...]
+        guard rest == ".local" || rest.hasSuffix(".ts.net") else { return false }
+        return registryNames.contains { $0.lowercased() == String(bare[..<dot]) }
     }
 
     private static let cacheLock = NSLock()
@@ -192,7 +233,8 @@ public struct AgentHosts: Equatable, Sendable {
     }
 
     /// The registry in `directory`, read from the two files only when one of
-    /// them has changed since the last read, so a launch that needs it in
+    /// them has changed since the last read (its modification time or size; a
+    /// rewrite that keeps both is not seen until one of them changes), so a launch that needs it in
     /// several places reads them once and a registry written, or a `self`
     /// changed, while an app runs is seen on the next ask. A missing registry
     /// is not remembered.
