@@ -108,7 +108,7 @@ final class OpenLaneBoardTests: XCTestCase {
         XCTAssertEqual(OpenLaneBoard.SessionRecord.dimension(1), 1); XCTAssertEqual(OpenLaneBoard.SessionRecord.dimension(1000), 1000)
         XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$1", created: 1, serverPID: 5, serverStart: 1, columns: Int.max))
         XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$1", created: 1, serverPID: 5, serverStart: 1, rows: -4))
-        var b = OpenLaneBoard(revision: OpenLaneBoard.maximumRevision)
+        var b = OpenLaneBoard(revision: OpenLaneBoard.maximumRevision - 1)
         XCTAssertFalse(b.replay([.init(.open, laneKey("x"))]), "no wrap, no number a file may not hold")
         XCTAssertTrue(b.openKeys.isEmpty)
     }

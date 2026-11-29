@@ -144,6 +144,10 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
 
     /// Apply a Mac's actions, in order, as one change. Returns whether anything changed.
     ///
+    /// Whether a change can still be written: false once the next revision would reach the limit. A caller
+    /// must check this before replaying, since `replay` answers "nothing changed" at the limit too.
+    public var canBeChanged: Bool { revision + 1 < Self.maximumRevision }
+
     /// - An open always applies (a lane already open stays as it is, a full board refuses a new one).
     /// - A close applies only if the lane has not changed since the Mac saw it, so another Mac's
     ///   newer action wins, and a lane staying open is the harmless way to lose.
@@ -151,7 +155,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
     @discardableResult
     public mutating func replay(_ actions: [Action]) -> Bool {
         // At the limit nothing more is written: a revision can never wrap or reach a number a file may not hold.
-        guard revision < Self.maximumRevision else { return false }
+        guard revision + 1 < Self.maximumRevision else { return false }
         let n = revision + 1
         var changed = false
         for action in actions {
@@ -227,7 +231,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         do { board = try JSONDecoder().decode(OpenLaneBoard.self, from: data) }
         catch let error as ReadError { throw error }
         catch { throw ReadError.notABoard }
-        guard board.revision <= maximumRevision, board.lanes.values.allSatisfy({ $0.n <= board.revision }),
+        guard board.revision < maximumRevision, board.lanes.values.allSatisfy({ $0.n <= board.revision }),
               (board.selection?.n ?? 0) <= board.revision else { throw ReadError.implausible }
         return board
     }

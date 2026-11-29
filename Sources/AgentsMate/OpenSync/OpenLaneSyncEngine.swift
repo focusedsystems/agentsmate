@@ -104,6 +104,9 @@ public struct OpenLaneSyncEngine: Sendable {
                 replica.hubWasMissing()
                 seeded = false
             }
+            // At the revision limit nothing can be written, and "nothing to change" must not be read from that:
+            // pause before anything is absorbed or confirmed, so the queue stays as it is.
+            guard hub.canBeChanged || replica.queue.isEmpty else { return .paused("revision limit") }
             if raw != nil { replica.absorb(hub) }
             if !seeded, firstContact || raw == nil {
                 seed?(&replica)

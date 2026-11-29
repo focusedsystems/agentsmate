@@ -221,6 +221,25 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertTrue(desk.replica.catchUp(rows: rows([a], attached: true), canSwitchSelection: true).actions.isEmpty)
     }
 
+    func testAHubAtTheRevisionLimitPausesAndKeepsTheQueueAndTheCache() throws {
+        for revision in [OpenLaneBoard.maximumRevision - 1, OpenLaneBoard.maximumRevision] {
+            let hub = FakeHub()
+            var desk = SimMac("desk", hub: hub)
+            desk.act { $0.recordOpen(laneKey("a")); $0.recordSelection(laneKey("a")) }
+            let queued = desk.replica.queue
+            let raw = Data("{\"version\":1,\"revision\":\(revision),\"lanes\":[]}".utf8)
+            hub.data = raw
+            if case .paused = desk.sync() {} else { return XCTFail("paused at \(revision)") }
+            XCTAssertEqual(hub.data, raw)
+            XCTAssertEqual(desk.replica.queue, queued, "the queue in memory is intact")
+            XCTAssertEqual(desk.cache.snapshot?.queue, queued, "and the one saved")
+            XCTAssertEqual(desk.replica.effective.openKeys, [laneKey("a")], "the lanes shown still reflect what Rod did")
+        }
+        var board = OpenLaneBoard(revision: OpenLaneBoard.maximumRevision - 1)
+        XCTAssertFalse(board.canBeChanged)
+        XCTAssertFalse(board.replay([.init(.open, laneKey("a"))]))
+    }
+
     func testAnUnreachableHubKeepsTheLastGoodCopy() {
         let hub = FakeHub()
         var desk = SimMac("desk", hub: hub)
