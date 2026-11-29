@@ -74,7 +74,7 @@ public struct VariantOccupancy: Sendable {
         })
         let dirs = ledgerDirectories.map { dir -> String in
             let expanded = dir.hasPrefix("~") ? "$HOME" + dir.dropFirst() : dir
-            return "\"" + expanded.replacingOccurrences(of: "\"", with: "") + "\"/" + ShellQuote.quote(file)
+            return "\"" + String(String.UnicodeScalarView(expanded.unicodeScalars.filter { $0 != "\"" })) + "\"/" + ShellQuote.quote(file)
         }.joined(separator: " ")
         let target = ShellQuote.quote("=" + sessionName)
         let tmux = ShellQuote.quote(tmuxPath)

@@ -1084,7 +1084,15 @@ final class TerminalLinkDelegate: TerminalViewDelegate {
 /// Quoting for the one shell line a lane starts with.
 public enum ShellQuote {
     public static func quote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        // Scalar by scalar: an apostrophe joined to a combining mark is one
+        // Character, which a search for "'" steps over.
+        var quoted = String.UnicodeScalarView()
+        quoted.append("'")
+        for scalar in s.unicodeScalars {
+            if scalar == "'" { quoted.append(contentsOf: "'\\''".unicodeScalars) } else { quoted.append(scalar) }
+        }
+        quoted.append("'")
+        return String(quoted)
     }
 
     /// Text with every control character but newline and tab removed.

@@ -334,6 +334,14 @@ public enum AgentBoard {
 /// POSIX shell single-quoting, for the scripts this module hands to `sh`.
 public enum ShellWords {
     public static func quote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        // Scalar by scalar: an apostrophe joined to a combining mark is one
+        // Character, which a search for "'" steps over.
+        var quoted = String.UnicodeScalarView()
+        quoted.append("'")
+        for scalar in s.unicodeScalars {
+            if scalar == "'" { quoted.append(contentsOf: "'\\''".unicodeScalars) } else { quoted.append(scalar) }
+        }
+        quoted.append("'")
+        return String(quoted)
     }
 }
