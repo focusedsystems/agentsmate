@@ -198,6 +198,13 @@ public enum SessionLiveness: Equatable, Sendable {
     case unknown
 }
 
+/// What one question to the hub answered: the session's identity and the hub's board, from one reply.
+public struct CombinedAnswer: Sendable {
+    public var liveness: SessionLiveness
+    public var board: OpenLaneBoard
+    public init(liveness: SessionLiveness, board: OpenLaneBoard) { self.liveness = liveness; self.board = board }
+}
+
 public protocol SessionProbe: Sendable {
     /// Fresh, never cached: connect to the host's alias and ask its tmux for
     /// the session of that exact name. It proves that alias answered and holds
@@ -205,6 +212,14 @@ public protocol SessionProbe: Sendable {
     /// terminal program runs, and it relies on `~/.ssh/config` mapping the
     /// alias to the intended Mac.
     func liveness(kind: String, host: String, session: String) async -> SessionLiveness
+    /// The same question and a fresh read of the hub's board in one bounded reply, when the session's host is
+    /// the hub. Nil when this probe cannot, or the reply was missing, partial or malformed: the caller then
+    /// asks the two separately, or does not attach.
+    func livenessAndBoard(kind: String, host: String, session: String) async -> CombinedAnswer?
+}
+
+public extension SessionProbe {
+    func livenessAndBoard(kind: String, host: String, session: String) async -> CombinedAnswer? { nil }
 }
 
 /// What one attach attempt came to.
@@ -346,7 +361,7 @@ public struct AttachRunner: Sendable {
 
     /// What a fresh probe and the plan made of it: the line to run, or why none.
     public enum Prepared: Equatable, Sendable {
-        case ready(line: String)
+        case ready(line: String, identity: AttachOnly.TmuxIdentity)
         case sessionGone
         case failed
         case cancelled
@@ -356,9 +371,10 @@ public struct AttachRunner: Sendable {
     /// nothing of the app. The caller makes its last authorisation check and
     /// starts the line in one step with no suspension between them, which is
     /// why this is separate from ``connect(_:thisMac:stillAuthorised:)``.
-    public func prepare(_ target: Target, thisMac: Set<String>) async -> Prepared {
+    public func prepare(_ target: Target, thisMac: Set<String>, answer prefetched: SessionLiveness? = nil) async -> Prepared {
         guard AttachOnly.provenKinds.contains(target.kind), !Task.isCancelled else { return .cancelled }
-        let answer = await probe.liveness(kind: target.kind, host: target.host, session: target.session)
+        let answer: SessionLiveness
+        if let prefetched { answer = prefetched } else { answer = await probe.liveness(kind: target.kind, host: target.host, session: target.session) }
         guard !Task.isCancelled else { return .cancelled }
         switch answer {
         case .absent: return .sessionGone
@@ -366,7 +382,7 @@ public struct AttachRunner: Sendable {
         case .live(let identity):
             if let known = target.known, known != identity { return .failed }
             guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac) else { return .failed }
-            return .ready(line: line)
+            return .ready(line: line, identity: identity)
         }
     }
 
