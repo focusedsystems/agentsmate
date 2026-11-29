@@ -485,4 +485,168 @@ final class ScrollbackGovernorTests: XCTestCase {
         XCTAssertLessThanOrEqual(snapshot(session.view).lines.count, 800 + session.view.getTerminal().rows)
         XCTAssertEqual(session.view.scrollback.capacity, 800)
     }
+
+    // MARK: Randomised comparison
+
+    private struct SplitMix64: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    private func randomOutput(_ rng: inout SplitMix64, serial: Int) -> String {
+        var s = ""
+        for _ in 0..<Int.random(in: 1...6, using: &rng) {
+            switch Int.random(in: 0..<40, using: &rng) {
+            case 0...17:
+                for _ in 0..<Int.random(in: 20...200, using: &rng) {
+                    let width = Int.random(in: 0...230, using: &rng)
+                    s += "\u{1B}[3\(Int.random(in: 0...7, using: &rng))m\(serial) " + String(repeating: "abcdefghij", count: width / 10 + 1).prefix(width) + "\u{1B}[0m\r\n"
+                }
+            case 18...21: s += String(repeating: "\n", count: Int.random(in: 1...400, using: &rng))
+            case 22, 23: s += "x\u{1B}[\(Int.random(in: 1...99999, using: &rng))b\r\n"
+            case 24, 25: s += "\u{1B}[?1049h"
+            case 26, 27: s += "\u{1B}[?1049l"
+            case 28, 29: s += "\u{1B}[\(Int.random(in: 1...10, using: &rng));\(Int.random(in: 11...30, using: &rng))r" + String(repeating: "r\r\n", count: Int.random(in: 1...60, using: &rng)) + "\u{1B}[r"
+            case 30, 31: s += String(repeating: "\u{1B}M", count: Int.random(in: 1...40, using: &rng)) + "\u{1B}[\(Int.random(in: 1...9, using: &rng))L\u{1B}[\(Int.random(in: 1...9, using: &rng))M"
+            case 32...34: s += "日本語の行\t\t複数\r\n" + String(repeating: "wide 絵文字 \u{1F600}\r\n", count: Int.random(in: 1...40, using: &rng))
+            case 35: s += "\u{1B}[2J\u{1B}[H"
+            case 36: s += "\u{1B}[3J"
+            default: s += "\u{1B}[\(Int.random(in: 1...20, using: &rng));\(Int.random(in: 1...60, using: &rng))H" + "cursor\r\n"
+            }
+        }
+        return s
+    }
+
+    private func text(of view: AgentTerminalView, _ kind: Terminal.BufferKind) -> Data { view.getTerminal().getBufferAsData(kind: kind) }
+
+    func testRandomResizesFontChangesScreenSwitchesAndOutputLeaveTheSameLines() {
+        var rng = SplitMix64(state: UInt64(ProcessInfo.processInfo.environment["SCROLLBACK_SEED"] ?? "") ?? 20_261_128)
+        let p = pair(limit: 500, size: NSSize(width: 800, height: 420))
+        let both = [p.plain, p.governed]
+        let faces: [(String?, CGFloat)] = [(nil, 12), (nil, 9), ("Menlo", 14), ("Courier", 11), (nil, 16), ("Menlo", 8)]
+        var mostLines = 0, wrapped = false, altSteps = 0, bytes = 0
+        for step in 0..<150 {
+            let what = Int.random(in: 0..<10, using: &rng)
+            var label = "step \(step)"
+            switch what {
+            case 0, 1:
+                let size = NSSize(width: CGFloat(Int.random(in: 260...1300, using: &rng)), height: CGFloat(Int.random(in: 260...800, using: &rng)))
+                label += " resize \(Int(size.width))x\(Int(size.height))"
+                p.plain.setFrameSize(size); p.governed.setFrameSize(size)
+            case 2:
+                let (name, size) = faces[Int.random(in: 0..<faces.count, using: &rng)]
+                let f = name.flatMap { NSFont(name: $0, size: size) } ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                label += " font \(f.fontName) \(size)"
+                p.plain.font = f; p.governed.setLaneFont(f)
+            case 3:
+                let w = p.governed.frame.width + CGFloat(Int.random(in: -3...3, using: &rng))
+                label += " nudge"
+                p.plain.setFrameSize(NSSize(width: w, height: p.plain.frame.height)); p.governed.setFrameSize(NSSize(width: w, height: p.governed.frame.height))
+            default:
+                let out = randomOutput(&rng, serial: step)
+                let chunk = [1, 7, 64, 1000, 4096, 100_000][Int.random(in: 0..<6, using: &rng)]
+                label += " output \(out.utf8.count) B in \(chunk)"
+                bytes += out.utf8.count
+                feed(both, out, chunk: chunk)
+            }
+            let a = p.plain.getTerminal(), b = p.governed.getTerminal()
+            mostLines = max(mostLines, b.normalBuffer.lines.count)
+            wrapped = wrapped || b.normalBuffer.linesTop > 0
+            if b.isCurrentBufferAlternate { altSteps += 1 }
+            XCTAssertEqual(a.normalBuffer.lines.count, b.normalBuffer.lines.count, "\(label): normal lines held")
+            XCTAssertEqual([a.cols, a.rows, a.normalBuffer.yDisp, a.normalBuffer.x, a.normalBuffer.y],
+                           [b.cols, b.rows, b.normalBuffer.yDisp, b.normalBuffer.x, b.normalBuffer.y], "\(label): size and cursor")
+            XCTAssertEqual(a.isCurrentBufferAlternate, b.isCurrentBufferAlternate, "\(label): screen")
+            XCTAssertTrue(text(of: p.plain, .normal) == text(of: p.governed, .normal), "\(label): normal text differs")
+            XCTAssertTrue(text(of: p.plain, .active) == text(of: p.governed, .active), "\(label): visible text differs")
+            if step % 10 == 9 { assertSame(p, label) }
+            if (testRun?.failureCount ?? 0) > 0 { break }
+        }
+        assertSame(p, "end of the random run")
+        print("random run: \(bytes) bytes, most lines held \(mostLines), wrapped \(wrapped), steps on the alternate screen \(altSteps)")
+        XCTAssertGreaterThanOrEqual(mostLines, 500, "the run fills the history")
+        XCTAssertTrue(wrapped, "the circular list wraps during the run")
+        XCTAssertGreaterThan(altSteps, 10)
+    }
+
+    // MARK: Full lanes, wrapped lists, tall changes, memory handed back
+
+    private func materialised(_ view: AgentTerminalView) -> (held: Int, slots: Int) {
+        let buffer = view.getTerminal().normalBuffer
+        return (buffer.lines.count, buffer.lines.getArray().reduce(0) { $0 + ($1 == nil ? 0 : 1) })
+    }
+
+    func testAFullLaneThatHasWrappedItsListNarrowsAndWidensLikePlainSwiftTerm() {
+        let p = pair(limit: 1500)
+        let both = [p.plain, p.governed]
+        feed(both, text(0..<4000, width: 160, tag: "full"))
+        XCTAssertGreaterThan(p.governed.getTerminal().normalBuffer.linesTop, 0, "the circular list has wrapped")
+        assertSame(p, "full lane")
+        for width in [380, 1500, 700, 1400] {
+            p.plain.setFrameSize(NSSize(width: CGFloat(width), height: 500)); p.governed.setFrameSize(NSSize(width: CGFloat(width), height: 500))
+            assertSame(p, "full lane at \(width)")
+        }
+        feed(both, text(0..<500, width: 160, tag: "more"))
+        assertSame(p, "output after")
+    }
+
+    func testARowCountChangeWhileTheAlternateScreenIsUp() {
+        let p = pair(limit: 3000)
+        let both = [p.plain, p.governed]
+        feed(both, text(0..<900, width: 130, tag: "n") + "\u{1B}[?1049h" + text(0..<80, width: 80, tag: "alt"))
+        for height in [900, 300, 700, 480] {
+            p.plain.setFrameSize(NSSize(width: 900, height: CGFloat(height))); p.governed.setFrameSize(NSSize(width: 900, height: CGFloat(height)))
+            assertSame(p, "alternate screen, height \(height)")
+        }
+        p.plain.setFrameSize(NSSize(width: 400, height: 500)); p.governed.setFrameSize(NSSize(width: 400, height: 500))
+        assertSame(p, "alternate screen, narrowed")
+        feed(both, "\u{1B}[?1049l")
+        assertSame(p, "back on the normal screen")
+    }
+
+    func testBlankLinesAreHandedBackAfterAResizeOnALaneHoldingOverHalfItsLimit() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        window.contentView?.addSubview(view)
+        view.setScrollbackLimit(12_000)
+        view.setFrameSize(NSSize(width: 800, height: 480))
+        feed([view], text(0..<5000, width: 60, tag: "q"))
+        let used = materialised(view).held
+        XCTAssertGreaterThan(used, 6100, "over half of the limit is in use, so a rewrap of two or more reaches the limit")
+        XCTAssertLessThan(used, 11_000)
+        for step in 0..<3 {
+            let before = view.getTerminal().cols
+            view.setFrameSize(NSSize(width: view.frame.width - 9, height: 480))
+            XCTAssertNotEqual(before, view.getTerminal().cols, "the drag changes the columns")
+            let now = materialised(view)
+            XCTAssertLessThanOrEqual(now.slots, now.held + ScrollbackGovernor.headroom + 8, "drag \(step): blank lines are handed back, \(now.slots) slots for \(now.held) lines")
+            XCTAssertEqual(view.scrollback.capacity, 12_000)
+        }
+        let before = view.getTerminal().cols
+        view.setLaneFont(NSFont.monospacedSystemFont(ofSize: 15, weight: .regular))
+        XCTAssertNotEqual(before, view.getTerminal().cols)
+        let now = materialised(view)
+        XCTAssertLessThanOrEqual(now.slots, now.held + ScrollbackGovernor.headroom + 8, "font change: \(now.slots) slots for \(now.held) lines")
+    }
+
+    func testAResizeThatLeavesTheColumnsAndRowsAloneRebuildsNothing() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        window.contentView?.addSubview(view)
+        view.setScrollbackLimit(5000)
+        view.setFrameSize(NSSize(width: 900, height: 500))
+        feed([view], text(0..<300, width: 100, tag: "z"))
+        let cols = view.getTerminal().cols, rows = view.getTerminal().rows
+        let before = view.scrollback.rebuilds
+        let optimal = view.getOptimalFrameSize()
+        view.setFrameSize(NSSize(width: optimal.width + 3, height: optimal.height + 3))
+        view.setFrameSize(NSSize(width: optimal.width + 4, height: optimal.height + 4))
+        view.setFrameSize(NSSize(width: optimal.width + 4, height: optimal.height + 4))
+        XCTAssertEqual([cols, rows], [view.getTerminal().cols, view.getTerminal().rows])
+        XCTAssertEqual(view.scrollback.rebuilds, before, "no cut and restore when the grid is the same")
+    }
 }

@@ -34,7 +34,11 @@ final class ScrollbackGovernor {
     private(set) var limit = 500
     /// The history capacity SwiftTerm has been told about.
     private(set) var capacity = 500
+    /// How many times the capacity has been changed, which rebuilds SwiftTerm's line list.
+    private(set) var rebuilds = 0
     private var adopted = false
+    /// Whether a resize is under way that `willResize` or `willChangeFont` made room for.
+    private var cut = false
     /// Off, the terminal keeps whatever capacity it was given, as SwiftTerm
     /// does on its own. Tests compare the two.
     var isEnabled = true
@@ -104,10 +108,24 @@ final class ScrollbackGovernor {
     }
 
     /// The resize is done: free the blank lines it made, then restore the limit.
+    ///
+    /// The capacity cut for the resize may have reached the limit (a lane
+    /// holding a lot of lines), and SwiftTerm fills every slot up to the
+    /// capacity with a blank line on a resize, so the blank lines are handed
+    /// back whatever the capacity was. `history + headroom` is never below the
+    /// lines now held, so nothing is cut: SwiftTerm drops the oldest lines
+    /// only when the capacity is below the count.
+    ///
+    /// With the alternate screen up the normal buffer would have to be counted
+    /// from its text again, so the capacity cut for the resize is kept to the
+    /// bound already worked out, and only the limit is restored.
     func didResize(_ terminal: Terminal) {
-        guard isEnabled, capacity != limit else { return }
-        let needed = min(limit, history(of: terminal) + Self.headroom)
-        if needed < capacity { apply(needed, to: terminal) }
+        guard isEnabled, cut else { return }
+        cut = false
+        if !terminal.isCurrentBufferAlternate {
+            let needed = min(limit, history(of: terminal) + Self.headroom)
+            if needed < capacity { apply(needed, to: terminal) }
+        }
         apply(limit, to: terminal)
     }
 
@@ -115,6 +133,7 @@ final class ScrollbackGovernor {
 
     /// Set the capacity to what `factor` times the lines in use needs, no more.
     private func prepareToRewrap(by factor: Int, rows: Int, terminal: Terminal) {
+        cut = true
         let used = lines(of: terminal)
         let (product, overflow) = used.multipliedReportingOverflow(by: max(factor, 1))
         let worst = overflow ? Int.max / 2 : product + rows
@@ -125,6 +144,7 @@ final class ScrollbackGovernor {
         guard lines != capacity else { return }
         terminal.changeHistorySize(lines)
         capacity = lines
+        rebuilds += 1
     }
 
     // MARK: Counting
