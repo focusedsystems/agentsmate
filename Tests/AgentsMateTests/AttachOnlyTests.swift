@@ -130,6 +130,21 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertEqual(AttachOnly.windowSize(identity: idle, recorded: rec)?.rows, 31, "one more than the window, for the status line")
     }
 
+    func testAHostileOrCorruptWindowSizeIsNoSizeAndNeverOverflows() {
+        let base = "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\t"
+        for (c, r) in [("9223372036854775807", "30"), ("120", "9223372036854775807"), ("1001", "30"), ("120", "1001"), ("0", "30"), ("120", "0"), ("-5", "30"), ("120", "-1"), ("abc", "30")] {
+            let id = AttachOnly.identity(named: "x", in: base + "\(c)\t\(r)\n")
+            XCTAssertNotNil(id, "the session is still found")
+            XCTAssertNil(AttachOnly.windowSize(identity: id!, recorded: nil), "\(c)x\(r) is no size")
+        }
+        var id = AttachOnly.identity(named: "x", in: base + "120\t30\n")!
+        XCTAssertEqual(AttachOnly.windowSize(identity: id, recorded: nil)?.rows, 31)
+        id.rows = Int.max
+        XCTAssertNil(AttachOnly.windowSize(identity: id, recorded: nil), "a mutated value is checked again")
+        id.rows = nil; id.columns = nil
+        XCTAssertNil(AttachOnly.windowSize(identity: id, recorded: nil))
+    }
+
     func testASessionNobodyHasAttachedIsNotConnectedAutomatically() {
         let idle = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1, attached: 0)!
         guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"]) else { return XCTFail() }
