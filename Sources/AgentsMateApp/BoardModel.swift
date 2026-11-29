@@ -170,8 +170,10 @@ final class BoardModel: ObservableObject {
     }
 
     private func request(_ action: LaneRequest.Action, for card: AgentBoard.Card, app: String) {
+        // Only the click handlers call this, so it is the one place that marks a request as the person's click.
         LaneRequest(action: action, app: app, laneID: card.laneID, sessionID: card.sessionID,
-                    conversationID: card.conversationID, sessionName: card.sessionName, host: card.host).send()
+                    conversationID: card.conversationID, sessionName: card.sessionName, host: card.host,
+                    click: true, machine: AgentHosts.load()?.selfName).send()
     }
 
     func stopTarget(_ card: AgentBoard.Card) -> AgentSessionStop.Target? {

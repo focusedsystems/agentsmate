@@ -39,9 +39,16 @@ public struct LaneRequest: Codable, Equatable, Sendable {
     /// The Mac the session runs on.
     public var host: String?
     public var at: Date
+    /// Set only by the dashboard's click handler, in the same moment as the click. Anything else that writes a
+    /// request (a refresh, a sync, a check, a script, another session) leaves it false.
+    public var click: Bool
+    /// The Mac the dashboard that wrote this ran on, by its name in the hosts registry. A request from another Mac
+    /// (written over ssh) carries that Mac's name, or none.
+    public var machine: String?
 
     public init(action: Action, app: String, laneID: String? = nil, sessionID: String? = nil,
-                conversationID: String? = nil, sessionName: String? = nil, host: String? = nil, at: Date = Date()) {
+                conversationID: String? = nil, sessionName: String? = nil, host: String? = nil, at: Date = Date(),
+                click: Bool = false, machine: String? = nil) {
         self.action = action
         self.app = app
         self.laneID = laneID
@@ -50,11 +57,35 @@ public struct LaneRequest: Codable, Equatable, Sendable {
         self.sessionName = sessionName
         self.host = host
         self.at = at
+        self.click = click
+        self.machine = machine
     }
 
     enum CodingKeys: String, CodingKey {
         case action, app, laneID = "lane_id", sessionID = "session_id", conversationID = "conversation_id",
-             sessionName = "session_name", host, at
+             sessionName = "session_name", host, at, click, machine
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.decode(Action.self, forKey: .action); app = try c.decode(String.self, forKey: .app)
+        laneID = try c.decodeIfPresent(String.self, forKey: .laneID); sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
+        conversationID = try c.decodeIfPresent(String.self, forKey: .conversationID); sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
+        host = try c.decodeIfPresent(String.self, forKey: .host); at = try c.decode(Date.self, forKey: .at)
+        click = try c.decodeIfPresent(Bool.self, forKey: .click) ?? false   // a request from before the field is not a click
+        machine = try c.decodeIfPresent(String.self, forKey: .machine)
+    }
+
+    /// How old a click may be when it is read. A leftover file read later is not a click, so it cannot replay as one.
+    public static let clickWindow: TimeInterval = 10
+
+    /// Whether this is the person's click on the dashboard of this Mac: marked by the dashboard's click handler, read within
+    /// seconds of it, and written on this Mac. A process running as the person can write the same bytes; that is
+    /// accepted for a local channel. A request that comes from another Mac, or says it does, is never a click.
+    public func isPersonClick(now: Date, thisMac: String?) -> Bool {
+        guard click, let thisMac, !thisMac.isEmpty, machine == thisMac else { return false }
+        let age = now.timeIntervalSince(at)
+        return age >= -2 && age <= Self.clickWindow
     }
 
     /// `<state home>/agentsmate/<bundle id>/request.json`.

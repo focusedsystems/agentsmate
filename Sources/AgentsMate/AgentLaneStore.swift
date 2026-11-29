@@ -669,13 +669,21 @@ public final class AgentLaneStore: ObservableObject {
     /// Show a lane a notification named. For an app that keeps its own
     /// notification delegate and forwards AgentsMate's responses.
     public func handleNotification(_ response: UNNotificationResponse) {
-        if let id = response.notification.request.content.userInfo["agentsmate.lane"] as? String { showFromNotification(id) }
+        if let id = response.notification.request.content.userInfo["agentsmate.lane"] as? String {
+            showFromNotification(id, origin: Self.isOwnNotificationClick(identifier: response.notification.request.identifier,
+                                                                      action: response.actionIdentifier) ? .person : .system)
+        }
     }
 
-    func showFromNotification(_ id: AgentLane.ID) {
+    /// Whether a response is the person clicking a notification this app posted (its identifier starts `agentsmate.`),
+    /// by the default action, which only the system's click callback produces. A notification arriving is not one.
+    nonisolated static func isOwnNotificationClick(identifier: String, action: String) -> Bool {
+        identifier.hasPrefix("agentsmate.") && action == UNNotificationDefaultActionIdentifier
+    }
+
+    func showFromNotification(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         NSApp.activate(ignoringOtherApps: true)
-        // A notification is not a command of the person's: it is posted by the app or another process.
-        open(id, origin: .system)
+        open(id, origin: origin)
         onShowLane?(id)
     }
 

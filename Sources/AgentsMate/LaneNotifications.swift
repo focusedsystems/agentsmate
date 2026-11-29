@@ -53,9 +53,11 @@ final class LaneNotifier: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let id = response.notification.request.content.userInfo["agentsmate.lane"] as? String
+        let clicked = AgentLaneStore.isOwnNotificationClick(identifier: response.notification.request.identifier, action: response.actionIdentifier)
         completionHandler()
         guard let id else { return }
-        Task { @MainActor in self.store?.showFromNotification(id) }
+        // The system's click callback for a notification this app posted is the person's click; nothing else is.
+        Task { @MainActor in self.store?.showFromNotification(id, origin: clicked ? .person : .system) }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
