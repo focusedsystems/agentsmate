@@ -22,6 +22,7 @@ public enum AutomaticSSH {
         "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ForwardX11Trusted=no", "-o", "ClearAllForwardings=yes",
         "-o", "ControlMaster=no", "-o", "ControlPath=none",
         "-o", "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o", "SendEnv=-*",
+        "-o", "StrictHostKeyChecking=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
         "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
     ]
 }
@@ -45,12 +46,23 @@ public protocol OpenLaneTransport: Sendable {
     /// Replace the file with `data` if it still holds `expected` (nil: no
     /// file). False when it changed meanwhile.
     func write(_ data: Data, replacing expected: Data?) throws -> Bool
+    /// Move the file aside under a dated name, if it still holds `expected`
+    /// (never deleted, and only the oldest past ``maximumSetAside`` go), so a
+    /// file that is empty, corrupt, too large or implausible stops blocking
+    /// every Mac. False when it changed meanwhile.
+    func setAside(expected: Data?) throws -> Bool
 }
 
 public struct OpenLaneStorageError: Error, CustomStringConvertible, Equatable {
     public var message: String
+    /// The file is there but over the size limit, which is a file to set aside, not an outage.
+    public var isTooLarge = false
     public var description: String { message }
+    public init(message: String, isTooLarge: Bool = false) { self.message = message; self.isTooLarge = isTooLarge }
 }
+
+/// How many set-aside files are kept beside the live one.
+public let maximumSetAside = 8
 
 /// The hub's own file: a lock file beside it is held while the file is
 /// compared and replaced, the replacement is written to a temporary file with
@@ -77,7 +89,7 @@ public struct LocalOpenLaneTransport: OpenLaneTransport {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw OpenLaneStorageError(message: "not a file") }
-        guard info.st_size <= OpenLaneSet.maximumBytes else { throw OpenLaneStorageError(message: "file too large") }
+        guard info.st_size <= OpenLaneSet.maximumBytes else { throw OpenLaneStorageError(message: "file too large", isTooLarge: true) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         return try handle.read(upToCount: OpenLaneSet.maximumBytes + 1) ?? Data()
     }
@@ -117,6 +129,34 @@ public struct LocalOpenLaneTransport: OpenLaneTransport {
     }
 }
 
+extension LocalOpenLaneTransport {
+    public func setAside(expected: Data?) throws -> Bool {
+        let directory = file.deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        let lockFD = open(directory.appendingPathComponent(".open-lanes.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard lockFD >= 0 else { throw OpenLaneStorageError(message: "cannot lock: errno \(errno)") }
+        defer { close(lockFD) }
+        let deadline = Date().addingTimeInterval(lockTimeout)
+        while flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, Date() < deadline else { throw OpenLaneStorageError(message: "locked") }
+            usleep(20_000)
+        }
+        defer { flock(lockFD, LOCK_UN) }
+        let current: Data?
+        do { current = try read() } catch let e as OpenLaneStorageError where e.isTooLarge { current = nil }
+        if let expected, current != expected { return false }
+        let stamp = ISO8601DateFormatter().string(from: Date()).filter { $0.isNumber }
+        var target = file.path + ".bad-" + stamp
+        var n = 0
+        while FileManager.default.fileExists(atPath: target) { n += 1; target = file.path + ".bad-" + stamp + "-\(n)" }
+        guard rename(file.path, target) == 0 else { throw OpenLaneStorageError(message: "cannot set aside: errno \(errno)") }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let aside = names.filter { $0.hasPrefix(file.lastPathComponent + ".bad-") }.sorted()
+        for old in aside.dropLast(maximumSetAside) { unlink(directory.appendingPathComponent(old).path) }
+        return true
+    }
+}
+
 /// The hub's file from another Mac, over ssh in batch mode. The remote
 /// commands are fixed text with only validated words in them; nothing read
 /// from the file is ever run.
@@ -135,23 +175,44 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
     var isUsable: Bool { AgentHosts.isValidName(hub) && SharedLanePaths.isValidAppID(appID) }
     var path: String { "~/" + OpenLanePaths.relativePath(appID: appID) }
 
-    var readCommand: String { "if [ -f \(path) ]; then cat \(path); fi" }
+    /// Prints `F` and a newline before the file, so an empty file is told from no file.
+    var readCommand: String { "if [ -f \(path) ]; then printf 'F\\n'; cat \(path); fi" }
 
     /// Take a lock directory, compare the file's SHA-256 with what the caller
     /// read, replace it from standard input when they match (exit 0), and
     /// leave it alone when they do not (exit 3). A lock older than a minute
     /// is broken.
-    func writeCommand(expected: Data?) -> String {
+    func writeCommand(expected: Data?, replacement: Data) -> String {
         let digest = Self.digest(expected)
+        let bytes = replacement.count
+        let sum = SHA256Hex.digest(replacement)
+        let temp = "\(path).tmp.$$"
+        return preamble(lock: true)
+            + "if [ -f \(path) ]; then have=$(shasum -a 256 < \(path) | cut -d' ' -f1); else have=none; fi; "
+            + "if [ \"$have\" != '\(digest)' ]; then exit 3; fi; "
+            // Installed only when every byte arrived: a dropped connection leaves a short file that is removed, never renamed.
+            + "if cat > \(temp) && [ \"$(wc -c < \(temp) | tr -d ' ')\" = '\(bytes)' ] "
+            + "&& [ \"$(shasum -a 256 < \(temp) | cut -d' ' -f1)\" = '\(sum)' ]; then mv \(temp) \(path); else rm -f \(temp); exit 5; fi"
+    }
+
+    /// The same lock and the same comparison, then the file is renamed to a
+    /// dated name beside it and the oldest past the limit go.
+    func setAsideCommand(expected: Data?) -> String {
+        let digest = Self.digest(expected)
+        return preamble(lock: true)
+            + "if [ ! -f \(path) ]; then exit 3; fi; "
+            + (expected == nil ? "" : "have=$(shasum -a 256 < \(path) | cut -d' ' -f1); if [ \"$have\" != '\(digest)' ]; then exit 3; fi; ")
+            + "mv \(path) \(path).bad-$(date +%Y%m%d%H%M%S)-$$ && "
+            + "{ ls -1 \(path).bad-* 2>/dev/null | sort | head -n -\(maximumSetAside) | xargs rm -f 2>/dev/null; true; }"
+    }
+
+    private func preamble(lock: Bool) -> String {
         let dir = (path as NSString).deletingLastPathComponent
         let lock = "\(dir)/.open-lanes.lock.d"
         return "umask 077; mkdir -p \(dir) && chmod 700 \(dir) || exit 2; "
             + "n=0; until mkdir \(lock) 2>/dev/null; do n=$((n+1)); [ $n -gt 60 ] && exit 4; "
             + "[ -n \"$(find \(lock) -maxdepth 0 -mmin +1 2>/dev/null)\" ] && rmdir \(lock) 2>/dev/null; sleep 0.1; done; "
             + "trap 'rmdir \(lock) 2>/dev/null' EXIT; "
-            + "if [ -f \(path) ]; then have=$(shasum -a 256 < \(path) | cut -d' ' -f1); else have=none; fi; "
-            + "if [ \"$have\" != '\(digest)' ]; then exit 3; fi; "
-            + "cat > \(path).tmp.$$ && mv \(path).tmp.$$ \(path)"
     }
 
     static func digest(_ data: Data?) -> String {
@@ -165,13 +226,25 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
         let result = try run(arguments(readCommand), input: nil)
         guard result.status == 0 else { throw OpenLaneStorageError(message: "ssh exited \(result.status)") }
-        return result.output.isEmpty ? nil : result.output
+        if result.output.isEmpty { return nil }
+        guard result.output.starts(with: Data("F\n".utf8)) else { throw OpenLaneStorageError(message: "unexpected answer") }
+        return result.output.dropFirst(2)
+    }
+
+    public func setAside(expected: Data?) throws -> Bool {
+        guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
+        let result = try run(arguments(setAsideCommand(expected: expected)), input: nil)
+        switch result.status {
+        case 0: return true
+        case 3: return false
+        default: throw OpenLaneStorageError(message: "ssh exited \(result.status)")
+        }
     }
 
     public func write(_ data: Data, replacing expected: Data?) throws -> Bool {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
         guard data.count <= OpenLaneSet.maximumBytes else { throw OpenLaneStorageError(message: "too large") }
-        let result = try run(arguments(writeCommand(expected: expected)), input: data)
+        let result = try run(arguments(writeCommand(expected: expected, replacement: data)), input: data)
         switch result.status {
         case 0: return true
         case 3: return false
@@ -195,8 +268,8 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
             }
         }
         DispatchQueue.global(qos: .utility).async { _ = BoundedProcessOutput.drain(err.fileHandleForReading, limit: 4096) {} }
-        guard let data = BoundedProcessOutput.read(process, from: out, limit: limit, timeout: timeout) else {
-            throw OpenLaneStorageError(message: "answer too large")
+        guard let data = BoundedProcessOutput.read(process, from: out, limit: limit + 4, timeout: timeout) else {
+            throw OpenLaneStorageError(message: "answer too large", isTooLarge: true)
         }
         return (process.terminationStatus, data)
     }

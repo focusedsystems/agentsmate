@@ -22,13 +22,15 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// Whether this Mac has ever read the hub's set. Until it has, the first
     /// sync only adds to the set (``seed(confirmedOpen:selected:now:)``).
     public private(set) var contacted: Bool
+    /// The highest counter the hub's set had when this Mac last read it.
+    public private(set) var syncedCounter: UInt64
 
     private var applyingDepth = 0
     /// How many records were refused because a catch-up was applying a change.
     public private(set) var suppressedRecords = 0
 
     public init?(actor: String, set: OpenLaneSet = OpenLaneSet(), seenOpen: Set<String> = [],
-                 appliedSelection: OpenLaneStamp? = nil, unpublished: Bool = false, contacted: Bool = false) {
+                 appliedSelection: OpenLaneStamp? = nil, unpublished: Bool = false, contacted: Bool = false, syncedCounter: UInt64 = 0) {
         guard OpenLaneKey.isValidActor(actor) else { return nil }
         self.actor = actor
         self.set = set
@@ -36,10 +38,16 @@ public struct OpenLaneReplica: Equatable, Sendable {
         self.appliedSelection = appliedSelection
         self.unpublished = unpublished
         self.contacted = contacted
+        self.syncedCounter = syncedCounter
     }
 
-    private var nextStamp: OpenLaneStamp {
-        OpenLaneStamp(counter: min(set.highestCounter + 1, OpenLaneStamp.maximumCounter), actor: actor)
+    /// The stamp for a new change: above everything this Mac has seen. Nil
+    /// when the counter has no room left, in which case nothing is recorded
+    /// (a poisoned counter can never make a close always win).
+    private var nextStamp: OpenLaneStamp? {
+        let next = set.highestCounter + 1
+        guard next <= OpenLaneStamp.maximumCounter else { return nil }
+        return OpenLaneStamp(counter: next, actor: actor)
     }
 
     // MARK: Rod's changes
@@ -62,7 +70,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     @discardableResult
     public mutating func recordSelection(_ key: OpenLaneKey?, now: Date) -> Bool {
         guard applyingDepth == 0 else { suppressedRecords += 1; return false }
-        let stamp = nextStamp
+        guard let stamp = nextStamp else { return false }
         set.select(OpenLaneSelection(key: key, stamp: stamp, at: Int64(now.timeIntervalSince1970)))
         appliedSelection = stamp
         unpublished = true
@@ -71,9 +79,19 @@ public struct OpenLaneReplica: Equatable, Sendable {
 
     private mutating func record(_ key: OpenLaneKey, _ state: OpenLaneEntry.State, _ now: Date) -> Bool {
         guard applyingDepth == 0 else { suppressedRecords += 1; return false }
-        // Recording what is already so adds nothing to send.
-        if set.entry(key)?.state == state { return false }
-        set.put(OpenLaneEntry(key: key, state: state, stamp: nextStamp, at: Int64(now.timeIntervalSince1970)))
+        let mine = set.records(for: key).first { $0.stamp.actor == actor }
+        // Recording what this Mac's own last word already says adds nothing. A
+        // close of a lane nobody has open adds nothing either.
+        // An open of this Mac's that a close has since covered is not live: opening again is a new open.
+        if state == .open, set.liveOpens(for: key).contains(where: { $0.stamp.actor == actor }) { return false }
+        // A close is recorded whenever some open is live, even if this Mac's last word was a close: the
+        // new one has seen opens the old one had not.
+        if state == .closed, set.entry(key)?.state != .open { return false }
+        guard let stamp = nextStamp else { return false }
+        // What this Mac has seen of every Mac, so a close made here covers
+        // only the opens it had seen, and an open made here is covered only
+        // by a close that has seen it.
+        set.put(OpenLaneEntry(key: key, state: state, stamp: stamp, at: max(1, Int64(now.timeIntervalSince1970)), seen: set.observed))
         if state == .open { seenOpen.insert(key.canonical) }
         unpublished = true
         return true
@@ -94,7 +112,8 @@ public struct OpenLaneReplica: Equatable, Sendable {
     /// so a changed hub never undoes a change made here, and a missing or
     /// unreadable hub is the caller's to skip, never an empty set here.
     public mutating func merge(remote: OpenLaneSet) {
-        set = set.absorbing(remote)
+        set = set.absorbing(remote, syncedCounter: syncedCounter)
+        syncedCounter = max(syncedCounter, remote.highestCounter)
         for key in set.openKeys { seenOpen.insert(key.canonical) }
     }
 
@@ -112,7 +131,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     @discardableResult
     public mutating func seed(confirmedOpen keys: [OpenLaneKey], selected: OpenLaneKey?, now: Date) -> Int {
         var added = 0
-        for key in keys.sorted() where set.entry(key) == nil {
+        for key in keys.sorted() where set.records(for: key).isEmpty {
             if record(key, .open, now) { added += 1 }
         }
         if set.selection == nil, let selected, set.entry(selected)?.state == .open { _ = recordSelection(selected, now: now) }
@@ -190,9 +209,9 @@ public extension OpenLaneReplica {
             guard let row = unique(key) else { ignored.append(key); continue }
             if !row.isAttached { attaches.append(.attach(laneID: row.laneID, key: key)) }
         }
-        for entry in set.entries.values.sorted(by: { $0.key < $1.key }) where entry.state == .closed {
-            guard seenOpen.contains(entry.key.canonical), let row = unique(entry.key), row.isAttached else { continue }
-            closes.append(.closeView(laneID: row.laneID, key: entry.key))
+        for key in set.allKeys where set.entry(key)?.state == .closed {
+            guard seenOpen.contains(key.canonical), let row = unique(key), row.isAttached else { continue }
+            closes.append(.closeView(laneID: row.laneID, key: key))
         }
         var actions = closes + attaches
         if canSwitchSelection, let selection = set.selection, let key = selection.key,

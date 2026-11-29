@@ -10,15 +10,17 @@ public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
     public var appliedSelection: OpenLaneStamp?
     public var unpublished: Bool
     public var contacted: Bool
+    public var syncedCounter: UInt64 = 0
 
     public init(_ replica: OpenLaneReplica) {
         actor = replica.actor; set = replica.set; seenOpen = replica.seenOpen.sorted()
         appliedSelection = replica.appliedSelection; unpublished = replica.unpublished; contacted = replica.contacted
+        syncedCounter = replica.syncedCounter
     }
 
     public var replica: OpenLaneReplica? {
         OpenLaneReplica(actor: actor, set: set, seenOpen: Set(seenOpen), appliedSelection: appliedSelection,
-                        unpublished: unpublished, contacted: contacted)
+                        unpublished: unpublished, contacted: contacted, syncedCounter: syncedCounter)
     }
 }
 
@@ -82,12 +84,29 @@ public struct OpenLaneSyncEngine: Sendable {
                      seed: ((inout OpenLaneReplica) -> Void)? = nil) -> Outcome {
         var outcome = Outcome.contended
         var seeded = false
+        var setAside = false
         for _ in 0..<maximumAttempts {
-            let raw: Data?
-            do { raw = try transport.read() } catch { return .offline("\(error)") }
+            var raw: Data?
+            var tooLarge = false
+            do { raw = try transport.read() }
+            catch let error as OpenLaneStorageError where error.isTooLarge { raw = nil; tooLarge = true }
+            catch { return .offline("\(error)") }
             var remote = OpenLaneSet()
-            if let raw {
-                do { remote = try OpenLaneSet.decode(raw) } catch { return .unreadable("\(error)") }
+            var unreadable: String?
+            if tooLarge {
+                unreadable = "too large"
+            } else if let raw {
+                do { remote = try OpenLaneSet.decode(raw, knownCounter: replica.set.highestCounter) }
+                catch { unreadable = "\(error)" }
+            }
+            if let unreadable {
+                // A file that is empty, corrupt, too large or with an impossible counter blocks every Mac for
+                // good, so it is moved aside (never deleted) once, and this Mac's own set reseeds the hub
+                // additively. Another Mac does the same from its own copy, so no one's opens are dropped.
+                guard !setAside else { return .unreadable(unreadable) }
+                do { _ = try transport.setAside(expected: tooLarge ? nil : raw) } catch { return .offline("\(error)") }
+                setAside = true
+                continue
             }
             replica.merge(remote: remote)
             if !replica.contacted {
@@ -96,9 +115,8 @@ public struct OpenLaneSyncEngine: Sendable {
             }
             let merged = replica.set.compacted(now: now)
             if remote.isNewerThanKnown {
-                outcome = .readOnly
                 save(replica)
-                return outcome
+                return .readOnly
             }
             let bytes: Data
             do { bytes = try merged.encoded() } catch { return .unreadable("\(error)") }
