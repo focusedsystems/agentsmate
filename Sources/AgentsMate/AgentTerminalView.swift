@@ -659,8 +659,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
             raw = Task { copied }
         case .imageFile(let path):
             filePath = path
-            let identity = RemoteImagePaste.FileIdentity.of(path)
-            raw = Task.detached(priority: .userInitiated) { RemoteImagePaste.readImageFile(path, expected: identity) }
+            raw = Self.readFileNow(path)
         default:
             raw = nil
         }
@@ -680,17 +679,28 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// since its path would mean nothing there; no file is ever uploaded.
     func pasteFiles(_ paths: [String]) {
         let config = pasteConfiguration
+        // The file a same-path copy will send is chosen, and read, when the
+        // paste is made, off the main thread; a file replaced while the paste
+        // waits is not the one that goes. A typed path reads nothing.
+        let copied: Task<Result<Data, RemoteImagePaste.Failure>, Never>? =
+            copiesFiles(config) && paths.count == 1 && PasteContent.isImageFile(URL(fileURLWithPath: paths[0])) ? Self.readFileNow(paths[0]) : nil
         enqueuePaste { [weak self] in
             guard let self else { return }
-            if self.copiesFiles(config), paths.count == 1, PasteContent.isImageFile(URL(fileURLWithPath: paths[0])) {
-                let path = paths[0]
-                let identity = RemoteImagePaste.FileIdentity.of(path)
-                self.runImagePaste(raw: Task.detached { RemoteImagePaste.readImageFile(path, expected: identity) }, filePath: path, config: config)
+            if let copied {
+                self.runImagePaste(raw: copied, filePath: paths[0], config: config)
             } else {
                 // The local path, as it always was.
                 self.emit(Array(self.pasteInputText(paths.map(ShellQuote.quote).joined(separator: " ") + " ",
                                                    bracketed: self.getTerminal().bracketedPasteMode).utf8))
             }
+        }
+    }
+
+    /// Starts reading an image file now: its identity, then its bytes from the
+    /// open file, both off the main thread.
+    static func readFileNow(_ path: String) -> Task<Result<Data, RemoteImagePaste.Failure>, Never> {
+        Task.detached(priority: .userInitiated) {
+            RemoteImagePaste.readImageFile(path, expected: RemoteImagePaste.FileIdentity.of(path))
         }
     }
 

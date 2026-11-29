@@ -333,6 +333,29 @@ final class ImagePasteFlowTests: XCTestCase {
         XCTAssertNil(stored.range(of: Data("SECRET-NAME".utf8)), "metadata is gone")
     }
 
+    func testAnImageFileReplacedWhileItsPasteWaitsIsNeverSent() async throws {
+        for viaPasteFiles in [false, true] {
+            let h = try homes()
+            let rig = Rig(h, mode: .client, target: .registryMac("other-mac"))
+            let url = try imageFile()
+            rig.board.clearContents()
+            rig.board.writeObjects([url as NSURL])
+            rig.view.pasteBusy = true
+            if viaPasteFiles { rig.view.pasteFiles([url.path]) } else { rig.view.paste(self) }
+            XCTAssertEqual(rig.view.pasteQueue.count, 1)
+            try await Task.sleep(nanoseconds: 600_000_000)
+            try FileManager.default.removeItem(at: url)
+            try testPNG(width: 9, height: 9).write(to: url)
+            rig.view.finishPaste()
+            await rig.settle()
+            let stored = try XCTUnwrap(h.files(in: h.remote).first)
+            let data = try Data(contentsOf: h.remote.appendingPathComponent("Library/Caches/agentsmate-paste/" + stored))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 4, "the file chosen at paste time, not its replacement (\(viaPasteFiles))")
+        }
+    }
+
     func testOtherFilesAreNeverUploadedAndTypeTheirLocalPath() async throws {
         let h = try homes()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("am-\(UUID().uuidString).txt")
