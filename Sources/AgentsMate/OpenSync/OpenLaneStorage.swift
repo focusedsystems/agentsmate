@@ -46,11 +46,6 @@ public protocol OpenLaneTransport: Sendable {
     /// Replace the file with `data` if it still holds `expected` (nil: no
     /// file). False when it changed meanwhile.
     func write(_ data: Data, replacing expected: Data?) throws -> Bool
-    /// Move the file aside under a dated name, if it still holds `expected`
-    /// (never deleted, and only the oldest past ``maximumSetAside`` go), so a
-    /// file that is empty, corrupt, too large or implausible stops blocking
-    /// every Mac. False when it changed meanwhile.
-    func setAside(expected: Data?) throws -> Bool
 }
 
 public struct OpenLaneStorageError: Error, CustomStringConvertible, Equatable {
@@ -60,9 +55,6 @@ public struct OpenLaneStorageError: Error, CustomStringConvertible, Equatable {
     public var description: String { message }
     public init(message: String, isTooLarge: Bool = false) { self.message = message; self.isTooLarge = isTooLarge }
 }
-
-/// How many set-aside files are kept beside the live one.
-public let maximumSetAside = 8
 
 /// The hub's own file: a lock file beside it is held while the file is
 /// compared and replaced, the replacement is written to a temporary file with
@@ -89,24 +81,27 @@ public struct LocalOpenLaneTransport: OpenLaneTransport {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw OpenLaneStorageError(message: "not a file") }
-        guard info.st_size <= OpenLaneSet.maximumBytes else { throw OpenLaneStorageError(message: "file too large", isTooLarge: true) }
+        guard info.st_size <= OpenLaneBoard.maximumBytes else { throw OpenLaneStorageError(message: "file too large", isTooLarge: true) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        return try handle.read(upToCount: OpenLaneSet.maximumBytes + 1) ?? Data()
+        return try handle.read(upToCount: OpenLaneBoard.maximumBytes + 1) ?? Data()
     }
 
     public func write(_ data: Data, replacing expected: Data?) throws -> Bool {
         let directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let lockFD = open(directory.appendingPathComponent(".open-lanes.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-        guard lockFD >= 0 else { throw OpenLaneStorageError(message: "cannot lock: errno \(errno)") }
-        defer { close(lockFD) }
+        // The same lock the ssh transport takes on the hub: a directory made with mkdir, broken when a minute old,
+        // so a write made here and one made over ssh exclude each other.
+        let lock = directory.appendingPathComponent(".open-lanes.lock.d").path
         let deadline = Date().addingTimeInterval(lockTimeout)
-        while flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK, Date() < deadline else { throw OpenLaneStorageError(message: "locked") }
+        while mkdir(lock, 0o700) != 0 {
+            guard errno == EEXIST else { throw OpenLaneStorageError(message: "cannot lock: errno \(errno)") }
+            var info = stat()
+            if stat(lock, &info) == 0, Date().timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > 60 { rmdir(lock); continue }
+            guard Date() < deadline else { throw OpenLaneStorageError(message: "locked") }
             usleep(20_000)
         }
-        defer { flock(lockFD, LOCK_UN) }
+        defer { rmdir(lock) }
         guard try read() == expected else { return false }
         let temp = directory.appendingPathComponent(file.lastPathComponent + ".tmp.\(getpid())")
         let fd = open(temp.path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0o600)
@@ -129,34 +124,6 @@ public struct LocalOpenLaneTransport: OpenLaneTransport {
     }
 }
 
-extension LocalOpenLaneTransport {
-    public func setAside(expected: Data?) throws -> Bool {
-        let directory = file.deletingLastPathComponent()
-        guard FileManager.default.fileExists(atPath: file.path) else { return false }
-        let lockFD = open(directory.appendingPathComponent(".open-lanes.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-        guard lockFD >= 0 else { throw OpenLaneStorageError(message: "cannot lock: errno \(errno)") }
-        defer { close(lockFD) }
-        let deadline = Date().addingTimeInterval(lockTimeout)
-        while flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK, Date() < deadline else { throw OpenLaneStorageError(message: "locked") }
-            usleep(20_000)
-        }
-        defer { flock(lockFD, LOCK_UN) }
-        let current: Data?
-        do { current = try read() } catch let e as OpenLaneStorageError where e.isTooLarge { current = nil }
-        if let expected, current != expected { return false }
-        let stamp = ISO8601DateFormatter().string(from: Date()).filter { $0.isNumber }
-        var target = file.path + ".bad-" + stamp
-        var n = 0
-        while FileManager.default.fileExists(atPath: target) { n += 1; target = file.path + ".bad-" + stamp + "-\(n)" }
-        guard rename(file.path, target) == 0 else { throw OpenLaneStorageError(message: "cannot set aside: errno \(errno)") }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        let aside = names.filter { $0.hasPrefix(file.lastPathComponent + ".bad-") }.sorted()
-        for old in aside.dropLast(maximumSetAside) { unlink(directory.appendingPathComponent(old).path) }
-        return true
-    }
-}
-
 /// The hub's file from another Mac, over ssh in batch mode. The remote
 /// commands are fixed text with only validated words in them; nothing read
 /// from the file is ever run.
@@ -166,7 +133,7 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
     public var ssh: String
     public var timeout: TimeInterval
     /// Stops here the file's bytes it was handed, so a hostile hub cannot fill memory.
-    public var limit: Int = OpenLaneSet.maximumBytes
+    public var limit: Int = OpenLaneBoard.maximumBytes
 
     public init(hub: String, appID: String, ssh: String = "/usr/bin/ssh", timeout: TimeInterval = 15) {
         self.hub = hub; self.appID = appID; self.ssh = ssh; self.timeout = timeout
@@ -195,17 +162,6 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
             + "&& [ \"$(shasum -a 256 < \(temp) | cut -d' ' -f1)\" = '\(sum)' ]; then mv \(temp) \(path); else rm -f \(temp); exit 5; fi"
     }
 
-    /// The same lock and the same comparison, then the file is renamed to a
-    /// dated name beside it and the oldest past the limit go.
-    func setAsideCommand(expected: Data?) -> String {
-        let digest = Self.digest(expected)
-        return preamble(lock: true)
-            + "if [ ! -f \(path) ]; then exit 3; fi; "
-            + (expected == nil ? "" : "have=$(shasum -a 256 < \(path) | cut -d' ' -f1); if [ \"$have\" != '\(digest)' ]; then exit 3; fi; ")
-            + "mv \(path) \(path).bad-$(date +%Y%m%d%H%M%S)-$$ && "
-            + "{ ls -1 \(path).bad-* 2>/dev/null | sort | head -n -\(maximumSetAside) | xargs rm -f 2>/dev/null; true; }"
-    }
-
     private func preamble(lock: Bool) -> String {
         let dir = (path as NSString).deletingLastPathComponent
         let lock = "\(dir)/.open-lanes.lock.d"
@@ -231,19 +187,9 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
         return result.output.dropFirst(2)
     }
 
-    public func setAside(expected: Data?) throws -> Bool {
-        guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
-        let result = try run(arguments(setAsideCommand(expected: expected)), input: nil)
-        switch result.status {
-        case 0: return true
-        case 3: return false
-        default: throw OpenLaneStorageError(message: "ssh exited \(result.status)")
-        }
-    }
-
     public func write(_ data: Data, replacing expected: Data?) throws -> Bool {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
-        guard data.count <= OpenLaneSet.maximumBytes else { throw OpenLaneStorageError(message: "too large") }
+        guard data.count <= OpenLaneBoard.maximumBytes else { throw OpenLaneStorageError(message: "too large") }
         let result = try run(arguments(writeCommand(expected: expected, replacement: data)), input: data)
         switch result.status {
         case 0: return true

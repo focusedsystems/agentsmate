@@ -1,148 +1,120 @@
 import Foundation
 
-/// One Mac's copy of an app's open set, and the only way a change is made
-/// to it. A change is one open, one close or one selection, stamped with this
-/// Mac's actor id and a counter above everything it has seen.
+/// One Mac's side of the open lanes: the hub's board as last read, the
+/// person's own actions made since the hub last had them, and which lanes this
+/// Mac has seen on the hub.
 ///
-/// What it never does: publish "everything I have". An app that has not
-/// loaded its rows records nothing, so there is nothing for an empty or
-/// partly loaded app to erase. And what a catch-up applies from another Mac
-/// is not recorded here as Rod's action (``applyingRemote(_:)``).
+/// The only way anything is recorded is Rod opening, closing or selecting a
+/// lane, so an empty or half-loaded app has nothing to publish and nothing to
+/// erase. It is saved with every action, so a crash or SIGKILL loses none.
 public struct OpenLaneReplica: Equatable, Sendable {
-    public let actor: String
-    public private(set) var set: OpenLaneSet
-    /// Lanes this Mac has seen open, recorded or heard. A view is only ever
-    /// closed by a catch-up for a lane in here.
-    public private(set) var seenOpen: Set<String>
-    /// The selection stamp already applied or made here, so a catch-up applies
-    /// each selection once.
-    public private(set) var appliedSelection: OpenLaneStamp?
-    /// Changes made here that no merge has confirmed on the hub yet.
-    public private(set) var unpublished: Bool
-    /// Whether this Mac has ever read the hub's set. Until it has, the first
-    /// sync only adds to the set (``seed(confirmedOpen:selected:now:)``).
+    public typealias Action = OpenLaneBoard.Action
+
+    /// A name for this install, so a Mac that lost its saved state is told from the one it was.
+    public let installID: String
+    /// The hub's board as this Mac last read it (empty before the first read).
+    public private(set) var board: OpenLaneBoard
+    /// What the person did since the hub last had it, oldest first.
+    public private(set) var queue: [Action]
+    /// For each lane this Mac has seen on the hub and not yet closed here: its change number then.
+    public private(set) var confirmed: [String: UInt64]
+    /// The selection's change number last applied or made here.
+    public private(set) var appliedSelectionN: UInt64?
+    /// Whether this Mac has ever read the hub's board.
     public private(set) var contacted: Bool
-    /// The highest counter the hub's set had when this Mac last read it.
-    public private(set) var syncedCounter: UInt64
 
-    private var applyingDepth = 0
-    /// How many records were refused because a catch-up was applying a change.
-    public private(set) var suppressedRecords = 0
-
-    public init?(actor: String, set: OpenLaneSet = OpenLaneSet(), seenOpen: Set<String> = [],
-                 appliedSelection: OpenLaneStamp? = nil, unpublished: Bool = false, contacted: Bool = false, syncedCounter: UInt64 = 0) {
+    public init?(actor: String, board: OpenLaneBoard = OpenLaneBoard(), queue: [Action] = [], confirmed: [String: UInt64] = [:],
+                 appliedSelectionN: UInt64? = nil, contacted: Bool = false) {
         guard OpenLaneKey.isValidActor(actor) else { return nil }
-        self.actor = actor
-        self.set = set
-        self.seenOpen = seenOpen
-        self.appliedSelection = appliedSelection
-        self.unpublished = unpublished
-        self.contacted = contacted
-        self.syncedCounter = syncedCounter
+        self.installID = actor
+        self.board = board; self.queue = queue; self.confirmed = confirmed
+        self.appliedSelectionN = appliedSelectionN; self.contacted = contacted
     }
 
-    /// The stamp for a new change: above everything this Mac has seen. Nil
-    /// when the counter has no room left, in which case nothing is recorded
-    /// (a poisoned counter can never make a close always win).
-    private var nextStamp: OpenLaneStamp? {
-        let next = set.highestCounter + 1
-        guard next <= OpenLaneStamp.maximumCounter else { return nil }
-        return OpenLaneStamp(counter: next, actor: actor)
+    public var unpublished: Bool { !queue.isEmpty }
+
+    /// The board as it will be once the queue is applied: what this Mac acts on.
+    public var effective: OpenLaneBoard {
+        var b = board
+        b.replay(queue)
+        return b
     }
 
     // MARK: Rod's changes
 
-    /// Rod opened a lane (or it was opened from the dashboard). Returns false
-    /// when it was not recorded.
+    /// Rod opened a lane (here or from the dashboard). False when nothing was recorded.
     @discardableResult
-    public mutating func recordOpen(_ key: OpenLaneKey, now: Date) -> Bool {
-        record(key, .open, now)
-    }
-
-    /// Rod closed a lane's terminal here. Only this: quitting, sleeping, a
-    /// network loss, a crash, a process ending, a filter or a merge are not it.
-    @discardableResult
-    public mutating func recordClose(_ key: OpenLaneKey, now: Date) -> Bool {
-        record(key, .closed, now)
-    }
-
-    /// Rod selected a lane, or nothing.
-    @discardableResult
-    public mutating func recordSelection(_ key: OpenLaneKey?, now: Date) -> Bool {
-        guard applyingDepth == 0 else { suppressedRecords += 1; return false }
-        guard let stamp = nextStamp else { return false }
-        set.select(OpenLaneSelection(key: key, stamp: stamp, at: Int64(now.timeIntervalSince1970)))
-        appliedSelection = stamp
-        unpublished = true
+    public mutating func recordOpen(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
+        guard effective.lane(key) == nil else { return false }
+        queue.append(Action(.open, key))
         return true
     }
 
-    private mutating func record(_ key: OpenLaneKey, _ state: OpenLaneEntry.State, _ now: Date) -> Bool {
-        guard applyingDepth == 0 else { suppressedRecords += 1; return false }
-        let mine = set.records(for: key).first { $0.stamp.actor == actor }
-        // Recording what this Mac's own last word already says adds nothing. A
-        // close of a lane nobody has open adds nothing either.
-        // An open of this Mac's that a close has since covered is not live: opening again is a new open.
-        if state == .open, set.liveOpens(for: key).contains(where: { $0.stamp.actor == actor }) { return false }
-        // A close is recorded whenever some open is live, even if this Mac's last word was a close: the
-        // new one has seen opens the old one had not.
-        if state == .closed, set.entry(key)?.state != .open { return false }
-        guard let stamp = nextStamp else { return false }
-        // What this Mac has seen of every Mac, so a close made here covers
-        // only the opens it had seen, and an open made here is covered only
-        // by a close that has seen it.
-        set.put(OpenLaneEntry(key: key, state: state, stamp: stamp, at: max(1, Int64(now.timeIntervalSince1970)), seen: set.observed))
-        if state == .open { seenOpen.insert(key.canonical) }
-        unpublished = true
-        return true
-    }
-
-    /// Run `body` while a catch-up applies what another Mac did; any record
-    /// made meanwhile is refused, so applying a change is never published as
-    /// Rod's own.
-    public mutating func applyingRemote(_ body: (inout OpenLaneReplica) -> Void) {
-        applyingDepth += 1
-        body(&self)
-        applyingDepth -= 1
-    }
-
-    // MARK: Hearing from the hub
-
-    /// Take the hub's set in. What this Mac recorded and the hub lacks stays,
-    /// so a changed hub never undoes a change made here, and a missing or
-    /// unreadable hub is the caller's to skip, never an empty set here.
-    public mutating func merge(remote: OpenLaneSet) {
-        set = set.absorbing(remote, syncedCounter: syncedCounter)
-        syncedCounter = max(syncedCounter, remote.highestCounter)
-        for key in set.openKeys { seenOpen.insert(key.canonical) }
-    }
-
-    mutating func replaceSet(_ new: OpenLaneSet) { set = new }
-
-    /// The hub confirmed it holds everything here.
-    public mutating func published() { unpublished = false }
-
-    /// The hub's set was read, so this Mac is no longer on its first run.
-    public mutating func markContacted() { contacted = true }
-
-    /// First run on this Mac: add the lanes it has open that the shared set
-    /// holds no record of. Nothing is closed, replaced or re-opened, so
-    /// whichever Mac starts first cannot replace the other's open lanes.
+    /// Rod closed a lane's terminal here. Only this: quitting, sleeping, a network loss, a crash,
+    /// a process ending, a filter or a merge are not it.
     @discardableResult
-    public mutating func seed(confirmedOpen keys: [OpenLaneKey], selected: OpenLaneKey?, now: Date) -> Int {
-        var added = 0
-        for key in keys.sorted() where set.records(for: key).isEmpty {
-            if record(key, .open, now) { added += 1 }
+    public mutating func recordClose(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
+        // An open that never reached the hub is simply taken back.
+        if board.lane(key) == nil, let index = queue.lastIndex(where: { $0.kind == .open && $0.key == key }) {
+            queue.remove(at: index)
+            return true
         }
-        if set.selection == nil, let selected, set.entry(selected)?.state == .open { _ = recordSelection(selected, now: now) }
-        return added
+        guard let held = board.lane(key), effective.lane(key) != nil else { return false }
+        queue.append(Action(.close, key, seenN: held.n))
+        return true
     }
 
-    /// Note that the selection with this stamp was applied here. Only that
-    /// stamp: a newer selection made since is not hidden by it.
-    public mutating func markSelectionApplied(_ stamp: OpenLaneStamp) {
-        if let held = appliedSelection, held.counter > stamp.counter { return }
-        appliedSelection = stamp
+    /// Rod selected a lane.
+    @discardableResult
+    public mutating func recordSelection(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
+        if effective.selection?.key == key { return false }
+        queue.removeAll { $0.kind == .select }
+        queue.append(Action(.select, key, seenN: board.selection?.n ?? 0))
+        return true
+    }
+
+    // MARK: What the hub says
+
+    /// Take the board just read as the hub's truth. Nothing here is dropped: the queue stays until the hub has it.
+    public mutating func absorb(_ hub: OpenLaneBoard) {
+        board = hub
+        contacted = true
+        for lane in hub.lanes.values { confirmed[lane.key.canonical] = lane.n }
+    }
+
+    /// The hub holds the board written, which included the queue: it is the truth now, the queue is spent,
+    /// and any selection made here is applied already.
+    public mutating func confirm(written: OpenLaneBoard) {
+        let ownSelection = queue.contains { $0.kind == .select } ? written.selection?.n : nil
+        board = written
+        queue = []
+        contacted = true
+        for lane in written.lanes.values { confirmed[lane.key.canonical] = lane.n }
+        if let ownSelection, ownSelection == written.revision { appliedSelectionN = ownSelection }
+    }
+
+    /// The hub file was not there although this Mac had read one: nothing it held says a lane was
+    /// closed, so no view is closed for it.
+    public mutating func hubWasMissing() {
+        board = OpenLaneBoard()
+        confirmed = [:]
+    }
+
+    /// The view of a lane was closed here after the hub stopped listing it: it is no longer to be watched.
+    public mutating func acknowledgeClosed(_ key: OpenLaneKey) { confirmed.removeValue(forKey: key.canonical) }
+
+    /// Note that the selection with this change number was applied here, and only that one.
+    public mutating func markSelectionApplied(_ n: UInt64) { appliedSelectionN = max(appliedSelectionN ?? 0, n) }
+
+    /// First contact with the hub: add the lanes this Mac has attached that the hub does not list.
+    /// Only opens, never a close, so whichever Mac starts first cannot replace the other's lanes.
+    @discardableResult
+    public mutating func seed(confirmedOpen keys: [OpenLaneKey]) -> Int {
+        var added = 0
+        for key in keys.sorted() where effective.lane(key) == nil {
+            queue.append(Action(.open, key)); added += 1
+        }
+        return added
     }
 }
 
@@ -181,15 +153,15 @@ public struct OpenLaneCatchUp: Equatable, Sendable {
 }
 
 public extension OpenLaneReplica {
-    /// What to do so this Mac's views match the set: the selected lane first,
-    /// then the rest in a stable order.
+    /// What to do so this Mac's views match the hub: the selected lane first, then the rest in a stable order.
     ///
-    /// - A lane is matched to a row by its key only. Two rows with one key
-    ///   (ambiguous), or none, match nothing.
-    /// - A view is closed only for a lane the set says is closed, that this
-    ///   Mac has seen open, and that nobody here opened since.
-    /// - The selection moves only when `canSwitchSelection` (nothing unsent is
-    ///   typed), only to a lane that is open, and only once per change.
+    /// - A lane is matched to a row by its key only. Two rows with one key (ambiguous), or none, match nothing.
+    /// - A lane to attach is one the hub lists and this Mac has not queued a close for.
+    /// - A view is closed only for a lane this Mac saw on the hub and the hub no longer lists, with no open
+    ///   of Rod's queued for it: a lane Rod opened here is never closed by a catch-up unless the hub shows a
+    ///   change to it after this Mac's open was confirmed there.
+    /// - The selection moves only when `canSwitchSelection` (nothing unsent is typed), only to an attached
+    ///   lane the hub lists, and only once per change.
     func catchUp(rows: [OpenLaneRow], canSwitchSelection: Bool) -> OpenLaneCatchUp {
         var byKey: [OpenLaneKey: [OpenLaneRow]] = [:]
         for row in rows { if let key = row.key { byKey[key, default: []].append(row) } }
@@ -198,10 +170,11 @@ public extension OpenLaneReplica {
             guard let found = byKey[key], found.count == 1 else { return nil }
             return found[0]
         }
+        let wanted = effective
+        let selected = board.selection?.key
         var attaches: [OpenLaneCatchUp.Action] = []
         var closes: [OpenLaneCatchUp.Action] = []
-        let selected = set.selection?.key
-        let open = set.openKeys.sorted { a, b in
+        let open = board.openKeys.filter { wanted.lane($0) != nil }.sorted { a, b in
             if (a == selected) != (b == selected) { return a == selected }
             return a < b
         }
@@ -209,15 +182,16 @@ public extension OpenLaneReplica {
             guard let row = unique(key) else { ignored.append(key); continue }
             if !row.isAttached { attaches.append(.attach(laneID: row.laneID, key: key)) }
         }
-        for key in set.allKeys where set.entry(key)?.state == .closed {
-            guard seenOpen.contains(key.canonical), let row = unique(key), row.isAttached else { continue }
+        for slot in confirmed.keys.sorted() {
+            guard let key = rows.compactMap(\.key).first(where: { $0.canonical == slot }), wanted.lane(key) == nil,
+                  let row = unique(key), row.isAttached else { continue }
             closes.append(.closeView(laneID: row.laneID, key: key))
         }
         var actions = closes + attaches
-        if canSwitchSelection, let selection = set.selection, let key = selection.key,
-           selection.stamp != appliedSelection, selection.stamp.actor != actor,
-           set.entry(key)?.state == .open, let row = unique(key) {
-            actions.append(.select(laneID: row.laneID, key: key))
+        if canSwitchSelection, let selection = board.selection, selection.n != appliedSelectionN,
+           wanted.lane(selection.key) != nil, !queue.contains(where: { $0.kind == .select }),
+           let row = unique(selection.key), row.isAttached {
+            actions.append(.select(laneID: row.laneID, key: selection.key))
         }
         return OpenLaneCatchUp(actions: actions, ignored: ignored)
     }
