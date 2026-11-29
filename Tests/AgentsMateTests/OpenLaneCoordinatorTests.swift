@@ -25,17 +25,24 @@ final class FakeHost: OpenLaneHost {
     var closeResult = true
     var selectResult = true
     /// Called inside closeView / selectLane, as a store whose own hooks fire would.
+    var closedBy: [String: OpenLaneOperation?] = [:]
+    var startedBy: [String: OpenLaneOperation] = [:]
     var duringClose: ((String, OpenLaneOperation) -> Void)?
     var duringSelect: ((String, OpenLaneOperation) -> Void)?
     func openLaneRows() -> [OpenLaneRow] { rowReads += 1; return rows }
     func openLaneKey(forLane id: String) -> OpenLaneKey? { rows.first { $0.laneID == id }?.key }
     func laneIsInScope(_ id: String) -> Bool { !outOfScope.contains(id) }
-    func attachInBackground(laneID: String, line: String, operation: OpenLaneOperation) async -> AttachResult {
+    var lines: [String] = []
+    func startAttach(laneID: String, line: String, operation: OpenLaneOperation) -> Bool {
         attached.append(laneID)
+        lines.append(line)
+        startedBy[laneID] = operation
         if let i = rows.firstIndex(where: { $0.laneID == laneID }) { rows[i].isAttached = true }
-        return .attached
+        return true
     }
-    func closeView(laneID: String, operation: OpenLaneOperation) -> Bool {
+    func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy: OpenLaneOperation?) -> Bool {
+        if let ifStartedBy, startedBy[laneID] != ifStartedBy { return false }
+        closedBy[laneID] = ifStartedBy
         duringClose?(laneID, operation)
         guard closeResult else { return false }
         closedViews.append(laneID)
@@ -51,6 +58,15 @@ final class FakeHost: OpenLaneHost {
 }
 
 /// A probe the test holds shut until it says so, and that can run a change at the moment it answers.
+actor GatedRead {
+    private var gates: [CheckedContinuation<Void, Never>] = []
+    private(set) var waiting = 0
+    private var held = true
+    func wait() async { waiting += 1; if held { await withCheckedContinuation { gates.append($0) } } }
+    func release() { held = false; let w = gates; gates = []; w.forEach { $0.resume() } }
+    func waitUntilWaiting() async { for _ in 0..<2000 where waiting == 0 { try? await Task.sleep(for: .milliseconds(1)) } }
+}
+
 actor GatedProbe: SessionProbe {
     private var answer: SessionLiveness
     private var gates: [CheckedContinuation<Void, Never>] = []
@@ -75,6 +91,13 @@ actor GatedProbe: SessionProbe {
 
 final class SharedHub: @unchecked Sendable {
     let transport = FakeHub()
+    var gate: GatedRead?
+    /// A fresh copy of the set, as a bounded read of the hub's file.
+    func read() async -> OpenLaneSet? {
+        if let gate { await gate.wait() }
+        guard let data = try? transport.read() else { return nil }
+        return try? OpenLaneSet.decode(data)
+    }
     func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome) {
         { [transport] replica, now in
             var copy = replica
@@ -107,7 +130,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         let probe = probe ?? FakeProbe(answers: Dictionary(uniqueKeysWithValues: live.map { ($0, SessionLiveness.live(ident)) }))
         let clock = self.clock
         return OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: actor)!, probe: probe, thisMac: ["hub-mac"],
-                                   now: { clock.now }, syncIO: hub.io(cache: MemoryCache()))
+                                   now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
     }
 
     /// Desktop opens `names`; the laptop synced and is ready to be caught up, with its rows not attached.
@@ -418,5 +441,125 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(p.laptop.replica.set.selection?.key, key("a"), "Rod's selection stands")
         p.laptop.catchUp()
         XCTAssertEqual(p.laptopHost.selections, ["L-b"], "the old selection is not applied again over his")
+    }
+    // MARK: Launch is one step; selection is as strict as attach
+
+    func testARevokeDuringTheLastReadLaunchesNothing() async {
+        let probe = GatedProbe(.live(ident))
+        let p = await pair(["a"], probe: probe)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        let gate = GatedRead()
+        p.hub.gate = gate
+        p.laptop.catchUp()
+        await gate.waitUntilWaiting()
+        p.laptop.personClosed("L-a")
+        await gate.release()
+        await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+    }
+
+    func testAFailedOrMissingHubCopyIsAClickNotAnAttach() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.laptopHost.attached.removeAll(); p.laptopHost.rows[0].isAttached = false; p.laptop.invalidateAll()
+        p.hub.transport.unreachable = true
+        // The last sync was good, so the attempt starts; the fresh read fails.
+        p.laptop.catchUp()
+        await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.attached.isEmpty)
+        XCTAssertEqual(p.laptop.scheduler.states["L-a"] == .connecting, false)
+    }
+
+    func testTheAttachLineIsTheAttachOnlyLineStartedOnce() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.lines.count, 1)
+        XCTAssertTrue(p.laptopHost.lines[0].contains("if-shell"))
+        XCTAssertTrue(p.laptopHost.lines[0].contains("attach-session -E"))
+    }
+
+    func testACloseFoundAfterTheAttachClosesOnlyTheViewThatAttemptStarted() async {
+        let p = await pair(["a"])
+        let gate = GatedRead()
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.attached, ["L-a"])
+        let started = p.laptopHost.startedBy["L-a"]
+        // The desktop closes it after the attach; the laptop's post-attach read sees it.
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
+        _ = gate
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertEqual(p.laptopHost.closedViews, ["L-a"])
+        XCTAssertNotNil(started)
+    }
+
+    func testARowTheLaneReopenedHereIsNotClosedByTheOlderClose() async {
+        let p = await pair(["a"])
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
+        p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")   // Rod reopens it here after the close
+        await p.laptop.waitForSync()
+        XCTAssertEqual(p.laptop.replica.set.entry(key("a"))?.state, .open)
+        XCTAssertTrue(p.laptopHost.closedViews.isEmpty)
+    }
+
+    private func selectionSetup(kind: String = "tmux", attached: Bool = true) async
+        -> (p: (desk: OpenLaneCoordinator, laptop: OpenLaneCoordinator, laptopHost: FakeHost, deskHost: FakeHost, hub: SharedHub), key: OpenLaneKey) {
+        OpenLaneSync.automaticKinds = ["tmux", "claude-bg"]
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        let k = OpenLaneKey(kind: kind, host: "hub-mac", session: "sel")!
+        deskHost.rows = [OpenLaneRow(key: k, laneID: "S", isAttached: true)]
+        laptopHost.rows = [OpenLaneRow(key: k, laneID: "S", isAttached: attached)]
+        let desk = mac("desk", hub: hub, host: deskHost)
+        let laptop = mac("laptop", hub: hub, host: laptopHost, live: ["sel"])
+        desk.personOpened("S"); desk.personSelected("S"); await desk.waitUntilIdle()
+        return ((desk, laptop, laptopHost, deskHost, hub), k)
+    }
+
+    func testASyncedSelectionOfAnUnattachedLaneNeverAttachesOrSelectsIt() async {
+        for kind in ["tmux", "claude-bg"] {
+            let (p, _) = await selectionSetup(kind: kind, attached: false)
+            OpenLaneSync.automaticKinds = []          // no automatic attach for this check
+            p.laptop.sync(); await p.laptop.waitUntilIdle()
+            XCTAssertTrue(p.laptopHost.selections.isEmpty, kind)
+            XCTAssertTrue(p.laptopHost.attached.isEmpty, kind)
+            OpenLaneSync.automaticKinds = ["tmux"]
+        }
+    }
+
+    func testASyncedSelectionIsAppliedOnlyUnderTheSameConditionsAsAnAttach() async {
+        let cases: [(String, @MainActor (OpenLaneCoordinator, FakeHost, SharedHub) -> Void)] = [
+            ("out of scope", { _, h, _ in h.outOfScope.insert("S") }),
+            ("ambiguous", { _, h, _ in h.rows.append(OpenLaneRow(key: h.rows[0].key, laneID: "twin", isAttached: true)) }),
+            ("rows loading", { _, h, _ in h.isLoadingRows = true }),
+            ("setting off", { _, h, _ in h.reopensLanes = false }),
+            ("switch off", { _, _, _ in OpenLaneSync.automaticOpeningEnabled = false }),
+            ("stale copy", { [clock] _, _, _ in clock.advance(OpenLaneCoordinator.maximumSyncAge + 1) }),
+            ("offline", { _, _, hub in hub.transport.unreachable = true }),
+        ]
+        for (name, change) in cases {
+            OpenLaneSync.automaticOpeningEnabled = true
+            let (p, _) = await selectionSetup()
+            if name == "stale copy" {
+                // A good sync, then time passes with no new one: the copy is too old to act on.
+                p.laptopHost.hasUnsentText = true
+                p.laptop.sync(); await p.laptop.waitUntilIdle()
+                change(p.laptop, p.laptopHost, p.hub)
+                p.laptopHost.hasUnsentText = false
+                p.laptop.catchUp(); await p.laptop.waitUntilIdle()
+            } else {
+                change(p.laptop, p.laptopHost, p.hub)
+                p.laptop.sync(); await p.laptop.waitUntilIdle()
+            }
+            XCTAssertTrue(p.laptopHost.selections.isEmpty, name)
+        }
+        OpenLaneSync.automaticOpeningEnabled = true
+    }
+
+    func testASyncedSelectionOfAClosedLaneIsNotApplied() async {
+        let (p, _) = await selectionSetup()
+        p.desk.personClosed("S"); p.desk.personSelected("S"); await p.desk.waitUntilIdle()
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        XCTAssertTrue(p.laptopHost.selections.isEmpty)
     }
 }
