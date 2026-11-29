@@ -81,7 +81,7 @@ public enum ClaudeLiveAttach {
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
         let line = "exec " + ShellQuote.quote(claude) + " attach " + ShellQuote.quote(expected.id)
         if thisMac.map({ $0.lowercased() }).contains(expected.host.lowercased()) { return .attach(line: line) }
-        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t -o BatchMode=yes -o ConnectTimeout=5 -- "
-                       + ShellQuote.quote(expected.host) + " " + ShellQuote.quote(line))
+        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t " + AutomaticSSH.options.map(ShellQuote.quote).joined(separator: " ")
+                       + " -- " + ShellQuote.quote(expected.host) + " " + ShellQuote.quote(line))
     }
 }

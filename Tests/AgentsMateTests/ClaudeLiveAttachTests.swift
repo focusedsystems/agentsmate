@@ -32,7 +32,10 @@ final class ClaudeLiveAttachTests: XCTestCase {
         XCTAssertEqual(line, "exec 'claude' attach 'abc12345'")
         for word in ["--resume", "--bg", "--continue", "-n ", "stop", "kill"] { XCTAssertFalse(line.contains(word)) }
         guard case .attach(let remote) = plan(good(), on: ["laptop"]) else { return XCTFail() }
-        XCTAssertTrue(remote.hasPrefix("exec '/usr/bin/ssh' -t -o BatchMode=yes"))
+        XCTAssertTrue(remote.hasPrefix("exec '/usr/bin/ssh' -t "))
+        for needle in ["'ForwardAgent=no'", "'ClearAllForwardings=yes'", "'ControlPath=none'", "'RemoteCommand=none'", "'-a'", "'-x'"] {
+            XCTAssertTrue(remote.contains(needle), needle)
+        }
         XCTAssertTrue(remote.contains("attach"))
     }
 
