@@ -147,18 +147,40 @@ Beyond doing it without a click, there is nothing a click does not do.
 
 ## Which lanes are shared, and which Mac a key names
 
-A lane's key names the Mac its session runs on. The other Mac checks the session on that Mac before it connects, so a key that names a Mac with no such session attaches nothing.
+A lane's key names the Mac its session runs on, and that is taken from one place: the paste target resolved from the launch's own route, the same answer image paste uses to decide where a lane runs. Nothing is guessed from the command's text. The route is the fresh launch's, as it is when a lane is resumed: a lane bound to a session it found runs where its wrapper puts it.
 
-| Lane | On the hub | On another Mac |
+| Lane | Shared | Keyed to |
 | --- | --- | --- |
-| tmux lane under `claude-remote` or `codex-remote`, no host named | shared, keyed to the hub | shared, keyed to the hub (the wrapper runs it there) |
-| tmux lane under any other command, no host named | shared, keyed to the hub | shared, keyed to this Mac (its tmux is this Mac's) |
-| tmux lane with a host named | shared, keyed to that host | shared, keyed to that host |
-| Claude background lane, no host or this Mac's own name | shared, keyed to the hub | shared, keyed to this Mac (the backend runs `claude` here) |
-| Claude background lane with another host named | shared, keyed to that host | shared, keyed to that host |
-| plain shell, and any lane with no session id or name | not shared | not shared |
+| tmux lane whose command's first word is `claude-remote` or `codex-remote`, no host named | yes | the hub (the wrapper's default), from either Mac |
+| the same, with a host the lane names | yes | that host, when it is a Mac in the registry |
+| any other wrapper, or a wrapper behind `env`, `caffeinate` and the like | no | the route is not placed |
+| Claude background lane that runs `claude` here (no host, or this Mac's own name) | yes | this Mac |
+| Claude background lane that cannot be placed (another host with no session id, a refusal line) | no | not placed |
+| plain shell, and any lane with no session id or name | no | no session |
 
-A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. A host the lane names that is this Mac's own name, in any case, is this Mac. Automatic connection stays limited to the kinds the package switch lists, and `claude-bg` is not one of them.
+A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
+
+## When a lane connects by itself
+
+A lane connects automatically only when it is newly opened on the other Mac, once for each open. After that, a view that ends by itself (the person types `exit` or Ctrl-D, tmux detaches, an ssh drop, the session ending) is not connected again: the row stays and shows click-to-connect, as it does today, and it is not recorded as a close, so the other Mac is unaffected. Turning the setting off and on again, a wake, or a lost and found hub does not bring it back; opening the lane again on the other Mac does, once.
+
+An automatic connection also needs the session's recorded identity. The Mac that had the lane open records the tmux session id, its creation time, and the server's process id and start time. The other Mac connects only if the session found still matches every one of them, whether or not a client is attached. A session of the same name that took its place, no record, or any difference is click-to-connect.
+
+## A hub write already under way when the setting is turned off
+
+Turning the setting off cancels the round and stops anything from being written that has not started: the engine asks again right before the write. A write already started when the setting is turned off can still land. For the hub's own file that window is the time to take the file's lock and write, at most the lock timeout of 3 seconds. Over ssh it is the time of the one ssh call, bounded at 15 seconds. It cannot be closed from this side: an upload that has reached the other Mac and is being renamed into place cannot be taken back, and cutting the connection could leave the person not knowing whether it landed. What lands is only what was already queued, applied to the file by the same compare-and-swap, so it is a state the person had made. The queue is discarded at once, so nothing recorded before the setting went off is uploaded afterwards.
+
+## What to have in place before the first live test
+
+The first test is a person's decision and is not run by the package, the tests or CI. It uses throwaway lanes only: new lanes made for the test, in a folder of no value, which can be closed and whose sessions can be stopped afterwards. It never starts from a lane someone is working in.
+
+- tmux, on both Macs: at the same version and path. On the two Macs checked on 2026-11-28 both have `/opt/homebrew/bin/tmux`, version 3.8, which is the version tested. The package resolves tmux once, from `/opt/homebrew/bin/tmux`, `/usr/local/bin/tmux` and `/usr/bin/tmux` in that order, takes only an absolute path that is executable and uses no unusual character, and uses the same one for the check and the attach on this Mac. For the other Mac it uses the first of those on its side, so where it differs, resolve and validate it there before the test instead of assuming it.
+- `~/.config/agent-hosts/self` on both Macs, holding that Mac's name exactly as the registry has it (here `mac-desktop` and `mac-laptop`). An attach over ssh refuses to run unless the file on the target says the alias is that Mac.
+- `~/.config/agent-hosts/hosts.conf` on both Macs with the same hosts, each Mac's platform column `mac`, and the hub named. Without the platform column the paste route does not place the lane, so it is not shared.
+- ssh in batch mode from each Mac to the other, with host keys already accepted (`StrictHostKeyChecking=yes` is used, so an unknown key fails rather than asks) and a key that needs no passphrase prompt. Test it with `ssh -o BatchMode=yes <alias> true` from each Mac.
+- Where the switches are set: nowhere yet. All four default off and no app sets them. For the test, set them once in the app's launch code, before the lane store is created: `OpenLaneSync.recordingEnabled = true`, `OpenLaneSync.automaticOpeningEnabled = true` and `OpenLaneSync.automaticKinds = ["tmux"]`; leave `OpenLaneSync.sharedRestoreEnabled` off. Then turn on "Keep open lanes in sync between Macs" in the app's settings on both Macs; the toggle only appears with `recordingEnabled` on and a hub in the registry.
+- Both Macs run the same build of the app, so the hub file's format and the identity record are read the same way.
+- Claude background lanes are not connected automatically in this test (`claude-bg` is not in `automaticKinds`), and the Claude attach switches stay off.
 
 ## A session stopped from the dashboard
 

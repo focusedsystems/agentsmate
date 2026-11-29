@@ -10,7 +10,7 @@ final class StoreOpenLaneBatchTests: XCTestCase {
                                                   tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
                                    statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-batch-\(UUID().uuidString)")!)
-        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop"))
         var sends = 0
         let sub = store.objectWillChange.sink { sends += 1 }
         for n in ["a", "b", "c", "d", "e"] {

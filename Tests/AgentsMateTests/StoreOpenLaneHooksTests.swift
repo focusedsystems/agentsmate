@@ -2,6 +2,18 @@ import XCTest
 @testable import AgentsMate
 
 /// Which store calls the coordinator hears about: the person's explicit commands, and nothing else.
+/// A harmless program named like the hub wrapper, so a test can open a lane and the route table still says where it runs.
+enum StubWrapper {
+    static let path: String = {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("amx-stub-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("claude-remote")
+        try? "#!/bin/sh\nexit 0\n".write(to: file, atomically: true, encoding: .utf8)
+        chmod(file.path, 0o755)
+        return file.path
+    }()
+}
+
 @MainActor
 final class StoreOpenLaneHooksTests: XCTestCase {
     private var store: AgentLaneStore!
@@ -10,13 +22,13 @@ final class StoreOpenLaneHooksTests: XCTestCase {
 
     override func setUp() {
         OpenLaneSync.recordingEnabled = true
-        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "true", statusAgent: nil,
+        let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: StubWrapper.path, statusAgent: nil,
                                                   tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
         let suite = "agentsmate-hooks-\(UUID().uuidString)"
         store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
                                statusFeed: nil, defaults: UserDefaults(suiteName: suite)!)
         UserDefaults(suiteName: suite)!.set(true, forKey: store.keys.syncOpenLanes)   // the person turned it on
-        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "hub-mac"))
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "hub-mac"))
         let hub = SharedHub()
         let clock = self.clock
         coordinator = OpenLaneCoordinator(host: store, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: [:]), thisMac: ["hub-mac"],

@@ -1526,6 +1526,8 @@ public final class AgentLaneStore: ObservableObject {
     var openLaneSettingObserver: NSObjectProtocol?
     /// The setting as last acted on, so a defaults write that is not a change to it costs one comparison and nothing else.
     var openLaneLastSetting = false
+    /// The saved copy is being read off the main thread before the coordinator is built.
+    var openLaneStarting = false
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false

@@ -21,36 +21,34 @@ extension AgentLaneStore: OpenLaneHost {
         return nil
     }
 
-    /// The wrappers that run a lane on the hub when no host is named, which is what a lane with no host means for
-    /// them: they read the same registry's hub, run in place on it and go over ssh from any other Mac.
-    static let hubDefaultingWrappers: Set<String> = ["claude-remote", "codex-remote"]
-
-    /// The Mac a lane's session really runs on, which is what the key names.
-    /// - A host the lane names is where its wrapper is told to run it (a name that is this Mac's own is this Mac).
-    /// - With none named, a tmux lane under a wrapper that defaults to the hub runs on the hub, from either Mac.
-    /// - With none named, any other lane runs on this Mac: a Claude background lane runs `claude` here (the backend
-    ///   sends a lane to another Mac only by its host), and a tmux lane's session is in this Mac's tmux, which is what
-    ///   its discovery is configured to list. On the hub that is the hub.
-    /// The other Mac's attach checks the session on the Mac the key names before connecting, so a wrong guess finds no
-    /// such session there and attaches nothing. Lanes with no session identity (shells) have no key at all.
-    private func openLaneHost(of lane: AgentLane, kind: String, hub: String) -> String? {
-        let backend = sessions[lane.id]?.backend
-        let isThisMac: (String) -> Bool = { name in
-            (backend as? ClaudeBackgroundLaneBackend).map { !$0.isRemote(name) } ?? AgentHosts.thisMacNames.contains(name.lowercased())
+    /// The Mac a lane's session runs on, which is what its key names, taken from the one answer the app has to "where does
+    /// this lane run": the paste target resolved from the launch's own route (the host wrapper's choice, the host the lane
+    /// names, or a program that runs here). Where that is not established the lane is not shared; nothing is guessed from
+    /// the command's text.
+    /// The route is the fresh launch's, as it is when a lane is resumed: a lane bound to a session it found has no other
+    /// home than the one its wrapper gives it, and the paste route is only cautious about the wrapper's fallback.
+    private func openLaneHost(of lane: AgentLane) -> String? {
+        guard let registry = agentHosts, let backend = sessions[lane.id]?.backend else { return nil }
+        var fresh = lane
+        fresh.sessionName = nil
+        let launch = backend.launch(for: fresh, shell: "/bin/sh")
+        var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
+        for (key, value) in launch.environment { environment[key] = value }
+        for (key, value) in AgentLaneSession.hostEnvironment(for: lane) { environment[key] = value }
+        for (key, value) in lane.environment { environment[key] = value }
+        let target = PasteTargets.resolve(route: launch.route, environment: environment, command: launch.command,
+                                          state: .valid(registry), generation: 0).target
+        switch target {
+        case .thisMac: return registry.selfName
+        case .registryMac(let name): return name
+        case .uncertain: return nil
         }
-        guard let own = agentHosts?.selfName else { return nil }
-        if let named = lane.host, !named.isEmpty { return isThisMac(named) ? own : named }
-        if kind == "tmux", let command = (backend as? CommandLaneBackend)?.command {
-            let program = command.split(separator: " ", omittingEmptySubsequences: true).first.map { ($0 as NSString).lastPathComponent }
-            if program.map(Self.hubDefaultingWrappers.contains) == true { return hub }
-        }
-        return own
     }
 
     public func openLaneKey(forLane id: String) -> OpenLaneKey? {
         guard let lane = lanes.first(where: { $0.id == id }), lane.accessory == nil, let kind = openLaneKind(of: lane),
               let hub = agentHosts?.hub?.name, let session = sessions[id] else { return nil }
-        guard let host = openLaneHost(of: lane, kind: kind, hub: hub) else { return nil }
+        guard let host = openLaneHost(of: lane) else { return nil }
         switch kind {
         case "tmux":
             guard let name = session.backend.sessionName(for: lane) else { return nil }
@@ -63,7 +61,8 @@ extension AgentLaneStore: OpenLaneHost {
 
     public func openLaneRows() -> [OpenLaneRow] {
         lanes.filter { $0.accessory == nil }.map { lane in
-            OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true)
+            OpenLaneRow(key: openLaneKey(forLane: lane.id), laneID: lane.id, isAttached: sessions[lane.id]?.isAttached == true,
+                        startedBySync: automaticViewOperations[lane.id] != nil)
         }
     }
 

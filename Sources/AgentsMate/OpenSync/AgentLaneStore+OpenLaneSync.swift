@@ -15,10 +15,22 @@ extension AgentLaneStore {
     var syncOpenLanesSetting: Bool { defaults.object(forKey: keys.syncOpenLanes) as? Bool ?? false }
 
     func startOpenLaneSync() {
-        guard openLaneCoordinator == nil, sharesOpenLanes, let settings = configuration.sharedLanes, let resolved = settings.resolve(),
-              let hub = resolved.hosts.hub else { return }
-        let hosts = resolved.hosts
-        let appID = settings.appID
+        // Nothing here reads a file on the main thread: the registry was loaded when the store was made, and the saved copy
+        // is read on a utility task, after which the coordinator is built back here if sharing is still on.
+        guard openLaneCoordinator == nil, !openLaneStarting, sharesOpenLanes, let settings = configuration.sharedLanes,
+              let hosts = agentHosts, let hub = hosts.hub else { return }
+        openLaneStarting = true
+        let cacheFile = settings.cacheFile.deletingLastPathComponent().appendingPathComponent("open-lanes-state.json")
+        Task.detached(priority: .utility) { [weak self] in
+            let saved = FileOpenLaneCache(file: cacheFile).load()
+            await MainActor.run { self?.finishStartingOpenLaneSync(saved: saved, hosts: hosts, hub: hub, appID: settings.appID, cacheFile: cacheFile) }
+        }
+    }
+
+    private func finishStartingOpenLaneSync(saved: OpenLaneSnapshot?, hosts: AgentHosts, hub: AgentHosts.Host, appID: String, cacheFile: URL) {
+        openLaneStarting = false
+        // It may have been turned off, or started some other way, while the saved copy was being read.
+        guard openLaneCoordinator == nil, sharesOpenLanes else { return }
         let thisMac = AgentHosts.thisMacNames.union([hosts.selfName])
         // Each install has an id of its own, so a Mac that lost its saved state is told from the one it was.
         let installKey = keys.openLaneInstallID
@@ -28,9 +40,8 @@ extension AgentLaneStore {
             defaults.set(install, forKey: installKey)
         }
         let transport: any OpenLaneTransport = hosts.isHub ? LocalOpenLaneTransport(appID: appID) : SSHOpenLaneTransport(hub: hub.name, appID: appID)
-        let cacheFile = settings.cacheFile.deletingLastPathComponent().appendingPathComponent("open-lanes-state.json")
         let cache = FileOpenLaneCache(file: cacheFile)
-        let replica = cache.load().flatMap { $0.installID == install ? $0.replica : nil } ?? OpenLaneReplica(actor: install)
+        let replica = saved.flatMap { $0.installID == install ? $0.replica : nil } ?? OpenLaneReplica(actor: install)
         guard let replica else { return }
         let gate = OpenLaneCacheGate(base: cache)
         let engine = OpenLaneSyncEngine(transport: transport, cache: nil)

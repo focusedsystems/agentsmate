@@ -10,7 +10,7 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         return AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil, sharedLanes: settings), backends: [CommandLaneBackend.shell],
                               statusFeed: nil, defaults: defaults ?? UserDefaults(suiteName: "agentsmate-gate-\(UUID().uuidString)")!)
     }
-    private let registry = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop")
+    private let registry = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop")
 
     override func tearDown() { OpenLaneSync.recordingEnabled = false }
 
@@ -92,5 +92,24 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         let s = store(shared: true, hosts: registry)
         s.observeOpenLaneSetting()
         XCTAssertNil(s.openLaneSettingObserver)
+    }
+
+    /// Starting reads the saved copy off the main thread, so no coordinator exists when the call returns; and if sharing is
+    /// turned off while that read runs, none is built after it.
+    func testStartingReadsTheSavedCopyOffTheMainThreadAndStaysOffIfTurnedOffMeanwhile() async {
+        OpenLaneSync.recordingEnabled = true
+        let suite = "agentsmate-gate-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let s = store(shared: true, hosts: registry, defaults: defaults)
+        defaults.set(true, forKey: s.keys.syncOpenLanes)
+        s.startOpenLaneSync()
+        XCTAssertNil(s.openLaneCoordinator, "nothing is built until the saved copy has been read elsewhere")
+        XCTAssertTrue(s.openLaneStarting)
+        defaults.set(false, forKey: s.keys.syncOpenLanes)
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(s.openLaneStarting)
+        XCTAssertNil(s.openLaneCoordinator, "turned off meanwhile: nothing was started")
+        XCTAssertNil(s.openLaneTimer)
     }
 }
