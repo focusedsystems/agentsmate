@@ -22,6 +22,20 @@ import Foundation
 public enum AttachOnly {
     /// The kinds whose attach is proven never to start a session.
     public static let provenKinds: Set<String> = ["tmux"]
+    /// The tmux versions the attach line was tested on (every condition in it
+    /// made the whole test fail, and the failure status reached the caller). Another
+    /// version is not connected automatically.
+    public static let testedTmuxVersions: [String] = ["3.8"]
+
+    static func isSafeVersion(_ v: String) -> Bool {
+        !v.isEmpty && v.utf8.count <= 16 && v.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2E }
+    }
+
+    /// `#{&&:a,b}` nested in twos: a tmux that read `&&` as taking two
+    /// operands would otherwise ignore the third.
+    static func all(_ conditions: [String]) -> String {
+        conditions.dropFirst().reduce(conditions[0]) { "#{&&:\($0),\($1)}" }
+    }
 
     public enum Sizing: Sendable {
         /// The attaching client's size is ignored, so another Mac's view of
@@ -54,13 +68,16 @@ public enum AttachOnly {
         public var serverStart: Int64
         public var socket: String
         public var attached: Int
+        /// The tmux version, which must be one this was tested against.
+        public var version: String
         public init?(name: String, id: String, created: Int64, serverPID: Int64 = 1, serverStart: Int64 = 1,
-                     socket: String = "/tmp/tmux/default", attached: Int = 1) {
+                     socket: String = "/tmp/tmux/default", attached: Int = 1, version: String = AttachOnly.testedTmuxVersions.first!) {
             guard AttachOnly.isSafeWord(name), id.hasPrefix("$"), id.count > 1, id.count <= 12,
                   id.dropFirst().allSatisfy(\.isASCII), id.dropFirst().allSatisfy(\.isNumber), created > 0,
-                  serverPID > 0, serverStart > 0, attached >= 0, AttachOnly.isSafePath(socket) else { return nil }
+                  serverPID > 0, serverStart > 0, attached >= 0, AttachOnly.isSafePath(socket),
+                  AttachOnly.isSafeVersion(version) else { return nil }
             self.name = name; self.id = id; self.created = created
-            self.serverPID = serverPID; self.serverStart = serverStart; self.socket = socket; self.attached = attached
+            self.serverPID = serverPID; self.serverStart = serverStart; self.socket = socket; self.attached = attached; self.version = version
         }
     }
 
@@ -84,8 +101,8 @@ public enum AttachOnly {
     /// automatically, because the first client sizes its window.
     /// `socket` is for tests: the socket's name, passed as `-L`.
     public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>,
-                            tmux: String = "tmux", ssh: String = "/usr/bin/ssh", sizing: Sizing = .ignoreSize,
-                            socket: String? = nil) -> Plan {
+                            tmux: String = "tmux", remoteTmux: String = "/opt/homebrew/bin/tmux", ssh: String = "/usr/bin/ssh",
+                            sizing: Sizing = .ignoreSize, socket: String? = nil) -> Plan {
         guard provenKinds.contains(kind) else {
             return .clickToConnect(reason: "Attaching a \(kind) session can start it again, so it is not connected automatically.")
         }
@@ -93,21 +110,27 @@ public enum AttachOnly {
         guard identity.attached > 0 else {
             return .clickToConnect(reason: "Nothing has this session open, so connecting it would resize it.")
         }
-        guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
+        guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
         }
-        let program = ShellQuote.quote(tmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
+        let isLocal = thisMac.map({ $0.lowercased() }).contains(host.lowercased())
+        // A remote shell's PATH is not the login shell's, so the program there is an absolute path.
+        let program = ShellQuote.quote(isLocal ? tmux : remoteTmux) + " -f /dev/null" + (socket.map { " -L " + ShellQuote.quote($0) } ?? "")
         let id = identity.id
         let flags = sizing == .ignoreSize ? " -f ignore-size" : ""
-        let name = "#{==:#{session_name},\(identity.name)},#{==:#{session_created},\(identity.created)}"
-        let server = "#{==:#{pid},\(identity.serverPID)},#{==:#{start_time},\(identity.serverStart)}"
-        let place = "#{==:#{socket_path},\(identity.socket)},#{>:#{session_attached},0}"
-        let condition = "#{&&:#{&&:\(name)},#{&&:\(server)},#{&&:\(place)}}"
+        guard testedTmuxVersions.contains(identity.version) else {
+            return .clickToConnect(reason: "This tmux version has not been tested for connecting automatically.")
+        }
+        let condition = all([
+            "#{==:#{session_name},\(identity.name)}", "#{==:#{session_created},\(identity.created)}",
+            "#{==:#{pid},\(identity.serverPID)}", "#{==:#{start_time},\(identity.serverStart)}",
+            "#{==:#{socket_path},\(identity.socket)}", "#{>:#{session_attached},0}", "#{==:#{version},\(identity.version)}",
+        ])
         let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
         let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
             + ShellQuote.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
-        if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return .attach(line: run) }
+        if isLocal { return .attach(line: run) }
         let me = ShellQuote.quote(host)
         let remote = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(run); "
             + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
@@ -120,26 +143,28 @@ public enum AttachOnly {
     /// with the same quoting as the attach. `-u` is only for this query: it
     /// makes tmux print the tab between fields, and the attach does not use it.
     public static func identityQuery(name: String, host: String, thisMac: Set<String>, tmux: String = "tmux",
-                                     ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
-        guard isSafeWord(name), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else { return nil }
+                                     remoteTmux: String = "/opt/homebrew/bin/tmux", ssh: String = "/usr/bin/ssh",
+                                     socket: String? = nil) -> (executable: String, arguments: [String])? {
+        guard isSafeWord(name), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh),
+              socket.map(isSafeWord) ?? true else { return nil }
         let base = ["-u", "-f", "/dev/null"] + (socket.map { ["-L", $0] } ?? [])
         let args = base + ["list-sessions", "-F", queryFormat]
         if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (tmux, args) }
-        let remote = ([ShellQuote.quote(tmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
+        let remote = ([ShellQuote.quote(remoteTmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
         return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
-    static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}"
+    static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}\t#{version}"
 
     /// The identity of the session named exactly `name` in `list-sessions`
     /// output. Nil when none matches or more than one does.
     public static func identity(named name: String, in output: String) -> TmuxIdentity? {
         let found = output.split(separator: "\n").compactMap { line -> TmuxIdentity? in
             let f = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard f.count == 7, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
+            guard f.count == 8, String(f[0]) == name, let created = Int64(f[2]), let pid = Int64(f[3]),
                   let start = Int64(f[4]), let attached = Int(f[6]) else { return nil }
             return TmuxIdentity(name: name, id: String(f[1]), created: created, serverPID: pid, serverStart: start,
-                                socket: String(f[5]), attached: attached)
+                                socket: String(f[5]), attached: attached, version: String(f[7]))
         }
         return found.count == 1 ? found[0] : nil
     }

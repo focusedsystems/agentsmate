@@ -50,9 +50,9 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7; x", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a b", id: "$7", created: 1))
         XCTAssertNil(AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 0))
-        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\ny\t$4\t1701\t55\t1600\t/tmp/t/default\t0\n")?.serverPID, 55)
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\nx\t$4\t1701\t55\t1600\t/tmp/t/default\t0\n"), "two sessions of one name are ambiguous")
-        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\n"), "never part of a name")
+        XCTAssertEqual(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\ny\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\n")?.serverPID, 55)
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "x\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\nx\t$4\t1701\t55\t1600\t/tmp/t/default\t0\t3.8\n"), "two sessions of one name are ambiguous")
+        XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\n"), "never part of a name")
     }
 
     func testTheLineChecksTheIdThenAttachesByIdWithBothKindsOfDashFInTheRightPlace() {
@@ -83,6 +83,25 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertTrue(line.contains("if-shell"))
         XCTAssertTrue(line.contains("-f /dev/null"))
         XCTAssertTrue(line.contains("agent-hosts/self"), "the machine's own record is checked against the alias")
+    }
+
+    func testEveryConditionIsATwoOperandAndAndTheVersionMustBeTested() {
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"]) else { return XCTFail() }
+        // No `#{&&:` has a third operand: counting commas at its own depth would show it; nested pairs only.
+        let condition = line.components(separatedBy: "if-shell -F -t ").last ?? ""
+        XCTAssertTrue(condition.contains("#{&&:#{&&:"))
+        XCTAssertEqual(AttachOnly.all(["a", "b", "c"]), "#{&&:#{&&:a,b},c}")
+        XCTAssertEqual(AttachOnly.all(["a"]), "a")
+        let old = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1, version: "2.9")!
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: old, thisMac: ["h"]) else { return XCTFail("an untested tmux is a click") }
+    }
+
+    func testARemoteLineAndQueryUseAnAbsoluteTmuxPath() {
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "far", identity: ident, thisMac: ["h"]) else { return XCTFail() }
+        XCTAssertTrue(line.contains("/opt/homebrew/bin/tmux"))
+        let q = AttachOnly.identityQuery(name: "x", host: "far", thisMac: ["h"])
+        XCTAssertTrue(q?.arguments.last?.contains("/opt/homebrew/bin/tmux") ?? false)
+        XCTAssertTrue(q?.arguments.contains("StrictHostKeyChecking=yes") ?? false)
     }
 
     func testASessionNobodyHasAttachedIsNotConnectedAutomatically() {
