@@ -20,6 +20,7 @@ final class ClaudeLiveAttachTests: XCTestCase {
     }
     private func isClick(_ p: ClaudeLiveAttach.Plan) -> Bool { if case .clickToConnect = p { return true }; return false }
 
+    @MainActor
     func testItIsOffByDefaultAndOutsideTheTmuxCategory() {
         ClaudeLiveAttach.enabled = false
         XCTAssertTrue(isClick(plan(good())))
