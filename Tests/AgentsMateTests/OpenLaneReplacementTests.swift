@@ -159,10 +159,10 @@ final class OpenLaneReplacementTests: XCTestCase {
 
     private struct Fields: Equatable {
         var board: OpenLaneBoard; var confirmed: [String: UInt64]; var queue: [OpenLaneReplica.Action]
-        var applied: UInt64?; var contacted: Bool; var epoch: String?; var revision: UInt64; var needsSeed: Bool; var lineage: UInt64
+        var applied: UInt64?; var contacted: Bool; var epoch: String?; var revision: UInt64; var needsSeed: Bool; var lineage: UInt64; var person: Set<String>
         init(_ r: OpenLaneReplica) {
             board = r.board; confirmed = r.confirmed; queue = r.queue; applied = r.appliedSelectionN; contacted = r.contacted
-            epoch = r.knownEpoch; revision = r.knownRevision; needsSeed = r.needsSeed; lineage = r.lineage
+            epoch = r.knownEpoch; revision = r.knownRevision; needsSeed = r.needsSeed; lineage = r.lineage; person = r.openedByPerson
         }
     }
 
@@ -180,7 +180,7 @@ final class OpenLaneReplacementTests: XCTestCase {
         XCTAssertEqual(f.board, hub); XCTAssertEqual(f.confirmed[key("q").canonical], hub.lane(key("q"))!.n)
         XCTAssertEqual(f.queue.map(\.id), before.queue.map(\.id)); XCTAssertEqual(f.applied, before.applied)
         XCTAssertTrue(f.contacted); XCTAssertEqual(f.epoch, hub.epoch); XCTAssertEqual(f.revision, max(before.revision, hub.revision))
-        XCTAssertEqual(f.needsSeed, before.needsSeed); XCTAssertEqual(f.lineage, before.lineage)
+        XCTAssertEqual(f.needsSeed, before.needsSeed); XCTAssertEqual(f.lineage, before.lineage); XCTAssertEqual(f.person, before.person)
     }
 
     /// Every board read from the hub goes through `take`, which drops a replaced file first; nothing else can absorb one.
@@ -226,12 +226,27 @@ final class OpenLaneReplacementTests: XCTestCase {
         for replaced in [true, false] {
             var r = busyReplica()
             let before = Fields(r)
+            defer { XCTAssertEqual(Fields(r).person, before.person, "what the person opened is theirs, whatever happens to the file") }
             if replaced { r.hubWasReplaced() } else { r.hubWasMissing() }
             let f = Fields(r)
             XCTAssertEqual(f.board, OpenLaneBoard()); XCTAssertTrue(f.confirmed.isEmpty)
             XCTAssertEqual(f.queue.map(\.kind), [.open]); XCTAssertNil(f.applied); XCTAssertEqual(f.contacted, before.contacted)
             XCTAssertNil(f.epoch); XCTAssertEqual(f.revision, 0); XCTAssertTrue(f.needsSeed); XCTAssertEqual(f.lineage, before.lineage + 1)
         }
+    }
+
+    func testOnlyAPersonsOpenIsInTheSetAndTheirCloseTakesItOut() {
+        var r = OpenLaneReplica(actor: "laptop")!
+        r.seed(confirmedOpen: [key("restored")])        // a restored or synced view is seeded as an open but is not the person's
+        XCTAssertTrue(r.openedByPerson.isEmpty)
+        r.recordOpen(key("mine"))
+        XCTAssertEqual(r.openedByPerson, [key("mine").canonical])
+        r.recordClose(key("mine"))
+        XCTAssertTrue(r.openedByPerson.isEmpty)
+        // It survives a restart through the saved copy.
+        r.recordOpen(key("again"))
+        let loaded = try? JSONDecoder().decode(OpenLaneSnapshot.self, from: JSONEncoder().encode(OpenLaneSnapshot(r))).replica
+        XCTAssertEqual(loaded?.openedByPerson, [key("again").canonical])
     }
 
     func testDiscardAndSeededSetEveryField() {

@@ -13,14 +13,15 @@ public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
     public var knownEpoch: String?
     public var knownRevision: UInt64
     public var needsSeed: Bool
+    public var openedByPerson: Set<String>
 
     public init(_ replica: OpenLaneReplica) {
         installID = replica.installID; board = replica.board; queue = replica.queue; confirmed = replica.confirmed
         appliedSelectionN = replica.appliedSelectionN; contacted = replica.contacted
-        knownEpoch = replica.knownEpoch; knownRevision = replica.knownRevision; needsSeed = replica.needsSeed
+        knownEpoch = replica.knownEpoch; knownRevision = replica.knownRevision; needsSeed = replica.needsSeed; openedByPerson = replica.openedByPerson
     }
 
-    private enum CodingKeys: String, CodingKey { case version, installID, board, queue, confirmed, appliedSelectionN, contacted, knownEpoch, knownRevision, needsSeed }
+    private enum CodingKeys: String, CodingKey { case version, installID, board, queue, confirmed, appliedSelectionN, contacted, knownEpoch, knownRevision, needsSeed, openedByPerson }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,11 +33,21 @@ public struct OpenLaneSnapshot: Codable, Equatable, Sendable {
         knownEpoch = older ? (contacted ? board.epoch : nil) : try c.decodeIfPresent(String.self, forKey: .knownEpoch)
         knownRevision = older ? (contacted ? board.revision : 0) : try c.decode(UInt64.self, forKey: .knownRevision)
         needsSeed = try c.decodeIfPresent(Bool.self, forKey: .needsSeed) ?? false
+        openedByPerson = Set(try c.decodeIfPresent([String].self, forKey: .openedByPerson) ?? [])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version); try c.encode(installID, forKey: .installID); try c.encode(board, forKey: .board)
+        try c.encode(queue, forKey: .queue); try c.encode(confirmed, forKey: .confirmed)
+        try c.encodeIfPresent(appliedSelectionN, forKey: .appliedSelectionN); try c.encode(contacted, forKey: .contacted)
+        try c.encodeIfPresent(knownEpoch, forKey: .knownEpoch); try c.encode(knownRevision, forKey: .knownRevision)
+        try c.encode(needsSeed, forKey: .needsSeed); try c.encode(openedByPerson.sorted(), forKey: .openedByPerson)
     }
 
     public var replica: OpenLaneReplica? {
         OpenLaneReplica(actor: installID, board: board, queue: queue, confirmed: confirmed,
-                        appliedSelectionN: appliedSelectionN, contacted: contacted, knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed)
+                        appliedSelectionN: appliedSelectionN, contacted: contacted, knownEpoch: knownEpoch, knownRevision: knownRevision, needsSeed: needsSeed, openedByPerson: openedByPerson)
     }
 }
 
