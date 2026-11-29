@@ -9,10 +9,13 @@ final class FakeHub: OpenLaneTransport, @unchecked Sendable {
     var data: Data?
     var unreachable = false
     var conflictsToInject = 0
+    /// When set, a read waits on it (off the main actor), to hold a round in flight.
+    var blockReads: DispatchSemaphore?
     private(set) var writes = 0
     private(set) var reads = 0
 
     func read() throws -> Data? {
+        if let blockReads { blockReads.wait() }
         lock.lock(); defer { lock.unlock() }
         reads += 1
         if unreachable { throw OpenLaneStorageError(message: "unreachable") }
