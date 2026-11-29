@@ -28,17 +28,12 @@ public struct AgentHosts: Equatable, Sendable {
         public var name: String
         public var role: Role
         public var platform: String?
-        /// Other names for the same machine, a fourth column of comma-separated
-        /// names (`mac-desktop hub mac mac-desktop.example.net`). They are exact
-        /// names, each as valid as a host name.
-        public var aliases: [String]
         public var id: String { name }
 
-        public init(name: String, role: Role, platform: String? = nil, aliases: [String] = []) {
+        public init(name: String, role: Role, platform: String? = nil) {
             self.name = name
             self.role = role
             self.platform = platform
-            self.aliases = aliases
         }
 
         /// Whether a lane can be sent to run here.
@@ -81,8 +76,7 @@ public struct AgentHosts: Equatable, Sendable {
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             guard fields.count >= 2, isValidName(fields[0]), let role = Role(rawValue: fields[1].lowercased()),
                   !hosts.contains(where: { $0.name == fields[0] }) else { continue }
-            let aliases = fields.count > 3 ? fields[3].split(separator: ",").map(String.init).filter(isValidName) : []
-            hosts.append(Host(name: fields[0], role: role, platform: fields.count > 2 ? fields[2] : nil, aliases: aliases))
+            hosts.append(Host(name: fields[0], role: role, platform: fields.count > 2 ? fields[2] : nil))
         }
         return hosts
     }
@@ -170,22 +164,19 @@ public struct AgentHosts: Equatable, Sendable {
         return found
     }
 
-    /// The names the registry gives this Mac: its name in `self` and the
-    /// aliases on its line in `hosts.conf`.
-    public var selfNames: Set<String> {
-        Set([selfName] + (hosts.first { $0.name.lowercased() == selfName.lowercased() }?.aliases ?? []))
-    }
+    /// The names the registry gives this Mac: its name in `self`.
+    public var selfNames: Set<String> { [selfName] }
 
     /// Every name that means this Mac: ``thisMacNames`` and the names the
     /// hosts registry gives it. A local name that is another registry host's
-    /// name or alias, or whose first label is, is left out, so a value written
+    /// name, or whose first label is, is left out, so a value written
     /// into the stored names cannot make another Mac this one.
     public static func localNames(registry: AgentHosts? = loadCached(), names: Set<String> = thisMacNames) -> Set<String> {
         guard let registry else { return names }
         let mine = registry.selfNames
         let mineLowered = Set(mine.map { $0.lowercased() })
         let others = Set(registry.hosts.filter { $0.name.lowercased() != registry.selfName.lowercased() }
-            .flatMap { [$0.name] + $0.aliases }.map { $0.lowercased() })
+            .map { $0.name.lowercased() })
         let kept = names.filter { name in
             let lowered = name.lowercased()
             if mineLowered.contains(lowered) { return true }
@@ -200,14 +191,12 @@ public struct AgentHosts: Equatable, Sendable {
     /// they cannot disagree.
     ///
     /// A host matches when it is one of `names` (this Mac's own names and the
-    /// registry's names for it, aliases included), ignoring case. It also
-    /// matches when it is the registry name with one of the two domains a
-    /// Mac's own name legitimately appears under: `.local`, and a tailnet,
-    /// which ends in `.ts.net`. That is the registry name only. Under any
-    /// other domain a name is another machine unless it is written out in the
-    /// registry as an alias: `registry-name.other.example` may be a different
-    /// machine, and a lane meant for it must not be started, stopped or
-    /// resumed here. The kernel and computer names are generic, so they match
+    /// registry's name for it), ignoring case. It also matches when it is the
+    /// registry name with one of the two domains a Mac's own name legitimately
+    /// appears under: `.local`, and a tailnet, which ends in `.ts.net`. That is
+    /// the registry name only. Under any other domain a name is another
+    /// machine: `registry-name.other.example` may be a different machine, and a
+    /// lane meant for it must not be started, stopped or resumed here. The kernel and computer names are generic, so they match
     /// exactly and their first labels match nothing: a Mac called `MacBook-Pro`
     /// does not make `macbook-pro.example.net` this Mac.
     public static func namesThisMac(_ host: String?, names: Set<String>, registryNames: Set<String>) -> Bool {

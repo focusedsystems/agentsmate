@@ -76,7 +76,7 @@ final class ThisMacNamesTests: XCTestCase {
     // MARK: The rule
 
     func testOnlyTheRegistryNameUnderLocalOrATailnetIsThisMacAndNothingGenericIs() {
-        let registry = AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub, aliases: ["desk.example.net"]),
+        let registry = AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub),
                                           .init(name: "mac-laptop", role: .client)], selfName: "mac-desktop")
         let names = AgentHosts.localNames(registry: registry, names: ["MacBook-Pro", "MacBook-Pro.local", "Mac"])
         func this(_ host: String?, _ registryNames: Set<String> = ["mac-desktop"]) -> Bool {
@@ -88,11 +88,8 @@ final class ThisMacNamesTests: XCTestCase {
         XCTAssertTrue(this("Mac-Desktop.LOCAL"))
         XCTAssertTrue(this("mac-desktop.tail1234.ts.net"), "the tailnet form")
         XCTAssertTrue(this("owner@mac-desktop.tail1234.ts.net"))
-        XCTAssertTrue(this("desk.example.net"), "an alias written in the registry matches exactly")
-        XCTAssertTrue(this("DESK.EXAMPLE.NET"))
         XCTAssertFalse(this("mac-desktop.other.example"), "another domain is another machine")
         XCTAssertFalse(this("mac-desktop.example.net"))
-        XCTAssertFalse(this("desk.other.example"), "an alias is exact, not a first label")
         XCTAssertFalse(this("mac-desktop.localdomain"))
         XCTAssertFalse(this("mac-desktop.ts.net.example"))
         XCTAssertFalse(this("mac-laptop.tail1234.ts.net"), "another registry host")
@@ -112,13 +109,11 @@ final class ThisMacNamesTests: XCTestCase {
         XCTAssertFalse(AgentHosts.namesThisMac("mac-desktop.tail1234.ts.net", names: ["Mac-Desktop.local"], registryNames: ["Mac-Desktop.local"]))
     }
 
-    func testHostsConfCanGiveAnAliasInAFourthColumn() {
-        let hosts = AgentHosts.parse("a hub mac a.example.net,a2\nb client mac\nc lane windows - not,valid!\n")
-        XCTAssertEqual(hosts.map(\.name), ["a", "b", "c"])
-        XCTAssertEqual(hosts[0].aliases, ["a.example.net", "a2"])
-        XCTAssertEqual(hosts[1].aliases, [])
-        XCTAssertEqual(hosts[2].aliases, [], "a column that is not a valid name is left out")
-        XCTAssertEqual(AgentHosts(hosts: hosts, selfName: "a").selfNames, ["a", "a.example.net", "a2"])
+    func testHostsConfKeepsItsFormat() {
+        let hosts = AgentHosts.parse("a hub mac\nb client mac extra,columns\nc lane windows\n")
+        XCTAssertEqual(hosts, [.init(name: "a", role: .hub, platform: "mac"), .init(name: "b", role: .client, platform: "mac"),
+                               .init(name: "c", role: .lane, platform: "windows")], "a column after the platform names nothing")
+        XCTAssertEqual(AgentHosts(hosts: hosts, selfName: "a").selfNames, ["a"])
     }
 
     // MARK: The stored names
@@ -141,17 +136,14 @@ final class ThisMacNamesTests: XCTestCase {
     }
 
     func testAStoredNameThatIsAnotherRegistryHostIsNotThisMac() {
-        let hosts = AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub, aliases: ["desk.example.net"]),
-                                       .init(name: "mac-laptop", role: .client, aliases: ["lap.example.net", "lap"]),
+        let hosts = AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub), .init(name: "mac-laptop", role: .client),
                                        .init(name: "win-desktop", role: .lane)], selfName: "mac-desktop")
-        let names = AgentHosts.localNames(registry: hosts, names: ["Studio Mac", "mac-laptop", "MAC-LAPTOP.local", "lap.example.net", "LAP",
-                                                                    "win-desktop.tail1234.ts.net", "mac-desktop", "desk.example.net"])
-        XCTAssertEqual(names, ["Studio Mac", "mac-desktop", "desk.example.net"],
-                       "another host's name, alias, or first label is dropped, and this Mac's own are kept")
+        let names = AgentHosts.localNames(registry: hosts, names: ["Studio Mac", "mac-laptop", "MAC-LAPTOP.local", "WIN-DESKTOP",
+                                                                    "win-desktop.tail1234.ts.net", "mac-desktop"])
+        XCTAssertEqual(names, ["Studio Mac", "mac-desktop"], "another host's name or first label is dropped, and this Mac's own is kept")
         // The same set on the other Mac is the mirror.
         let onLaptop = AgentHosts(hosts: hosts.hosts, selfName: "mac-laptop")
-        XCTAssertEqual(AgentHosts.localNames(registry: onLaptop, names: ["mac-desktop", "lap", "Studio Mac"]),
-                       ["Studio Mac", "mac-laptop", "lap", "lap.example.net"])
+        XCTAssertEqual(AgentHosts.localNames(registry: onLaptop, names: ["mac-desktop", "Studio Mac"]), ["Studio Mac", "mac-laptop"])
         XCTAssertEqual(AgentHosts.localNames(registry: nil, names: ["mac-laptop"]), ["mac-laptop"], "with no registry nothing is another host")
     }
 
@@ -159,12 +151,12 @@ final class ThisMacNamesTests: XCTestCase {
 
     /// Each scenario is this Mac's registry name, and what a lane host written as that Mac must and must not be.
     private let scenarios: [(label: String, registry: AgentHosts?, thisMac: [String], elsewhere: [String])] = [
-        ("hub", AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub, aliases: ["desk.example.net"]), .init(name: "mac-laptop", role: .client, aliases: ["lap.example.net"])], selfName: "mac-desktop"),
-         ["mac-desktop", "MAC-DESKTOP", "mac-desktop.tail1234.ts.net", "mac-desktop.local", "desk.example.net", "StudioMac", "studiomac.local"],
-         ["mac-laptop", "mac-laptop.tail1234.ts.net", "lap.example.net", "win-desktop", "mac-desktop.other.example", "desk.other.example"]),
-        ("client", AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub, aliases: ["desk.example.net"]), .init(name: "mac-laptop", role: .client, aliases: ["lap.example.net"])], selfName: "mac-laptop"),
-         ["mac-laptop", "mac-laptop.tail1234.ts.net", "mac-laptop.local", "lap.example.net", "Studio Mac"],
-         ["mac-desktop", "mac-desktop.tail1234.ts.net", "desk.example.net", "mac-laptop.other.example"]),
+        ("hub", AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub), .init(name: "mac-laptop", role: .client)], selfName: "mac-desktop"),
+         ["mac-desktop", "MAC-DESKTOP", "mac-desktop.tail1234.ts.net", "mac-desktop.local", "StudioMac", "studiomac.local"],
+         ["mac-laptop", "mac-laptop.tail1234.ts.net", "win-desktop", "mac-desktop.other.example", "mac-desktop.example.net"]),
+        ("client", AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub), .init(name: "mac-laptop", role: .client)], selfName: "mac-laptop"),
+         ["mac-laptop", "mac-laptop.tail1234.ts.net", "mac-laptop.local", "Studio Mac"],
+         ["mac-desktop", "mac-desktop.tail1234.ts.net", "mac-laptop.other.example"]),
         ("no registry", nil, ["StudioMac", "studiomac.local"], ["mac-desktop", "mac-desktop.tail1234.ts.net", "mac-desktop.local", "mac-laptop"]),
         ("self differs in case", AgentHosts(hosts: [.init(name: "mac-desktop", role: .hub), .init(name: "mac-laptop", role: .client)], selfName: "Mac-Desktop"),
          ["mac-desktop", "MAC-DESKTOP", "mac-desktop.tail1234.ts.net", "mac-desktop.local"], ["mac-laptop", "mac-desktop.other.example"]),
