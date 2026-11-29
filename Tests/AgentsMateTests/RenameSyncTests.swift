@@ -184,6 +184,23 @@ final class RemoteTitleTests: XCTestCase {
         XCTAssertNil(titles.title(sessionID: sid, agent: "codex"), "another agent's table never answers")
     }
 
+    func testNothingInTheRemoteCommandComesFromARecordAndTheWholeScriptIsQuotedOnce() throws {
+        // The text sent to another Mac is this fixed script, quoted as one word; a session id,
+        // a path or a title read from a record or a file is only ever data the script prints.
+        let config = HostSessionsConfiguration(claude: "/opt/it's here/claude", tmux: "/opt/tmux")
+        let script = HostSessions.script(config, marks: marks, statusOnly: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "printf '%s' " + ShellQuote.quote(HostSessions.titlesCommand)]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        let echoed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(echoed, HostSessions.titlesCommand, "the snippet survives quoting byte for byte")
+        XCTAssertTrue(script.contains(ShellQuote.quote(HostSessions.titlesCommand)))
+    }
+
     func testATitleClaudeGeneratedIsNotReadAsOnePersonGave() throws {
         let home = try tempHome()
         let file = home.appendingPathComponent(".claude/projects/-work/\(sid).jsonl")
