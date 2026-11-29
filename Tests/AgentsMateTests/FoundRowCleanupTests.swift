@@ -436,6 +436,22 @@ final class FoundRowCleanupTests: XCTestCase {
         }
     }
 
+    func testAFoundRowsQueuedRenameIsNotCarriedWhenWhereTheOwnerRunsCannotBeConfirmed() async throws {
+        try writeByLane(ownShort)
+        try writeJob(short: ownShort, full: ownFull)
+        let rig = rig()
+        rig.box.list = [session(ownShort, ownFull), session(otherShort, otherFull, name: "Other Work")]
+        await sweep(rig.store)
+        let store = rig.store
+        let foundID = try foundID(store, otherShort)
+        store.rename(foundID, to: "Found row name")
+        store.merge(foundID, into: laneID)
+        let owner = try XCTUnwrap(store.sessions[laneID])
+        XCTAssertEqual(owner.customTitle, "Found row name", "the name is taken as before")
+        XCTAssertNil(owner.titleSync.pending, "but a wrapper row with no registry may be on another Mac, so nothing is queued")
+        XCTAssertNotNil(owner.renameNotice)
+    }
+
     func testAFoundSessionOutsideEveryLanesFolderHasNothingToMergeInto() async throws {
         let rig = rig()
         rig.box.list = [DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Elsewhere", directory: "/w/elsewhere",
