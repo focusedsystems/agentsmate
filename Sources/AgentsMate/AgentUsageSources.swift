@@ -39,12 +39,12 @@ public enum AgentUsageSources {
 
     static func remoteHosts(_ host: String?, fallbackHosts: [String]?, selfNames: Set<String>?,
                             registry: AgentHosts? = AgentHosts.loadCached()) -> [String] {
-        // Compared ignoring case: this Mac's own names came lowercase from a reverse lookup before.
-        let own = Set((selfNames ?? AgentHosts.localNames(registry: registry)).map { $0.lowercased() })
+        let own = selfNames ?? AgentHosts.localNames(registry: registry)
         let named = fallbackHosts ?? registry?.hub.map { [$0.name] } ?? []
         var seen = Set<String>()
         return ([host ?? ""] + named).map { $0.trimmingCharacters(in: .whitespaces) }.filter { name in
-            TmuxLaneSessions.isValidHost(name) && !own.contains(name.lowercased()) && seen.insert(name).inserted
+            TmuxLaneSessions.isValidHost(name)
+                && !AgentHosts.namesThisMac(name, names: own, registryName: registry?.selfName) && seen.insert(name.lowercased()).inserted
         }
     }
 

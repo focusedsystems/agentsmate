@@ -89,34 +89,45 @@ public struct AgentHosts: Equatable, Sendable {
             && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
     }
 
-    /// The names this Mac answers to, from sources that are local to it: the
-    /// kernel's host name and that name without its domain, the Bonjour name
-    /// (`LocalHostName`) with and without `.local`, and the Mac's user-facing
-    /// name (`ComputerName`). The name the hosts registry gives this Mac is
-    /// added by ``localNames(registry:)``.
+    /// The names this Mac answers to, worked out without waiting for anything:
+    /// the kernel's host name and that name without its domain, and the Bonjour
+    /// name (`LocalHostName`) with and without `.local` and the user-facing
+    /// name (`ComputerName`) as the system configuration daemon last gave them
+    /// to this app, which are kept in its defaults. The name the hosts
+    /// registry gives this Mac is added by ``localNames(registry:)``.
     ///
-    /// No name is looked up on the network. An earlier version asked
-    /// `ProcessInfo.hostName`, which reverse-resolves this Mac's addresses and
-    /// waits for the answer with no timeout of its own; it took seconds when a
-    /// resolver did not answer, and the name it returned was whichever reverse
-    /// answer came first (a `.local` name, a tailnet name, an internet
-    /// provider's name), so the set changed from one launch to the next.
+    /// No name is looked up on the network, and nothing here waits. An earlier
+    /// version asked `ProcessInfo.hostName`, which reverse-resolves this Mac's
+    /// addresses and waits for the answer with no timeout of its own; it took
+    /// seconds when a resolver did not answer, and the name it returned was
+    /// whichever reverse answer came first (a `.local` name, a tailnet name, an
+    /// internet provider's name), so the set changed from one launch to the next.
     ///
-    /// Worked out once, on first use, and never changed afterwards, so an
-    /// answer the app has acted on does not flip.
+    /// The set is fixed at first use and never changes during a run. The
+    /// system names are fetched on a background thread and written to the
+    /// defaults for the next launch only, never merged into the set in use:
+    /// the first launch of an app lacks them, and renaming the computer shows
+    /// in the next launch (the kernel name changes at once). The registry name
+    /// is the same in every app, so it is the one name the apps agree on.
     public static let thisMacNames: Set<String> = computeThisMacNames()
 
-    /// How long the system configuration lookups may take before they are
-    /// left out of ``thisMacNames`` for good.
-    static let systemNamesTimeout: TimeInterval = 1
+    /// The defaults key for the system names last fetched.
+    static let systemNamesKey = "agentsmate.thisMac.systemNames"
 
     static func computeThisMacNames(kernelName: () -> String = kernelHostName,
-                                    systemNames: @Sendable @escaping () -> [String] = systemConfigurationNames,
-                                    timeout: TimeInterval = systemNamesTimeout) -> Set<String> {
+                                    defaults: UserDefaults = .standard,
+                                    lookup: @Sendable @escaping () -> [String] = systemConfigurationNames,
+                                    background: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }) -> Set<String> {
+        let stored = defaults.stringArray(forKey: systemNamesKey) ?? []
         var names: Set<String> = []
-        for raw in [kernelName()] + boundedSystemNames(systemNames, timeout: timeout) where !raw.isEmpty {
+        for raw in [kernelName()] + stored where !raw.isEmpty {
             names.insert(raw)
             if let short = raw.split(separator: ".").first { names.insert(String(short)) }
+        }
+        nonisolated(unsafe) let defaults = defaults
+        background {
+            let found = lookup()
+            if !found.isEmpty, found != stored { defaults.set(found, forKey: systemNamesKey) }
         }
         return names
     }
@@ -130,32 +141,13 @@ public struct AgentHosts: Equatable, Sendable {
 
     /// The computer name and the local host name, with `.local`, from the
     /// system configuration daemon. Both come from its store in memory, with
-    /// no network. The calls take no timeout and wait for the daemon's answer.
+    /// no network. The calls take no timeout, so this is only called from a
+    /// background thread.
     @Sendable static func systemConfigurationNames() -> [String] {
         var found: [String] = []
         if let computer = SCDynamicStoreCopyComputerName(nil, nil) as String? { found.append(computer) }
         if let local = SCDynamicStoreCopyLocalHostName(nil) as String? { found.append(local); found.append(local + ".local") }
         return found
-    }
-
-    private final class SystemNamesBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: [String] = []
-        func set(_ names: [String]) { lock.lock(); value = names; lock.unlock() }
-        var names: [String] { lock.lock(); defer { lock.unlock() }; return value }
-    }
-
-    /// Runs the system configuration lookups off the calling thread and waits
-    /// at most `timeout` for them. An answer that comes later is dropped, not
-    /// merged in, so the set never changes after it is first worked out.
-    private static func boundedSystemNames(_ lookup: @Sendable @escaping () -> [String], timeout: TimeInterval) -> [String] {
-        let box = SystemNamesBox()
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            box.set(lookup())
-            done.signal()
-        }
-        return done.wait(timeout: .now() + timeout) == .success ? box.names : []
     }
 
     /// Every name that means this Mac: ``thisMacNames`` and the name the
@@ -164,19 +156,60 @@ public struct AgentHosts: Equatable, Sendable {
         names.union(registry.map { [$0.selfName] } ?? [])
     }
 
-    private static let cacheLock = NSLock()
-    nonisolated(unsafe) private static var cached: (at: Date, registry: AgentHosts?)?
+    /// Whether `host` names this Mac. Every place that asks uses this, so
+    /// they cannot disagree.
+    ///
+    /// A host matches when it is one of `names` (this Mac's own names, and the
+    /// registry's name for it), ignoring case. It also matches when it is a
+    /// fully qualified form of the registry's name: its first label, after any
+    /// `user@`, is the registry name and it has a domain, as in
+    /// `registry-name.tailnet.example.ts.net`. That is the one place the first
+    /// label counts, because the registry name is a name the owner chose for
+    /// this Mac and anything under it is this Mac to every app. It is not
+    /// applied to the kernel or computer names, which are generic: a Mac
+    /// called `MacBook-Pro` must not make someone else's
+    /// `macbook-pro.example.net` this Mac. A host whose first label is another
+    /// registry host's name is that host.
+    public static func namesThisMac(_ host: String?, names: Set<String>, registryName: String?) -> Bool {
+        guard let host, !host.isEmpty else { return false }
+        let lowered = host.lowercased()
+        if names.contains(where: { $0.lowercased() == lowered }) { return true }
+        guard let registryName = registryName?.lowercased(), !registryName.isEmpty else { return false }
+        let bare = LaneRunsOn.bare(lowered)
+        guard bare.contains("."), let first = bare.split(separator: ".").first else { return false }
+        return String(first) == registryName
+    }
 
-    /// The registry in ``defaultDirectory``, read at most once every `maxAge`
-    /// seconds however many callers ask, so a launch that needs it in several
-    /// places reads the two files once, and a registry written while an app
-    /// runs is still seen soon after.
-    public static func loadCached(maxAge: TimeInterval = 2) -> AgentHosts? {
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cached: [URL: (stamp: [Stamp], registry: AgentHosts)] = [:]
+
+    private struct Stamp: Equatable { var modified: Date; var size: Int }
+
+    private static func stamp(_ url: URL) -> Stamp? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate, let size = values.fileSize else { return nil }
+        return Stamp(modified: modified, size: size)
+    }
+
+    /// The registry in `directory`, read from the two files only when one of
+    /// them has changed since the last read, so a launch that needs it in
+    /// several places reads them once and a registry written, or a `self`
+    /// changed, while an app runs is seen on the next ask. A missing registry
+    /// is not remembered.
+    public static func loadCached(from directory: URL = defaultDirectory) -> AgentHosts? {
+        let stamps = ["hosts.conf", "self"].map { stamp(directory.appendingPathComponent($0)) }
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if let cached, Date().timeIntervalSince(cached.at) < maxAge { return cached.registry }
-        let registry = load()
-        cached = (Date(), registry)
+        guard let known = stamps.compactMap({ $0 }) as [Stamp]?, known.count == 2 else {
+            cached[directory] = nil
+            return nil
+        }
+        if let hit = cached[directory], hit.stamp == known { return hit.registry }
+        guard let registry = load(from: directory) else {
+            cached[directory] = nil
+            return nil
+        }
+        cached[directory] = (known, registry)
         return registry
     }
 

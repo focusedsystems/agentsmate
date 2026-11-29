@@ -2935,8 +2935,8 @@ public final class AgentLaneStore: ObservableObject {
     /// the hosts registry gives it.
     func isThisMac(_ host: String?) -> Bool {
         guard let host, !host.isEmpty else { return true }
-        let names = AgentHosts.thisMacNames.union(liveSelfName.map { [$0] } ?? []).map { $0.lowercased() }
-        return names.contains(host.lowercased())
+        return AgentHosts.namesThisMac(host, names: AgentHosts.thisMacNames.union(liveSelfName.map { [$0] } ?? []),
+                                       registryName: liveSelfName)
     }
 
     /// Whether a duplicate of a lane can work. A Claude background session
