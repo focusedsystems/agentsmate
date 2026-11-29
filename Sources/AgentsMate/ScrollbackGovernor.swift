@@ -36,6 +36,8 @@ final class ScrollbackGovernor {
     private(set) var capacity = 500
     /// How many times the capacity has been changed, which rebuilds SwiftTerm's line list.
     private(set) var rebuilds = 0
+    /// How many times the capacity was set below the limit, which is the path that could cut history.
+    private(set) var cuts = 0
     private var adopted = false
     /// Whether a resize is under way that `willResize` or `willChangeFont` made room for.
     private var cut = false
@@ -145,6 +147,7 @@ final class ScrollbackGovernor {
         terminal.changeHistorySize(lines)
         capacity = lines
         rebuilds += 1
+        if lines < limit { cuts += 1 }
     }
 
     // MARK: Counting

@@ -502,21 +502,21 @@ final class ScrollbackGovernorTests: XCTestCase {
     private func randomOutput(_ rng: inout SplitMix64, serial: Int) -> String {
         var s = ""
         for _ in 0..<Int.random(in: 1...6, using: &rng) {
-            switch Int.random(in: 0..<40, using: &rng) {
-            case 0...17:
+            switch Int.random(in: 0..<200, using: &rng) {
+            case 0..<90:
                 for _ in 0..<Int.random(in: 20...200, using: &rng) {
                     let width = Int.random(in: 0...230, using: &rng)
                     s += "\u{1B}[3\(Int.random(in: 0...7, using: &rng))m\(serial) " + String(repeating: "abcdefghij", count: width / 10 + 1).prefix(width) + "\u{1B}[0m\r\n"
                 }
-            case 18...21: s += String(repeating: "\n", count: Int.random(in: 1...400, using: &rng))
-            case 22, 23: s += "x\u{1B}[\(Int.random(in: 1...99999, using: &rng))b\r\n"
-            case 24, 25: s += "\u{1B}[?1049h"
-            case 26, 27: s += "\u{1B}[?1049l"
-            case 28, 29: s += "\u{1B}[\(Int.random(in: 1...10, using: &rng));\(Int.random(in: 11...30, using: &rng))r" + String(repeating: "r\r\n", count: Int.random(in: 1...60, using: &rng)) + "\u{1B}[r"
-            case 30, 31: s += String(repeating: "\u{1B}M", count: Int.random(in: 1...40, using: &rng)) + "\u{1B}[\(Int.random(in: 1...9, using: &rng))L\u{1B}[\(Int.random(in: 1...9, using: &rng))M"
-            case 32...34: s += "日本語の行\t\t複数\r\n" + String(repeating: "wide 絵文字 \u{1F600}\r\n", count: Int.random(in: 1...40, using: &rng))
-            case 35: s += "\u{1B}[2J\u{1B}[H"
-            case 36: s += "\u{1B}[3J"
+            case 90..<110: s += String(repeating: "\n", count: Int.random(in: 1...400, using: &rng))
+            case 110..<120: s += "x\u{1B}[\(Int.random(in: 1...99999, using: &rng))b\r\n"
+            case 120..<128: s += "\u{1B}[?1049h"
+            case 128..<136: s += "\u{1B}[?1049l"
+            case 136..<144: s += "\u{1B}[\(Int.random(in: 1...10, using: &rng));\(Int.random(in: 11...30, using: &rng))r" + String(repeating: "r\r\n", count: Int.random(in: 1...60, using: &rng)) + "\u{1B}[r"
+            case 144..<152: s += String(repeating: "\u{1B}M", count: Int.random(in: 1...40, using: &rng)) + "\u{1B}[\(Int.random(in: 1...9, using: &rng))L\u{1B}[\(Int.random(in: 1...9, using: &rng))M"
+            case 152..<170: s += "日本語の行\t\t複数\r\n" + String(repeating: "wide 絵文字 \u{1F600}\r\n", count: Int.random(in: 1...40, using: &rng))
+            case 170: s += "\u{1B}[2J\u{1B}[H"
+            case 171: s += "\u{1B}[3J"
             default: s += "\u{1B}[\(Int.random(in: 1...20, using: &rng));\(Int.random(in: 1...60, using: &rng))H" + "cursor\r\n"
             }
         }
@@ -526,13 +526,29 @@ final class ScrollbackGovernorTests: XCTestCase {
     private func text(of view: AgentTerminalView, _ kind: Terminal.BufferKind) -> Data { view.getTerminal().getBufferAsData(kind: kind) }
 
     func testRandomResizesFontChangesScreenSwitchesAndOutputLeaveTheSameLines() {
+        randomComparison(limit: 500, steps: 100, wideHistory: false)
+    }
+
+    /// The limit is far above the headroom, so a resize cuts the capacity well below it, and the
+    /// run takes the lane through a third of the limit, all of it, and the list wrapping.
+    func testRandomRunWhereTheCapacityIsCutBelowTheLimitLeavesTheSameLines() {
+        randomComparison(limit: 4000, steps: 130, wideHistory: true)
+    }
+
+    private func randomComparison(limit: Int, steps: Int, wideHistory: Bool) {
         var rng = SplitMix64(state: UInt64(ProcessInfo.processInfo.environment["SCROLLBACK_SEED"] ?? "") ?? 20_261_128)
-        let p = pair(limit: 500, size: NSSize(width: 800, height: 420))
+        let p = pair(limit: limit, size: NSSize(width: 800, height: 420))
         let both = [p.plain, p.governed]
         let faces: [(String?, CGFloat)] = [(nil, 12), (nil, 9), ("Menlo", 14), ("Courier", 11), (nil, 16), ("Menlo", 8)]
         var mostLines = 0, wrapped = false, altSteps = 0, bytes = 0
-        for step in 0..<150 {
-            let what = Int.random(in: 0..<10, using: &rng)
+        var columnChangesInBand = 0, columnChangesWhenFull = 0
+        let cutsAtStart = p.governed.scrollback.cuts
+        for step in 0..<steps {
+            let heldBefore = p.governed.getTerminal().normalBuffer.lines.count
+            let colsBefore = p.governed.getTerminal().cols
+            // Until the history is a third of the limit, mostly output; after, anything.
+            var what = Int.random(in: 0..<10, using: &rng)
+            if wideHistory, heldBefore < limit / 3, what < 4, Int.random(in: 0..<5, using: &rng) != 0 { what = 9 }
             var label = "step \(step)"
             switch what {
             case 0, 1:
@@ -556,6 +572,10 @@ final class ScrollbackGovernorTests: XCTestCase {
                 feed(both, out, chunk: chunk)
             }
             let a = p.plain.getTerminal(), b = p.governed.getTerminal()
+            if what <= 3, b.cols != colsBefore {
+                if heldBefore >= limit / 3 { columnChangesInBand += 1 }
+                if heldBefore >= limit { columnChangesWhenFull += 1 }
+            }
             mostLines = max(mostLines, b.normalBuffer.lines.count)
             wrapped = wrapped || b.normalBuffer.linesTop > 0
             if b.isCurrentBufferAlternate { altSteps += 1 }
@@ -565,14 +585,21 @@ final class ScrollbackGovernorTests: XCTestCase {
             XCTAssertEqual(a.isCurrentBufferAlternate, b.isCurrentBufferAlternate, "\(label): screen")
             XCTAssertTrue(text(of: p.plain, .normal) == text(of: p.governed, .normal), "\(label): normal text differs")
             XCTAssertTrue(text(of: p.plain, .active) == text(of: p.governed, .active), "\(label): visible text differs")
-            if step % 10 == 9 { assertSame(p, label) }
-            if (testRun?.failureCount ?? 0) > 0 { break }
+            if step % (wideHistory ? 40 : 10) == (wideHistory ? 39 : 9) { assertSame(p, label) }
+            if (testRun?.failureCount ?? 0) > 0 { print("random run stopped at \(label)"); break }
         }
         assertSame(p, "end of the random run")
-        print("random run: \(bytes) bytes, most lines held \(mostLines), wrapped \(wrapped), steps on the alternate screen \(altSteps)")
-        XCTAssertGreaterThanOrEqual(mostLines, 500, "the run fills the history")
+        let cuts = p.governed.scrollback.cuts - cutsAtStart
+        print("random run (limit \(limit)): \(bytes) bytes, most lines held \(mostLines), wrapped \(wrapped), alternate-screen steps \(altSteps), capacity cut below the limit \(cuts) times, column changes with a third of the limit held \(columnChangesInBand), with it full \(columnChangesWhenFull)")
+        XCTAssertGreaterThanOrEqual(mostLines, limit, "the run fills the history")
         XCTAssertTrue(wrapped, "the circular list wraps during the run")
         XCTAssertGreaterThan(altSteps, 10)
+        if wideHistory {
+            XCTAssertGreaterThan(cuts, 0, "the path that cuts the capacity below the limit ran")
+            XCTAssertGreaterThanOrEqual(cuts, 3)
+            XCTAssertGreaterThanOrEqual(columnChangesInBand, 5, "columns changed while the lane held a third of its limit or more")
+            XCTAssertGreaterThanOrEqual(columnChangesWhenFull, 1)
+        }
     }
 
     // MARK: Full lanes, wrapped lists, tall changes, memory handed back
