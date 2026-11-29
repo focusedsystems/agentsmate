@@ -361,7 +361,12 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertFalse(SSHOpenLaneTransport(hub: "-oProxyCommand=x", appID: "a").isUsable)
         XCTAssertFalse(SSHOpenLaneTransport(hub: "hub", appID: "a b;rm").isUsable)
         XCTAssertThrowsError(try SSHOpenLaneTransport(hub: "hub;x", appID: "a").read())
-        XCTAssertEqual(t.arguments("x").prefix(4), ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+        let args = t.arguments("x")
+        for needle in ["ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "ControlMaster=no", "ControlPath=none",
+                       "PermitLocalCommand=no", "RemoteCommand=none", "BatchMode=yes", "ConnectTimeout=5"] {
+            XCTAssertTrue(args.contains(needle), needle)
+        }
+        XCTAssertTrue(args.contains("-a") && args.contains("-x"))
         XCTAssertEqual(t.arguments("x").suffix(3), ["--", "hub-mac", "x"])
     }
 

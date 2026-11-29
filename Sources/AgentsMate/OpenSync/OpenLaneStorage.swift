@@ -5,6 +5,27 @@ import CryptoKit
 import Darwin
 #endif
 
+/// The ssh options every automatic connection carries, so nothing in the
+/// person's ssh configuration can add forwarding, a shared connection, a
+/// command or variables to a connection nobody asked for.
+///
+/// `ControlMaster=no` and `ControlPath=none` stop it joining a connection
+/// that was opened with forwarding, at the cost of a new handshake each time
+/// (about 0.3 s against 0.17 s on a shared connection). `ProxyJump` is not
+/// removed: an alias may need it to be reached at all, and a jump host
+/// forwards nothing of its own. `SendEnv` cannot be cleared from the command
+/// line (the first value read wins, and the system file's `LANG` and `LC_*`
+/// come after it), so those two locale variables are still sent.
+public enum AutomaticSSH {
+    public static let options: [String] = [
+        "-a", "-x",
+        "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ForwardX11Trusted=no", "-o", "ClearAllForwardings=yes",
+        "-o", "ControlMaster=no", "-o", "ControlPath=none",
+        "-o", "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o", "SendEnv=-*",
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+    ]
+}
+
 /// Where an app's open set is kept on the hub, one versioned file per app,
 /// beside (never inside) the lane list, so `lanes.json` and the restore
 /// script are untouched.
@@ -138,7 +159,7 @@ public struct SSHOpenLaneTransport: OpenLaneTransport {
         return SHA256Hex.digest(data)
     }
 
-    func arguments(_ remote: String) -> [String] { ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", hub, remote] }
+    func arguments(_ remote: String) -> [String] { AutomaticSSH.options + ["--", hub, remote] }
 
     public func read() throws -> Data? {
         guard isUsable else { throw OpenLaneStorageError(message: "not a usable hub or app id") }
