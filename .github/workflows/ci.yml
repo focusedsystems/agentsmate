@@ -29,6 +29,16 @@ jobs:
       - name: Select newest Xcode 27
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
 
+      - name: Report the runner (temporary)
+        run: |
+          set +e
+          uname -a; sw_vers; whoami; echo "PATH=$PATH"
+          for c in tmux brew python3 script git; do printf '%s: ' "$c"; command -v "$c" || echo "not found"; done
+          command -v brew >/dev/null && { brew --version | head -1; brew list --versions tmux || echo "tmux not installed by brew"; brew info tmux 2>/dev/null | head -3; }
+          command -v tmux >/dev/null && tmux -V
+          /usr/bin/script -q /dev/null /bin/sh -c 'test -t 0 && test -t 1' </dev/null; echo "pty through script: exit $?"
+          ls -ld /private/tmp /tmp 2>&1 | head -3; echo "TERM=${TERM-unset}"
+
       - name: Build
         run: |
           swift build -c release
