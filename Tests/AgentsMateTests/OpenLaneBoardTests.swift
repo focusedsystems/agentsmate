@@ -103,6 +103,16 @@ final class OpenLaneBoardTests: XCTestCase {
         XCTAssertEqual(try OpenLaneBoard.decode(board.encoded()).lane(laneKey("x"))?.session, good)
     }
 
+    func testDimensionsAreOneToAThousandAndARevisionAtTheLimitWritesNothing() {
+        for bad in [Int.max, Int.min, 1001, 0, -1] { XCTAssertNil(OpenLaneBoard.SessionRecord.dimension(bad), "\(bad)") }
+        XCTAssertEqual(OpenLaneBoard.SessionRecord.dimension(1), 1); XCTAssertEqual(OpenLaneBoard.SessionRecord.dimension(1000), 1000)
+        XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$1", created: 1, serverPID: 5, serverStart: 1, columns: Int.max))
+        XCTAssertNil(OpenLaneBoard.SessionRecord(id: "$1", created: 1, serverPID: 5, serverStart: 1, rows: -4))
+        var b = OpenLaneBoard(revision: OpenLaneBoard.maximumRevision)
+        XCTAssertFalse(b.replay([.init(.open, laneKey("x"))]), "no wrap, no number a file may not hold")
+        XCTAssertTrue(b.openKeys.isEmpty)
+    }
+
     func testIdentifyChangesTheRecordWithoutChangingTheLanesNumber() {
         var b = OpenLaneBoard()
         b.replay([.init(.open, laneKey("x"))])

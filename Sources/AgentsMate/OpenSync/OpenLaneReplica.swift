@@ -34,7 +34,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
     }
 
     private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil) {
-        lastActionID += 1
+        lastActionID &+= 1
         queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session))
     }
 
@@ -123,7 +123,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
         if spent {
             for action in carried where action.kind == .open && !kept.contains(action.id) {
                 if let held = board.lane(action.key) {
-                    lastActionID += 1
+                    lastActionID &+= 1
                     remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID))
                 }
             }
