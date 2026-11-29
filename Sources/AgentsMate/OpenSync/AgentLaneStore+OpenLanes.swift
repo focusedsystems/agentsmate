@@ -25,17 +25,26 @@ extension AgentLaneStore: OpenLaneHost {
     /// them: they read the same registry's hub, run in place on it and go over ssh from any other Mac.
     static let hubDefaultingWrappers: Set<String> = ["claude-remote", "codex-remote"]
 
-    /// The Mac a lane's session really runs on, or nil when that is not known for certain, and then the lane is not shared.
-    /// - A host the lane names is where its wrapper is told to run it.
-    /// - With none named, on the hub a lane's tmux is on the hub; on any other Mac it is only where the lane's
-    ///   wrapper is known to default to the hub. Any other command, and a Claude background lane, might run on
-    ///   this Mac, and another Mac must not attach a same-named session on the hub.
+    /// The Mac a lane's session really runs on, which is what the key names.
+    /// - A host the lane names is where its wrapper is told to run it (a name that is this Mac's own is this Mac).
+    /// - With none named, a tmux lane under a wrapper that defaults to the hub runs on the hub, from either Mac.
+    /// - With none named, any other lane runs on this Mac: a Claude background lane runs `claude` here (the backend
+    ///   sends a lane to another Mac only by its host), and a tmux lane's session is in this Mac's tmux, which is what
+    ///   its discovery is configured to list. On the hub that is the hub.
+    /// The other Mac's attach checks the session on the Mac the key names before connecting, so a wrong guess finds no
+    /// such session there and attaches nothing. Lanes with no session identity (shells) have no key at all.
     private func openLaneHost(of lane: AgentLane, kind: String, hub: String) -> String? {
-        if let named = lane.host, !named.isEmpty { return named }
-        if agentHosts?.isHub == true { return hub }
-        guard kind == "tmux", let command = (sessions[lane.id]?.backend as? CommandLaneBackend)?.command else { return nil }
-        let program = command.split(separator: " ", omittingEmptySubsequences: true).first.map { ($0 as NSString).lastPathComponent }
-        return program.map(Self.hubDefaultingWrappers.contains) == true ? hub : nil
+        let backend = sessions[lane.id]?.backend
+        let isThisMac: (String) -> Bool = { name in
+            (backend as? ClaudeBackgroundLaneBackend).map { !$0.isRemote(name) } ?? AgentHosts.thisMacNames.contains(name.lowercased())
+        }
+        guard let own = agentHosts?.selfName else { return nil }
+        if let named = lane.host, !named.isEmpty { return isThisMac(named) ? own : named }
+        if kind == "tmux", let command = (backend as? CommandLaneBackend)?.command {
+            let program = command.split(separator: " ", omittingEmptySubsequences: true).first.map { ($0 as NSString).lastPathComponent }
+            if program.map(Self.hubDefaultingWrappers.contains) == true { return hub }
+        }
+        return own
     }
 
     public func openLaneKey(forLane id: String) -> OpenLaneKey? {

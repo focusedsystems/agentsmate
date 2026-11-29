@@ -144,3 +144,22 @@ already do to the session, with these differences only:
   attach can be opened again by it.
 
 Beyond doing it without a click, there is nothing a click does not do.
+
+## Which lanes are shared, and which Mac a key names
+
+A lane's key names the Mac its session runs on. The other Mac checks the session on that Mac before it connects, so a key that names a Mac with no such session attaches nothing.
+
+| Lane | On the hub | On another Mac |
+| --- | --- | --- |
+| tmux lane under `claude-remote` or `codex-remote`, no host named | shared, keyed to the hub | shared, keyed to the hub (the wrapper runs it there) |
+| tmux lane under any other command, no host named | shared, keyed to the hub | shared, keyed to this Mac (its tmux is this Mac's) |
+| tmux lane with a host named | shared, keyed to that host | shared, keyed to that host |
+| Claude background lane, no host or this Mac's own name | shared, keyed to the hub | shared, keyed to this Mac (the backend runs `claude` here) |
+| Claude background lane with another host named | shared, keyed to that host | shared, keyed to that host |
+| plain shell, and any lane with no session id or name | not shared | not shared |
+
+A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. A host the lane names that is this Mac's own name, in any case, is this Mac. Automatic connection stays limited to the kinds the package switch lists, and `claude-bg` is not one of them.
+
+## A session stopped from the dashboard
+
+Stop in the dashboard ends a session from another process, which has no replica and writes nothing to the open set. The lane stays listed until the other Mac's check finds the session not running, and nothing attaches to it meanwhile, because every automatic attach checks the session on the Mac the key names first.

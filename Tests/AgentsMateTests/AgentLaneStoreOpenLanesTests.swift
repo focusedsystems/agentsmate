@@ -33,15 +33,34 @@ final class AgentLaneStoreOpenLanesTests: XCTestCase {
         XCTAssertNil(store.openLaneKey(forLane: "a"), "without a registry no host is confirmed")
     }
 
-    /// A lane with no host runs where its wrapper puts it: the hub for the wrappers that default to it, and on the hub
-    /// itself anything local. Anywhere else it may run on this Mac, so it has no key and is never shared.
-    func testALaneWithNoHostIsKeyedToTheHubOnlyWhenThatIsWhereItReallyRuns() {
-        XCTAssertNil(store.openLaneKey(forLane: "w"), "an unknown wrapper on a non-hub Mac may run here")
+    /// What the key names is the Mac the session runs on. A lane with no host under a hub-defaulting wrapper is the hub's
+    /// from either Mac; any other lane is on this Mac, which on the hub is the hub. A shell has no session, so no key.
+    func testALaneIsKeyedToTheMacItsSessionRunsOn() {
+        XCTAssertEqual(store.openLaneKey(forLane: "a")?.host, "hub-mac", "a hub-defaulting wrapper, from the laptop")
+        XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "laptop", "another wrapper's tmux is this Mac's")
+        XCTAssertNil(store.openLaneKey(forLane: "s"), "a shell has no session identity")
         store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "hub-mac"))
-        XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "hub-mac", "on the hub it is the hub's")
+        XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "hub-mac")
         XCTAssertEqual(store.openLaneKey(forLane: "a")?.host, "hub-mac")
         store.setHost("w", to: "laptop", reattach: false)
         XCTAssertEqual(store.openLaneKey(forLane: "w")?.host, "laptop", "a named host is where it is told to run")
+    }
+
+    /// A Claude background lane with no host runs `claude` on this Mac, so on the laptop it is the laptop's and never the hub's.
+    func testAClaudeBackgroundLaneWithNoHostIsKeyedToThisMac() {
+        var backend = ClaudeBackgroundLaneBackend(id: "claude-bg", displayName: "Claude (background)")
+        backend.localHostNames = ["laptop"]
+        let s = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
+                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-bg-\(UUID().uuidString)")!)
+        s.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
+        var lane = AgentLane(id: "g", title: "G", directory: URL(fileURLWithPath: "/w/g"), backendID: "claude-bg", isClosable: true)
+        lane.agentSessionID = "abc12345"
+        s.add(lane, open: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "g")?.host, "laptop")
+        s.setHost("g", to: "build-mac", reattach: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "g")?.host, "build-mac")
+        s.setHost("g", to: "LAPTOP", reattach: false)
+        XCTAssertEqual(s.openLaneKey(forLane: "g")?.host, "laptop", "this Mac's own name, in any case, is this Mac")
     }
 
     func testRowsCarryTheKeyAndWhetherTheTerminalIsAttached() {

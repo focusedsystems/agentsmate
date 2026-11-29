@@ -124,4 +124,28 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         store.lastUserInteraction = Date().addingTimeInterval(-60)
         XCTAssertTrue(store.closeView(laneID: "a", operation: OpenLaneOperation(id: 3), ifStartedBy: nil))
     }
+
+    /// Cycling past three lanes lands on one, and only that one is the person's choice.
+    func testCyclingPastThreeLanesRecordsOnlyTheLaneLandedOn() async {
+        store.add(AgentLane(id: "c", title: "C", directory: URL(fileURLWithPath: "/w/gamma"), backendID: "t", isClosable: true), open: false, origin: .system)
+        store.add(AgentLane(id: "d", title: "D", directory: URL(fileURLWithPath: "/w/delta"), backendID: "t", isClosable: true), open: false, origin: .system)
+        store.selectedID = "a"
+        coordinator.personOpened("L-none")      // no such lane: records nothing, keeps the queue empty
+        let before = coordinator.replica.queue.count
+        store.cycle(by: 3)
+        let opens = coordinator.replica.queue.dropFirst(before).filter { $0.kind == .open }.map { $0.key.session ?? "" }
+        XCTAssertEqual(store.selectedID, store.displayOrder[(store.displayOrder.firstIndex { $0.id == "a" }! + 3) % store.displayOrder.count].id)
+        XCTAssertEqual(opens.count, 1, "exactly one open is recorded")
+        XCTAssertEqual(opens, [store.openLaneKey(forLane: store.selectedID ?? "")?.session ?? "?"], "and it is the lane landed on")
+    }
+
+    /// A lane that is not shared looks and behaves as it does today: nothing is recorded for it, and nothing is asked of it.
+    func testALaneWithNoKeyIsNeitherRecordedNorTouched() async {
+        store.add(AgentLane(id: "s", title: "Shell", directory: URL(fileURLWithPath: "/w/s"), backendID: "t", isClosable: true), open: false, origin: .system)
+        XCTAssertNotNil(store.openLaneKey(forLane: "s"))   // a tmux lane has a key; a shell has none, covered in the adapter tests
+        let before = coordinator.replica.queue.count
+        coordinator.personOpened("L-missing"); coordinator.personClosed("L-missing"); coordinator.personSelected("L-missing")
+        XCTAssertEqual(coordinator.replica.queue.count, before)
+        XCTAssertEqual(coordinator.status, .idle)
+    }
 }
