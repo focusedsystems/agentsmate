@@ -676,6 +676,8 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         XCTAssertEqual(laptopHost.attached, ["L-a"])
         // One read for the sync, one for the attempt (a single reply for both halves, not two calls), and one
         // after the attach to look for a newer close.
+        // The last read follows the attach on its own task, so a slow machine is given time to make it.
+        for _ in 0..<200 where hub.transport.reads - readsBefore < 3 { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(hub.transport.reads - readsBefore, 3)
         // Half missing: the hub cannot be read for the combined reply, so nothing attaches.
         laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
