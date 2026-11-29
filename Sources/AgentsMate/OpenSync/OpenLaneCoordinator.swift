@@ -107,7 +107,9 @@ public final class OpenLaneCoordinator {
     public private(set) var echoesIgnored = 0
     public private(set) var skippedAsStale = 0
 
-    private struct Authorisation { var key: OpenLaneKey; var n: UInt64 }
+    private struct Authorisation { var key: OpenLaneKey; var n: UInt64; var openID: String }
+    /// Names one open of a lane: its token when it has one, which a reused number cannot imitate.
+    static func openID(_ lane: OpenLaneBoard.Lane) -> String { lane.token ?? "n\(lane.n)" }
     private weak var host: (any OpenLaneHost)?
     private let runner: AttachRunner
     private let probe: any SessionProbe
@@ -130,8 +132,8 @@ public final class OpenLaneCoordinator {
     private var rerun = false
     /// A hub file was found replaced outside a sync: the next sync must read it, whatever the backoff says.
     private var needsResync = false
-    /// For each lane, the open (by its change number) that has been connected once already this run.
-    private var connectedOnce: [String: UInt64] = [:]
+    /// For each lane, the open (by the lane's token, else its number) that has been connected once already this run.
+    private var connectedOnce: [String: String] = [:]
     private var syncTask: Task<Void, Never>?
     private var lastSyncOK: Date?
     private var authorised: [String: Authorisation] = [:]
@@ -329,9 +331,10 @@ public final class OpenLaneCoordinator {
         status = .syncing
         let snapshot = replica, time = now(), carried = replica.queue
         let roundCache: (any OpenLaneCache)? = gate?.cache()
-        // What the person has open here, for the engine to add on first contact and again if the file is replaced or gone.
-        // A view the sync itself attached is not the person's action, so it is never published back.
-        let seed = host?.openLaneRows().filter { $0.isAttached && !$0.startedBySync }.compactMap(\.key) ?? []
+        // What the person opened here and still has open, for the engine to add on first contact and again if the file is
+        // replaced or gone. A restored view, a sync's attach or an automatic open is not the person's action.
+        let mine = replica.openedByPerson
+        let seed = host?.openLaneRows().filter { $0.isAttached && ($0.key.map { mine.contains($0.canonical) } ?? false) }.compactMap(\.key) ?? []
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let flag = self.sharing
@@ -417,8 +420,8 @@ public final class OpenLaneCoordinator {
                 if let known = authorised[id], known.n != lane.n { scheduler.forget(id) }
                 // A lane connects once for each open of it. A view that has since ended (an exit, a detach, a dropped ssh,
                 // the session ending) is never attached again by itself: it shows click-to-connect, as it does today.
-                if connectedOnce[id] == lane.n { continue }
-                authorised[id] = Authorisation(key: key, n: lane.n)
+                if connectedOnce[id] == Self.openID(lane) { continue }
+                authorised[id] = Authorisation(key: key, n: lane.n, openID: Self.openID(lane))
                 wanted.append(id)
                 if key == planned.selection?.key { selectedLane = id }
             case .select(let id, let key):
@@ -542,7 +545,7 @@ public final class OpenLaneCoordinator {
             guard host.startAttach(laneID: attempt.id, line: line, size: AttachOnly.windowSize(identity: identity, recorded: recorded),
                                    operation: operation) else { return .failed }
             launched[attempt.id] = (attempt, operation, auth.n)
-            connectedOnce[attempt.id] = auth.n
+            connectedOnce[attempt.id] = auth.openID
             knownIdentity[attempt.id] = identity
             checkAfterAttach(laneID: attempt.id, key: auth.key, n: auth.n, operation: operation)
             return .attached
