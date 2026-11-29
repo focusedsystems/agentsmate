@@ -83,6 +83,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
     public private(set) var colorScheme: TerminalColorScheme?
     private var appAppearanceObservation: NSKeyValueObservation?
     private var inputMonitor: Any?
+    let scrollback = ScrollbackGovernor()
 
     open override func dataReceived(slice: ArraySlice<UInt8>) {
         let requests = colorRequests.scan(slice)
@@ -96,7 +97,9 @@ open class AgentTerminalView: LocalProcessTerminalView {
             super.hideCursor(source: getTerminal())
             caretShown = false
         }
+        scrollback.willFeed(bytes: slice.count, to: getTerminal())
         super.dataReceived(slice: slice)
+        scrollback.didFeed(to: getTerminal())
         for request in requests { handleColorRequest(request) }
         scheduleCaretReveal()
         onOutput?()
@@ -494,6 +497,28 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// the initialisers; safe to call again.
     func routeSwiftTermLinks() {
         terminalDelegate = linkDelegate
+        scrollback.adopt(getTerminal())
+    }
+
+    /// The most history lines this terminal keeps. The memory behind them is
+    /// taken as output arrives rather than at once; see ``ScrollbackGovernor``.
+    public func setScrollbackLimit(_ lines: Int) {
+        scrollback.setLimit(lines, on: getTerminal())
+    }
+
+    /// Change the text size or face, first making room for the lines a larger
+    /// size rewraps into.
+    public func setLaneFont(_ newFont: NSFont) {
+        scrollback.willChangeFont(from: font, to: newFont, terminal: getTerminal())
+        font = newFont
+        scrollback.didResize(getTerminal())
+    }
+
+    open override func setFrameSize(_ newSize: NSSize) {
+        let old = frame.size
+        scrollback.willResize(from: old, to: newSize, terminal: getTerminal())
+        super.setFrameSize(newSize)
+        scrollback.didResize(getTerminal())
     }
 
     public override init(frame: NSRect) {

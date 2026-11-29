@@ -3736,7 +3736,7 @@ public final class AgentLaneStore: ObservableObject {
 
     private func applyFont() {
         let font = self.font
-        for session in sessions.values where session.isStarted { session.view.font = font }
+        for session in sessions.values where session.isStarted { session.view.setLaneFont(font) }
     }
 
     public func detachAll() { sessions.values.forEach { $0.detach() } }
