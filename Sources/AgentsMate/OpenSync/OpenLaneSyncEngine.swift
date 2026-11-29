@@ -68,6 +68,11 @@ public final class OpenLaneCacheGate: @unchecked Sendable {
         }
     }
 
+    /// Sharing was turned off: from here no save made under an earlier generation lands. No I/O, so it can run on the main
+    /// actor; what is saved next (the cleared snapshot) is a save of the new generation.
+    @discardableResult
+    public func advance() -> UInt64 { lock.withLock { generation &+= 1; return generation } }
+
     /// Sharing was turned off: from here no round started earlier saves, and `cleared` is what stays.
     @discardableResult
     public func disable(saving cleared: OpenLaneSnapshot?) throws -> UInt64 {
@@ -142,7 +147,9 @@ public struct OpenLaneSyncEngine: Sendable {
 
     /// `seed` runs on this Mac's first contact with the hub, and again if the file has gone missing,
     /// and may only add opens.
-    public func sync(_ replica: inout OpenLaneReplica, now: Date, seed: ((inout OpenLaneReplica) -> Void)? = nil, canWrite: (@Sendable () -> Bool)? = nil) -> Outcome {
+    public func sync(_ replica: inout OpenLaneReplica, now: Date, seed: ((inout OpenLaneReplica) -> Void)? = nil, canWrite: (@Sendable () -> Bool)? = nil,
+                     cache roundCache: (any OpenLaneCache)? = nil) -> Outcome {
+        let cache = roundCache ?? self.cache
         var seeded = false
         let firstContact = !replica.contacted
         for _ in 0..<maximumAttempts {
@@ -157,7 +164,7 @@ public struct OpenLaneSyncEngine: Sendable {
                 if replica.isReplacement(by: hub) { replica.hubWasReplaced() }
                 if hub.isNewerThanKnown {
                     replica.absorb(hub)
-                    save(replica)
+                    save(replica, to: cache)
                     return .readOnly
                 }
             } else if replica.contacted, !replica.confirmed.isEmpty || replica.board.revision > 0 {
@@ -182,7 +189,7 @@ public struct OpenLaneSyncEngine: Sendable {
             let changed = next.replay(replica.queue)
             if !changed {
                 if raw != nil { replica.confirm(written: hub) } else { replica.contactedWithoutFile() }
-                save(replica)
+                save(replica, to: cache)
                 return .synced(wrote: false)
             }
             let bytes: Data
@@ -192,12 +199,12 @@ public struct OpenLaneSyncEngine: Sendable {
             do {
                 if try transport.write(bytes, replacing: raw) {
                     replica.confirm(written: next)
-                    save(replica)
+                    save(replica, to: cache)
                     return .synced(wrote: true)
                 }
             } catch { return .offline("\(error)") }
         }
-        save(replica)
+        save(replica, to: cache)
         return .contended
     }
 
@@ -205,8 +212,8 @@ public struct OpenLaneSyncEngine: Sendable {
     /// SIGKILL a second later still leaves the change to publish.
     public func persist(_ replica: OpenLaneReplica) { save(replica) }
 
-    private func save(_ replica: OpenLaneReplica) {
-        try? cache?.save(OpenLaneSnapshot(replica))
+    private func save(_ replica: OpenLaneReplica, to cache: (any OpenLaneCache)? = nil) {
+        try? (cache ?? self.cache)?.save(OpenLaneSnapshot(replica))
     }
 }
 
