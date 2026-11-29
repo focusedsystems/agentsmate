@@ -31,8 +31,11 @@ public enum AgentSessionStop {
 
     /// A tmux session name that is safe to hand to tmux as `=name`.
     public static func isValidTmuxName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= 128 && !name.hasPrefix("-")
-            && !name.contains(where: { $0 == ":" || $0 == "." || $0 == "'" || $0.isNewline })
+        // By scalar, so a combining mark cannot hide any of them.
+        !name.isEmpty && name.count <= 128 && name.unicodeScalars.first != "-"
+            && !name.unicodeScalars.contains {
+                $0 == ":" || $0 == "." || $0 == "'" || CharacterSet.newlines.contains($0)
+            }
     }
 
     /// The script that stops `target` and exits 0 only once it has ended.
