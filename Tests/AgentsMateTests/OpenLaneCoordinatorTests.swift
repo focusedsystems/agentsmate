@@ -99,18 +99,16 @@ final class SharedHub: @unchecked Sendable {
     let transport = FakeHub()
     var gate: GatedRead?
     /// A fresh copy of the set, as a bounded read of the hub's file.
-    func read() async -> OpenLaneSet? {
+    func read() async -> OpenLaneBoard? {
         if let gate { await gate.wait() }
         guard let data = try? transport.read() else { return nil }
-        return try? OpenLaneSet.decode(data)
+        return try? OpenLaneBoard.decode(data)
     }
-    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome) {
+    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome) {
         { [transport] replica, now, seed in
             var copy = replica
-            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now) {
-                $0.seed(confirmedOpen: seed, selected: nil, now: now)
-            }
-            return (copy.set, outcome)
+            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now) { $0.seed(confirmedOpen: seed) }
+            return (copy, outcome)
         }
     }
 }
@@ -202,7 +200,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.laptopHost.reopensLanes = false
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         XCTAssertTrue(p.laptopHost.attached.isEmpty)
-        XCTAssertEqual(p.laptop.replica.set.entry(key("a"))?.state, .open)
+        XCTAssertNotNil(p.laptop.replica.effective.lane(key("a")))
     }
 
     func testRowsStillLoadingProveNothing() async {
@@ -255,7 +253,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         desk.personOpened("C"); await desk.waitUntilIdle()
         laptop.sync(); await laptop.waitUntilIdle()
         XCTAssertTrue(laptopHost.attached.isEmpty)
-        XCTAssertEqual(laptop.replica.set.entry(claude)?.state, .open)
+        XCTAssertNotNil(laptop.replica.effective.lane(claude))
     }
 
     func testAnOfflineHubKeepsTheLastGoodCopyAndAttachesNothingFromIt() async {
@@ -266,7 +264,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.hub.transport.unreachable = true
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         XCTAssertEqual(p.laptop.status, .offline)
-        XCTAssertEqual(p.laptop.replica.set.openKeys, [key("a")])
+        XCTAssertEqual(p.laptop.replica.effective.openKeys, [key("a")])
         p.laptop.catchUp(); await p.laptop.waitUntilIdle()
         XCTAssertTrue(p.laptopHost.attached.isEmpty, "nothing attached from a copy a newer close could have missed")
     }
@@ -403,7 +401,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         // The same token again, a token for another lane or action, and one never issued: all Rod's.
         p.desk.personOpened("L-a", origin: .sync(token!))
         XCTAssertEqual(p.desk.echoesIgnored, 1, "consumed once")
-        XCTAssertEqual(p.desk.replica.set.entry(key("a"))?.state, .open, "recorded as the person's open")
+        XCTAssertNotNil(p.desk.replica.effective.lane(key("a")), "recorded as the person's open")
         p.desk.personClosed("L-a", origin: .sync(OpenLaneOperation(id: 999_999)))
         XCTAssertEqual(p.desk.echoesIgnored, 1, "an operation never issued is not an echo")
     }
@@ -415,7 +413,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         // While the desktop closes its views, Rod opens b again and closes nothing else.
         p.deskHost.duringClose = { [weak desk = p.desk] id, _ in if id == "L-a" { desk?.personOpened("L-b") } }
         p.desk.sync(); await p.desk.waitUntilIdle()
-        XCTAssertEqual(p.desk.replica.set.entry(key("b"))?.state, .open, "Rod's own open during the catch-up was recorded")
+        XCTAssertNotNil(p.desk.replica.effective.lane(key("b")), "Rod's own open during the catch-up was recorded")
         XCTAssertTrue(p.desk.replica.unpublished || p.hub.transport.writes > 0)
     }
 
@@ -453,7 +451,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         // Rod selects a on the laptop while the catch-up is selecting b.
         p.laptopHost.duringSelect = { [weak laptop = p.laptop] _, _ in laptop?.personSelected("L-a") }
         p.laptop.sync(); await p.laptop.waitUntilIdle()
-        XCTAssertEqual(p.laptop.replica.set.selection?.key, key("a"), "Rod's selection stands")
+        XCTAssertEqual(p.laptop.replica.effective.selection?.key, key("a"), "Rod's selection stands")
         p.laptop.catchUp()
         XCTAssertEqual(p.laptopHost.selections, ["L-b"], "the old selection is not applied again over his")
     }
@@ -514,7 +512,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.desk.personClosed("L-a"); await p.desk.waitUntilIdle()
         p.laptop.personClosed("L-a"); p.laptop.personOpened("L-a")   // Rod reopens it here after the close
         await p.laptop.waitForSync()
-        XCTAssertEqual(p.laptop.replica.set.entry(key("a"))?.state, .open)
+        XCTAssertNotNil(p.laptop.replica.effective.lane(key("a")))
         XCTAssertTrue(p.laptopHost.closedViews.isEmpty)
     }
 
@@ -597,7 +595,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         await desk.waitUntilIdle()
         laptop.sync(); await laptop.waitUntilIdle()
         XCTAssertTrue(laptopHost.closedViews.isEmpty, "the view Rod just opened is not closed")
-        XCTAssertEqual(laptop.replica.set.entry(key("a"))?.state, .open)
+        XCTAssertNotNil(laptop.replica.effective.lane(key("a")))
         desk.sync(); await desk.waitUntilIdle()
         // A real later close, made after seeing it, wins and closes the laptop's view at its next catch-up.
         desk.personClosed("L-a"); await desk.waitUntilIdle()
@@ -614,12 +612,12 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         desk.personOpened("L-a"); await desk.waitUntilIdle()
         desk.personClosed("L-a"); await desk.waitUntilIdle()
         laptop.personOpened("L-a")                       // no key yet: nothing recorded, remembered
-        XCTAssertTrue(laptop.replica.set.records(for: key("a")).isEmpty)
+        XCTAssertTrue(laptop.replica.queue.isEmpty && laptop.replica.board.lane(key("a")) == nil)
         laptop.sync(); await laptop.waitUntilIdle()
         XCTAssertTrue(laptopHost.closedViews.isEmpty)
         laptopHost.rows = [row("a", attached: true)]     // the key is confirmed
         laptop.catchUp()
-        XCTAssertEqual(laptop.replica.set.entry(key("a"))?.state, .open, "recorded now")
+        XCTAssertNotNil(laptop.replica.effective.lane(key("a")), "recorded now")
         XCTAssertTrue(laptopHost.closedViews.isEmpty)
     }
 

@@ -74,12 +74,12 @@ private struct NeverLaunches: AttachLauncher {
 ///   a host call runs, and a catch-up that arrives during another is queued.
 /// - Before each host call the record that allowed it is looked at again; if
 ///   the person did something newer, the old action is skipped.
-/// - An attach is authorised by one open record (its key and stamp) and a
+/// - An attach is authorised by one open record on the hub (its key and change number) and a
 ///   token, and is checked again just before the line runs. Closing a lane,
 ///   losing the hub, sleeping, quitting or turning anything off voids it.
 @MainActor
 public final class OpenLaneCoordinator {
-    public enum Status: Equatable, Sendable { case idle, syncing, offline, unreadable }
+    public enum Status: Equatable, Sendable { case idle, syncing, offline, paused }
 
     /// How old the last good sync may be and still authorise an attach: older,
     /// a newer close on another Mac could have been missed.
@@ -93,16 +93,16 @@ public final class OpenLaneCoordinator {
     public private(set) var echoesIgnored = 0
     public private(set) var skippedAsStale = 0
 
-    private struct Authorisation { var key: OpenLaneKey; var stamp: OpenLaneStamp }
+    private struct Authorisation { var key: OpenLaneKey; var n: UInt64 }
     private weak var host: (any OpenLaneHost)?
     private let runner: AttachRunner
-    private let readIO: @Sendable () async -> OpenLaneSet?
+    private let readIO: @Sendable () async -> OpenLaneBoard?
     private var knownIdentity: [String: AttachOnly.TmuxIdentity] = [:]
-    private var launched: [String: (attempt: AttachAttempt, operation: OpenLaneOperation, stamp: OpenLaneStamp)] = [:]
+    private var launched: [String: (attempt: AttachAttempt, operation: OpenLaneOperation, n: UInt64)] = [:]
     private let thisMac: Set<String>
     private let now: @Sendable () -> Date
     private let persist: @Sendable (OpenLaneReplica) -> Void
-    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)
+    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
     private var syncing = false
     private var rerun = false
     private var syncTask: Task<Void, Never>?
@@ -119,8 +119,8 @@ public final class OpenLaneCoordinator {
     public init(host: any OpenLaneHost, replica: OpenLaneReplica, probe: any SessionProbe, thisMac: Set<String>,
                 now: @escaping @Sendable () -> Date = { Date() },
                 persist: @escaping @Sendable (OpenLaneReplica) -> Void = { _ in },
-                readIO: @escaping @Sendable () async -> OpenLaneSet?,
-                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome)) {
+                readIO: @escaping @Sendable () async -> OpenLaneBoard?,
+                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
         self.host = host; self.replica = replica; self.thisMac = thisMac
         self.now = now; self.persist = persist; self.syncIO = syncIO
         self.readIO = readIO
@@ -134,6 +134,7 @@ public final class OpenLaneCoordinator {
 
     // MARK: What the person does
 
+    private enum Want { case open, closed }
     private enum EchoAction { case open, close, select }
     /// Operations a catch-up gave the host, by what they were for. A call back
     /// that carries one is the echo of that very change, once; anything else
@@ -253,7 +254,7 @@ public final class OpenLaneCoordinator {
         if syncing { rerun = true; return }
         syncing = true
         status = .syncing
-        let snapshot = replica, time = now()
+        let snapshot = replica, time = now(), carried = replica.queue
         let seed = replica.contacted ? [] : (host?.openLaneRows().filter(\.isAttached).compactMap(\.key) ?? [])
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -264,13 +265,13 @@ public final class OpenLaneCoordinator {
             case .synced, .readOnly, .contended:
                 self.status = .idle
                 if case .contended = result.outcome {} else { self.lastSyncOK = self.now() }
-                if let set = result.set { self.replica.merge(remote: set) }
+                if let done = result.replica { self.replica.rebase(onto: done, carried: carried) }
                 self.save()
             case .offline:
                 self.status = .offline
                 self.invalidateAll()
-            case .unreadable:
-                self.status = .unreadable
+            case .paused:
+                self.status = .paused
                 self.invalidateAll()
             }
             self.cancelRetries = [:]
@@ -303,49 +304,50 @@ public final class OpenLaneCoordinator {
         let plan = replica.catchUp(rows: rows, canSwitchSelection: !host.hasUnsentText)
         guard !plan.actions.isEmpty else { return }
         // Everything below reads the replica between host calls, never during one.
-        let planned = replica.set
+        let planned = replica.board
         var wanted: [String] = []
         var selectedLane: String?
-        var closes: [(id: String, operation: OpenLaneOperation)] = []
-        var selects: [(id: String, operation: OpenLaneOperation, stamp: OpenLaneStamp)] = []
+        var closes: [(id: String, key: OpenLaneKey, operation: OpenLaneOperation)] = []
+        var selects: [(id: String, operation: OpenLaneOperation, n: UInt64)] = []
         for action in plan.actions {
             switch action {
             case .closeView(let id, let key):
-                // A view the person opened here and whose open is not recorded yet is never closed by a catch-up.
-                guard !openedHere.contains(id), let stamp = planned.entry(key)?.stamp,
-                      mayApply(laneID: id, key: key, state: .closed, stamp: stamp, attached: true, rows: rows) else { skippedAsStale += 1; continue }
+                // A view the person opened here and the hub has not confirmed is never closed by a catch-up.
+                guard !openedHere.contains(id), planned.lane(key) == nil,
+                      mayApply(laneID: id, key: key, state: .closed, n: nil, attached: true, rows: rows) else { skippedAsStale += 1; continue }
                 cancelAttempts(forLane: id)
                 let operation = newOperation()
                 expect(operation, lane: id, .close)
-                closes.append((id, operation))
+                closes.append((id, key, operation))
             case .attach(let id, let key):
-                guard OpenLaneSync.automaticKinds.contains(key.kind), let entry = replica.set.entry(key), entry.state == .open,
-                      entry.stamp == planned.entry(key)?.stamp else { skippedAsStale += 1; continue }
+                guard OpenLaneSync.automaticKinds.contains(key.kind), let lane = replica.board.lane(key), lane.n == planned.lane(key)?.n,
+                      replica.effective.lane(key) != nil else { skippedAsStale += 1; continue }
                 // A lane that was connected (or found not running) under an older open is wanted again under a new one,
                 // and a connected one whose view has gone is wanted again.
-                if let known = authorised[id], known.stamp != entry.stamp { scheduler.forget(id) }
-                if scheduler.states[id] == .connected || scheduler.states[id] == .gaveUp && authorised[id]?.stamp != entry.stamp { scheduler.forget(id) }
-                authorised[id] = Authorisation(key: key, stamp: entry.stamp)
+                if let known = authorised[id], known.n != lane.n { scheduler.forget(id) }
+                if scheduler.states[id] == .connected { scheduler.forget(id) }
+                authorised[id] = Authorisation(key: key, n: lane.n)
                 wanted.append(id)
                 if key == planned.selection?.key { selectedLane = id }
             case .select(let id, let key):
-                guard let stamp = planned.selection?.stamp, replica.set.selection?.stamp == stamp, replica.set.selection?.key == key,
-                      !host.hasUnsentText, let entry = replica.set.entry(key),
-                      mayApply(laneID: id, key: key, state: .open, stamp: entry.stamp, attached: true, rows: rows) else { skippedAsStale += 1; continue }
+                guard let selection = planned.selection, replica.board.selection?.n == selection.n, selection.key == key,
+                      !host.hasUnsentText, let lane = replica.board.lane(key),
+                      mayApply(laneID: id, key: key, state: .open, n: lane.n, attached: true, rows: rows) else { skippedAsStale += 1; continue }
                 let operation = newOperation()
                 expect(operation, lane: id, .select)
-                selects.append((id, operation, stamp))
+                selects.append((id, operation, selection.n))
             }
         }
         // One batch, so the app publishes once for all of them; no replica change is in progress meanwhile.
         if !closes.isEmpty || !selects.isEmpty {
-            var selected: [OpenLaneStamp] = []
+            var selected: [UInt64] = []
             hostCalls += closes.count + selects.count
             host.performBatch {
                 for c in closes { _ = host.closeView(laneID: c.id, operation: c.operation, ifStartedBy: nil) }
-                for s in selects where host.selectLane(s.id, operation: s.operation) { selected.append(s.stamp) }
+                for s in selects where host.selectLane(s.id, operation: s.operation) { selected.append(s.n) }
             }
-            for stamp in selected { replica.markSelectionApplied(stamp) }
+            for n in selected { replica.markSelectionApplied(n) }
+            for c in closes { replica.acknowledgeClosed(c.key) }
         }
         scheduler.want(wanted, selected: selectedLane)
         connectNext()
@@ -358,14 +360,22 @@ public final class OpenLaneCoordinator {
     /// switches and the person's setting are on, rows have loaded, the last
     /// sync was good and recent, the lane is in this app's scope, its key
     /// matches, exactly one row has that key, the record has the state and
-    /// stamp that allowed the action, and the row is (or is not) attached as
+    /// change number that allowed the action, and the row is (or is not) attached as
     /// the action needs.
-    private func mayApply(laneID: String, key: OpenLaneKey, state: OpenLaneEntry.State, stamp: OpenLaneStamp?, attached: Bool,
+    private func mayApply(laneID: String, key: OpenLaneKey, state: Want, n: UInt64?, attached: Bool,
                           rows: [OpenLaneRow]? = nil) -> Bool {
         guard allowed, let host, !host.isLoadingRows, status == .idle, let ok = lastSyncOK,
               now().timeIntervalSince(ok) <= Self.maximumSyncAge else { return false }
         guard host.laneIsInScope(laneID), host.openLaneKey(forLane: laneID) == key else { return false }
-        guard let entry = replica.set.entry(key), entry.state == state, stamp == nil || entry.stamp == stamp else { return false }
+        let effective = replica.effective.lane(key)
+        switch state {
+        case .open:
+            // Open on the hub, with the change number that allowed it, and not taken back here since.
+            guard let lane = replica.board.lane(key), effective != nil, n == nil || lane.n == n else { return false }
+        case .closed:
+            // Gone from the hub after this Mac saw it there, and not opened again here.
+            guard replica.board.lane(key) == nil, effective == nil, replica.confirmed[key.canonical] != nil else { return false }
+        }
         let matching = (rows ?? host.openLaneRows()).filter { $0.key == key }
         return matching.count == 1 && matching[0].laneID == laneID && matching[0].isAttached == attached
     }
@@ -423,16 +433,16 @@ public final class OpenLaneCoordinator {
             // A missing or failed copy is a click, not an attach.
             guard let fresh = await readIO() else { return .failed }
             guard !Task.isCancelled else { return .cancelled }
-            replica.merge(remote: fresh)
+            replica.absorb(fresh)
             lastSyncOK = now()
             // ---- the last step: no suspension from here to the launch ----
             guard !Task.isCancelled, isAuthorised(attempt), let host, let auth = authorised[attempt.id] else { return .cancelled }
             let operation = newOperation()
             expect(operation, lane: attempt.id, .open)
             guard host.startAttach(laneID: attempt.id, line: line, operation: operation) else { return .failed }
-            launched[attempt.id] = (attempt, operation, auth.stamp)
+            launched[attempt.id] = (attempt, operation, auth.n)
             knownIdentity[attempt.id] = identity
-            checkAfterAttach(laneID: attempt.id, key: auth.key, stamp: auth.stamp, operation: operation)
+            checkAfterAttach(laneID: attempt.id, key: auth.key, n: auth.n, operation: operation)
             return .attached
         }
     }
@@ -440,12 +450,13 @@ public final class OpenLaneCoordinator {
     /// After the launch, read the set again. A close newer than the open that
     /// allowed it closes only the view this attempt started, and not if the
     /// person has opened the lane here since.
-    private func checkAfterAttach(laneID: String, key: OpenLaneKey, stamp: OpenLaneStamp, operation: OpenLaneOperation) {
+    private func checkAfterAttach(laneID: String, key: OpenLaneKey, n: UInt64, operation: OpenLaneOperation) {
         Task { @MainActor [weak self] in
             guard let self, let fresh = await self.readIO() else { return }
             guard !self.stopped, self.launched[laneID]?.operation == operation else { return }
-            self.replica.merge(remote: fresh)
-            guard let entry = self.replica.set.entry(key), entry.state == .closed, entry.stamp.counter > stamp.counter else { return }
+            self.replica.absorb(fresh)
+            // Gone from the hub since this attach was authorised, and not opened again here.
+            guard fresh.lane(key) == nil, self.replica.effective.lane(key) == nil else { return }
             self.launched.removeValue(forKey: laneID)
             self.hostCalls += 1
             _ = self.host?.closeView(laneID: laneID, operation: self.newOperation(), ifStartedBy: operation)
@@ -456,7 +467,7 @@ public final class OpenLaneCoordinator {
     func isAuthorised(_ attempt: AttachAttempt) -> Bool {
         guard !Task.isCancelled, scheduler.isCurrent(attempt), let auth = authorised[attempt.id],
               OpenLaneSync.automaticKinds.contains(auth.key.kind) else { return false }
-        return mayApply(laneID: attempt.id, key: auth.key, state: .open, stamp: auth.stamp, attached: false)
+        return mayApply(laneID: attempt.id, key: auth.key, state: .open, n: auth.n, attached: false)
     }
 
     /// Wait for the sync alone, for tests.
