@@ -525,6 +525,7 @@ public final class AgentLaneStore: ObservableObject {
                     self?.sharedLanes?.start()
                     // Does nothing unless the open-lane switch is on, there is a hub, and the setting is on.
                     self?.startOpenLaneSync()
+                    self?.observeOpenLaneSetting()
                 }
             }
         }
@@ -673,7 +674,8 @@ public final class AgentLaneStore: ObservableObject {
 
     func showFromNotification(_ id: AgentLane.ID) {
         NSApp.activate(ignoringOtherApps: true)
-        open(id, origin: .person)
+        // A notification is not a command of the person's: it is posted by the app or another process.
+        open(id, origin: .system)
         onShowLane?(id)
     }
 
@@ -1509,6 +1511,7 @@ public final class AgentLaneStore: ObservableObject {
     var lastUserInteraction: Date?
     var openLaneObservers: [NSObjectProtocol] = []
     var openLaneTimer: CadenceTimer?
+    var openLaneSettingObserver: NSObjectProtocol?
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     @Published private(set) var firstSweepFinished = false
@@ -4214,7 +4217,7 @@ public struct AgentsModeKeys: Sendable {
     public var newLaneCommand: String { prefix + "newLaneCommand" }
     public var openAtLaunch: String { prefix + "openAtLaunch" }
     public var reopenLast: String { prefix + "reopenLast" }
-    /// "Keep open lanes in sync between Macs": on unless turned off.
+    /// "Keep open lanes in sync between Macs": off until turned on, and a missing value is off.
     public var syncOpenLanes: String { prefix + "syncOpenLanes" }
     var openLaneInstallID: String { prefix + "openLaneInstallID" }
     public var dockHeight: String { prefix + "dockHeight" }

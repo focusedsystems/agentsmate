@@ -7,8 +7,11 @@ extension AgentLaneStore {
     var sharesOpenLanes: Bool {
         guard OpenLaneSync.recordingEnabled, let settings = configuration.sharedLanes, SharedLanePaths.isValidAppID(settings.appID),
               settings.resolve()?.hosts.hub != nil else { return false }
-        return defaults.object(forKey: keys.syncOpenLanes) as? Bool ?? true
+        return syncOpenLanesSetting
     }
+
+    /// The person's setting. One reader, and a missing value is off: nothing here is on until it is turned on.
+    var syncOpenLanesSetting: Bool { defaults.object(forKey: keys.syncOpenLanes) as? Bool ?? false }
 
     func startOpenLaneSync() {
         guard openLaneCoordinator == nil, sharesOpenLanes, let settings = configuration.sharedLanes, let resolved = settings.resolve(),
@@ -36,10 +39,11 @@ extension AgentLaneStore {
             host: self, replica: replica, probe: probe, thisMac: thisMac,
             persist: { snapshot in try? cache.save(OpenLaneSnapshot(snapshot)) },
             readIO: { await Task.detached(priority: .utility) { (try? transport.read()).flatMap { $0 }.flatMap { try? OpenLaneBoard.decode($0) } }.value },
-            syncIO: { replica, now, seed in
+            syncIO: { replica, now, seed, canWrite in
+                // Detached tasks do not inherit cancellation, so the engine asks `canWrite` right before it writes.
                 await Task.detached(priority: .utility) {
                     var copy = replica
-                    let outcome = engine.sync(&copy, now: now) { $0.seed(confirmedOpen: seed) }
+                    let outcome = engine.sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite)
                     return (copy, outcome)
                 }.value
             })
@@ -60,8 +64,26 @@ extension AgentLaneStore {
             },
         ]
         // A slow fallback while the app is not in front, since events do the rest. Backoff holds it back when the hub is down.
+        // It exists only here, so an app that never turned sharing on has no timer.
         openLaneTimer = CadenceTimer(interval: 300) { [weak coordinator] in coordinator?.sync() }
         coordinator.sync()
+    }
+
+    /// Watch the setting while the app runs: off stops everything, on starts it.
+    func observeOpenLaneSetting() {
+        guard openLaneSettingObserver == nil else { return }
+        openLaneSettingObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.openLaneSettingMayHaveChanged() }
+        }
+    }
+
+    func openLaneSettingMayHaveChanged() {
+        if sharesOpenLanes {
+            if openLaneCoordinator == nil { startOpenLaneSync() } else { openLaneCoordinator?.syncSettingChanged() }
+        } else if openLaneCoordinator != nil {
+            openLaneCoordinator?.syncSettingChanged()
+            stopOpenLaneSync()
+        }
     }
 
     /// The person turned the setting off: stop sharing, leave the shared file as it is.
@@ -70,6 +92,6 @@ extension AgentLaneStore {
         openLaneCoordinator = nil
         openLaneObservers.forEach { NotificationCenter.default.removeObserver($0); NSWorkspace.shared.notificationCenter.removeObserver($0) }
         openLaneObservers = []
-        openLaneTimer = nil
+        openLaneTimer = nil   // the timer ends with it
     }
 }

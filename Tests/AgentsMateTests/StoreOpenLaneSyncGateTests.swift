@@ -14,6 +14,16 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
 
     override func tearDown() { OpenLaneSync.recordingEnabled = false }
 
+    func testEverySwitchIsOffByDefault() {
+        XCTAssertFalse(OpenLaneSync.recordingEnabled)
+        XCTAssertFalse(OpenLaneSync.automaticOpeningEnabled)
+        XCTAssertTrue(OpenLaneSync.automaticKinds.isEmpty)
+        XCTAssertFalse(OpenLaneSync.sharedRestoreEnabled)
+        XCTAssertFalse(OpenLaneSync.settingIsVisible)
+        XCTAssertFalse(ClaudeLiveAttach.enabled)
+        XCTAssertFalse(ClaudeLiveAttach.attachesIdleAtPrompt)
+    }
+
     func testNothingStartsWithTheSwitchOff() {
         OpenLaneSync.recordingEnabled = false
         let s = store(shared: true, hosts: registry)
@@ -31,11 +41,20 @@ final class StoreOpenLaneSyncGateTests: XCTestCase {
         XCTAssertFalse(store(shared: true, hosts: noHub).sharesOpenLanes)
     }
 
-    func testTheSettingTurnsItOffAndIsOnByDefault() {
-        OpenLaneSync.recordingEnabled = true
-        let defaults = UserDefaults(suiteName: "agentsmate-gate-\(UUID().uuidString)")!
-        let s = store(shared: true, hosts: registry, defaults: defaults)
-        XCTAssertTrue(s.sharesOpenLanes, "on by default when a hub is configured")
+    func testNothingSyncsRecordsOrAttachesWithNoStoredValuesAndTheSettingTurnsItOnAndOff() {
+        OpenLaneSync.recordingEnabled = true            // even with the package switch on, a missing setting is off
+        let suite = "agentsmate-gate-\(UUID().uuidString)"
+        let s = store(shared: true, hosts: registry, defaults: UserDefaults(suiteName: suite)!)
+        XCTAssertFalse(s.syncOpenLanesSetting, "a missing value is off")
+        XCTAssertFalse(s.sharesOpenLanes)
+        s.startOpenLaneSync()
+        XCTAssertNil(s.openLaneCoordinator)
+        XCTAssertNil(s.openLaneTimer, "no timer exists when it was never turned on")
+        XCTAssertTrue(s.openLaneObservers.isEmpty)
+        s.open("none", origin: .person)                  // no row: nothing to record either way
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: s.keys.syncOpenLanes)
+        XCTAssertTrue(s.sharesOpenLanes, "on only because the person turned it on")
         defaults.set(false, forKey: s.keys.syncOpenLanes)
         XCTAssertFalse(s.sharesOpenLanes)
     }

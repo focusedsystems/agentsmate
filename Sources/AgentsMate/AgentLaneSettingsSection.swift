@@ -58,7 +58,7 @@ public struct AgentLaneSettingsSection: View {
         _customCommand = AppStorage(wrappedValue: "", keys.newLaneCommand)
         _openAtLaunch = AppStorage(wrappedValue: false, keys.openAtLaunch)
         _reopenLast = AppStorage(wrappedValue: true, keys.reopenLast)
-        _syncOpenLanes = AppStorage(wrappedValue: true, keys.syncOpenLanes)
+        _syncOpenLanes = AppStorage(wrappedValue: false, keys.syncOpenLanes)
     }
 
     private var footer: String {

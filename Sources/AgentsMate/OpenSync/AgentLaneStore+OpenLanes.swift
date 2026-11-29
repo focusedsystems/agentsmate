@@ -56,6 +56,8 @@ extension AgentLaneStore: OpenLaneHost {
         awaitingFirstBindings || (configuration.findsDetachedSessions && !firstSweepFinished)
     }
 
+    public var syncsOpenLanes: Bool { syncOpenLanesSetting }
+
     public var reopensLanes: Bool { defaults.object(forKey: keys.reopenLast) as? Bool ?? true }
 
     public func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {

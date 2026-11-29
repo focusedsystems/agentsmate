@@ -88,14 +88,14 @@ final class ResumeSessionTests: XCTestCase {
         let origin = AgentLane(id: "origin", title: "Create", directory: URL(fileURLWithPath: "/work/create"),
                                backendID: "claude-bg", isClosable: true, section: "Personal")
         let store = store(cache: try cacheFile(), lanes: [origin])
-        let id = try XCTUnwrap(store.openRunningSession("7bd28ac9", near: "origin"))
+        let id = try XCTUnwrap(store.openRunningSession("7bd28ac9", near: "origin", origin: .person))
         let lane = try XCTUnwrap(store.lanes.first { $0.id == id })
         XCTAssertEqual(lane.agentSessionID, "7bd28ac9")
         XCTAssertEqual(lane.section, "Personal")
         XCTAssertEqual(store.lanes.count, 2)
         XCTAssertEqual(store.lanes.first { $0.id == "origin" }, origin, "the lane that saw it is left as it was")
         // The same session again selects its row.
-        XCTAssertEqual(store.openRunningSession("7bd28ac9", near: "origin"), id)
+        XCTAssertEqual(store.openRunningSession("7bd28ac9", near: "origin", origin: .person), id)
         XCTAssertEqual(store.lanes.count, 2)
         XCTAssertEqual(store.selectedID, id)
         store.detachAll()

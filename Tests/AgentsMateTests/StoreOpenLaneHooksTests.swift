@@ -12,8 +12,10 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         OpenLaneSync.recordingEnabled = true
         let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "true", statusAgent: nil,
                                                   tmuxSessions: TmuxLaneSessions(prefixes: ["t-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "t-")))
+        let suite = "agentsmate-hooks-\(UUID().uuidString)"
         store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil), backends: [backend],
-                               statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-hooks-\(UUID().uuidString)")!)
+                               statusFeed: nil, defaults: UserDefaults(suiteName: suite)!)
+        UserDefaults(suiteName: suite)!.set(true, forKey: store.keys.syncOpenLanes)   // the person turned it on
         store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: "laptop"))
         let hub = SharedHub()
         let clock = self.clock
@@ -67,5 +69,18 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         store.open("a", origin: .person)
         store.close("a", origin: .person)
         XCTAssertTrue(coordinator.replica.queue.isEmpty)
+    }
+
+    func testTurningTheSettingOffWhileRunningStopsTheCoordinatorAndDropsWhatWasUnsent() {
+        store.open("a", origin: .person)
+        XCTAssertFalse(coordinator.replica.queue.isEmpty)
+        let suite = store.defaults
+        suite.set(false, forKey: store.keys.syncOpenLanes)
+        store.openLaneSettingMayHaveChanged()
+        XCTAssertNil(store.openLaneCoordinator, "stopped")
+        XCTAssertTrue(coordinator.replica.queue.isEmpty, "nothing recorded earlier would be uploaded later")
+        XCTAssertNil(store.openLaneTimer)
+        store.open("b", origin: .person)
+        XCTAssertTrue(coordinator.replica.queue.isEmpty, "and nothing more is recorded")
     }
 }

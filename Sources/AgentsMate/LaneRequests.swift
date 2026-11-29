@@ -34,7 +34,7 @@ extension AgentLaneStore {
         }
         switch request.action {
         case .show: showFromNotification(id)
-        case .close: close(id, origin: .person)   // the dashboard's Close is Rod's
+        case .close: close(id, origin: .system)   // a request arrives as a file and a notification, not as Rod's command
         }
     }
 
