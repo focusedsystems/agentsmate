@@ -57,8 +57,9 @@ extension AgentLaneStore {
         return found.count == 1 ? found[0].id : nil
     }
 
-    private static func sameHost(_ a: String?, _ b: String?) -> Bool {
-        let local = AgentHosts.thisMacNames.union(AgentHosts.load().map { [$0.selfName] } ?? []).map { $0.lowercased() }
+    static func sameHost(_ a: String?, _ b: String?, registry: AgentHosts? = AgentHosts.loadCached(),
+                         names: Set<String> = AgentHosts.thisMacNames) -> Bool {
+        let local = AgentHosts.localNames(registry: registry, names: names).map { $0.lowercased() }
         func norm(_ h: String?) -> String {
             guard let h, !h.isEmpty, !local.contains(h.lowercased()) else { return "" }
             return h.lowercased()

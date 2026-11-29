@@ -1633,7 +1633,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// This Mac's name in the hosts registry, as the snapshot lists it.
     var liveSelfName: String? {
-        liveSelfNameOverride ?? (listingHosts ?? configuration.hostSessions?.hosts ?? agentHosts ?? AgentHosts.load())?.selfName
+        liveSelfNameOverride ?? (listingHosts ?? configuration.hostSessions?.hosts ?? agentHosts ?? AgentHosts.loadCached())?.selfName
     }
     /// For tests: this Mac's name without a hosts registry.
     var liveSelfNameOverride: String?
@@ -2295,7 +2295,7 @@ public final class AgentLaneStore: ObservableObject {
     private func startHostListing() {
         guard let config = configuration.hostSessions else { return }
         lastHostAsk = Date()
-        guard let hosts = config.hosts ?? agentHosts ?? AgentHosts.load() else {
+        guard let hosts = config.hosts ?? agentHosts ?? AgentHosts.loadCached() else {
             guard config.bindingsCommand?.isEmpty == false, hostAsksGoing.insert("").inserted else { return }
             if localListing == nil { awaitingFirstBindings = true }
             Task { @MainActor [weak self] in
