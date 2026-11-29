@@ -1473,6 +1473,10 @@ public final class AgentLaneStore: ObservableObject {
         defer {
             restoreSettled = true
             sharedLanes?.start()
+            // Shared restore (its own switch, off): the open lanes come back by the coordinator's catch-up, which attaches
+            // them with the attach-only line, so it starts now and not after the delay. This restore only brings back
+            // rows, never terminals, so the two cannot both open a lane. With the switch off nothing here changes.
+            if OpenLaneSync.sharedRestoreEnabled { startOpenLaneSync() }
         }
         reloadWorkspaces()
         if let restore = workspaces.restore, !restore.lanes.isEmpty {
