@@ -32,3 +32,28 @@ title, folder, prompt, terminal text, command or environment.
   never written, and unknown fields are kept.
 - The hub's file is replaced by compare-and-swap under a lock, so two Macs
   writing together retry rather than lose a change.
+
+## Claude background sessions
+
+`claude attach <id>` opens a stopped session again, so a Claude background
+session is not attach-only. It is never in `AttachOnly.provenKinds` or
+`OpenLaneSync.automaticKinds`. Its rows and selection still sync, and the row
+shows "Click to connect".
+
+`ClaudeLiveAttach` is a separate path with its own switch, off. It attaches
+only when a fresh list from the exact host shows that exact id as a
+background session in the state `working` or `blocked`, with a pid whose
+process exists and began when the entry says, the same conversation id, and
+no other entry with the id. `done` and `stopped` are never enough: entries in
+the state `done` still carry a pid. It runs `claude attach <exact id>` and
+nothing else, never a name, and never retries a session that ended.
+
+The risk it accepts: if the session ends between the check and the attach,
+`claude attach` may open it again. Before the switch is turned on, this must
+be measured with a session made for the test, in a folder that is already
+trusted, with no prompt sent: attach to it while running (nothing about it
+should change), stop it with `claude stop <its id>` and attach again, and
+compare its id, conversation id, working folder, model, settings and
+permission mode, and the list of sessions, before and after. Starting such a
+session needs a trusted folder, which means accepting a trust prompt or
+writing the trust setting, so it has not been run.
