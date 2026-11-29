@@ -103,7 +103,7 @@ public enum AttachOnly {
         let server = "#{==:#{pid},\(identity.serverPID)},#{==:#{start_time},\(identity.serverStart)}"
         let place = "#{==:#{socket_path},\(identity.socket)},#{>:#{session_attached},0}"
         let condition = "#{&&:#{&&:\(name)},#{&&:\(server)},#{&&:\(place)}}"
-        let attach = "attach-session\(flags) -t '\(id)'"
+        let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
         let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
             + ShellQuote.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
@@ -111,8 +111,8 @@ public enum AttachOnly {
         let me = ShellQuote.quote(host)
         let remote = "if [ \"$(cat \"$HOME/.config/agent-hosts/self\" 2>/dev/null)\" = \(me) ]; then \(run); "
             + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
-        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t -o BatchMode=yes -o ConnectTimeout=5 -- "
-                       + ShellQuote.quote(host) + " " + ShellQuote.quote(remote))
+        return .attach(line: "exec " + ShellQuote.quote(ssh) + " -t " + AutomaticSSH.options.map(ShellQuote.quote).joined(separator: " ")
+                       + " -- " + ShellQuote.quote(host) + " " + ShellQuote.quote(remote))
     }
 
     /// The read-only question that finds a tmux session's identity by exact
@@ -126,7 +126,7 @@ public enum AttachOnly {
         let args = base + ["list-sessions", "-F", queryFormat]
         if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (tmux, args) }
         let remote = ([ShellQuote.quote(tmux)] + args.map(ShellQuote.quote)).joined(separator: " ")
-        return (ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host, remote])
+        return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
     static let queryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_attached}"

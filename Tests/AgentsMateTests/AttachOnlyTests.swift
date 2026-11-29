@@ -60,20 +60,26 @@ final class AttachOnlyTests: XCTestCase {
             return XCTFail()
         }
         XCTAssertTrue(line.contains("'/opt/homebrew/bin/tmux' -f /dev/null if-shell -F -t '$7'"), "one tmux command checks and attaches")
-        XCTAssertTrue(line.contains("attach-session -f ignore-size -t "), "the config file is before the subcommand; the client flag is after it")
+        XCTAssertTrue(line.contains("attach-session -E -f ignore-size -t "), "the config file is before the subcommand; the client flag is after it")
         for needle in ["#{==:#{session_name},cx-munki}", "#{==:#{session_created},1800000000}", "#{==:#{pid},4242}",
                        "#{==:#{start_time},1799999000}", "#{==:#{socket_path},/private/tmp/tmux-501/default}", "#{>:#{session_attached},0}"] {
             XCTAssertTrue(line.contains(needle), needle)
         }
         XCTAssertFalse(line.contains("=cx-munki"), "never by name")
         XCTAssertFalse(line.contains(" -u "), "-u is only for the query")
+        XCTAssertTrue(line.contains("attach-session -E "), "the session's environment is left alone")
         for word in StrictLauncher.forbidden { XCTAssertFalse(line.contains(word), word) }
         XCTAssertEqual(line.components(separatedBy: "run-shell").count - 1, 1, "only the exit-status branch")
     }
 
     func testARemoteLineGoesOverSSHInBatchModeWithTheSameCheck() {
         guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["laptop"]) else { return XCTFail() }
-        XCTAssertTrue(line.hasPrefix("exec '/usr/bin/ssh' -t -o BatchMode=yes -o ConnectTimeout=5 -- 'hub-mac' "))
+        XCTAssertTrue(line.hasPrefix("exec '/usr/bin/ssh' -t "))
+        XCTAssertTrue(line.contains("-- 'hub-mac' "))
+        for needle in ["'-a'", "'-x'", "'ForwardAgent=no'", "'ForwardX11=no'", "'ClearAllForwardings=yes'", "'ControlMaster=no'",
+                       "'ControlPath=none'", "'PermitLocalCommand=no'", "'RemoteCommand=none'", "'BatchMode=yes'"] {
+            XCTAssertTrue(line.contains(needle), needle)
+        }
         XCTAssertTrue(line.contains("if-shell"))
         XCTAssertTrue(line.contains("-f /dev/null"))
         XCTAssertTrue(line.contains("agent-hosts/self"), "the machine's own record is checked against the alias")
@@ -104,6 +110,9 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertEqual(remote.executable, "/usr/bin/ssh")
         XCTAssertTrue(remote.arguments.suffix(2).first == "hub-mac")
         XCTAssertTrue(remote.arguments.last!.contains("list-sessions"))
+        for needle in ["ForwardAgent=no", "ClearAllForwardings=yes", "ControlPath=none", "RemoteCommand=none", "-a", "-x"] {
+            XCTAssertTrue(remote.arguments.contains(needle), needle)
+        }
     }
 
     func testALiveSessionIsAttachedThroughOnlyTheAttachLine() async {
