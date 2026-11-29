@@ -29,13 +29,19 @@ struct LaneTitleSync: Equatable {
     private var seen: String?
     private var candidate: String?
     private var attempts = 0
+    /// The title the agent had when the queued rename was made, and whether
+    /// it has been read again since: a different title read after that is the
+    /// session's own rename, made after the row's, and it wins.
+    private var baseline: String?
+    private var baselineReadSince = false
     /// The agent's title still showed the old name after every attempt, so
     /// the rename never arrived. The row keeps the person's name.
     private(set) var gaveUp = false
 
-    init(acknowledged: String? = nil, pending: String? = nil) {
+    init(acknowledged: String? = nil, pending: String? = nil, gaveUp: Bool = false) {
         self.acknowledged = acknowledged
         self.pending = pending
+        self.gaveUp = gaveUp
     }
 
     static func == (a: Self, b: Self) -> Bool {
@@ -52,6 +58,8 @@ struct LaneTitleSync: Equatable {
 
     /// The person named the row.
     mutating func rowRenamed(to name: String) {
+        baseline = seen ?? acknowledged
+        baselineReadSince = false
         pending = name
         awaiting = nil
         candidate = nil
@@ -87,7 +95,7 @@ struct LaneTitleSync: Equatable {
     /// The rename was typed into the agent.
     mutating func typed(now: Date = Date()) {
         guard let name = pending else { return }
-        awaiting = (name, now.addingTimeInterval(Self.awaitingWindow), acknowledged ?? seen)
+        awaiting = (name, now.addingTimeInterval(Self.awaitingWindow), seen ?? acknowledged)
         pending = nil
         attempts += 1
     }
@@ -103,11 +111,31 @@ struct LaneTitleSync: Equatable {
             // land: queue it again. An unreadable title proves nothing, and
             // a different one is somebody's own rename, which wins.
             if let clean, Self.same(clean, waiting.before), !Self.same(clean, waiting.name) {
-                if attempts < Self.maxAttempts { pending = waiting.name } else { gaveUp = true }
+                if attempts < Self.maxAttempts {
+                    pending = waiting.name
+                } else {
+                    // The old title that is still showing is settled: the row
+                    // keeps the person's name until someone renames it there.
+                    gaveUp = true
+                    acknowledged = clean
+                    candidate = nil
+                }
             }
         }
         guard let clean else { candidate = nil; return nil }
         if let wanted = pending ?? awaiting?.name {
+            // A title that is neither the old one nor the new, read after the
+            // old one was read again, is the session's own rename, made after
+            // the row's: it wins, and the queued name is not typed over it.
+            if pending != nil, !Self.same(clean, wanted) {
+                if Self.same(clean, baseline) { baselineReadSince = true }
+                else if baselineReadSince {
+                    pending = nil
+                    baseline = nil
+                    baselineReadSince = false
+                    return observe(title: title, rowName: rowName, now: now)
+                }
+            }
             if Self.same(clean, wanted) {
                 if pending != nil { pending = nil }
                 awaiting = nil
@@ -118,11 +146,12 @@ struct LaneTitleSync: Equatable {
             candidate = nil
             return nil
         }
+        if Self.same(clean, rowName) { acknowledged = clean; candidate = nil; gaveUp = false; return nil }
         if Self.same(clean, acknowledged) { candidate = nil; return nil }
-        if Self.same(clean, rowName) { acknowledged = clean; candidate = nil; return nil }
         guard Self.same(candidate, clean) else { candidate = clean; return nil }
         acknowledged = clean
         candidate = nil
+        gaveUp = false
         return clean
     }
 }

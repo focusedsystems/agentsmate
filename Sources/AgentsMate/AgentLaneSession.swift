@@ -254,11 +254,23 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     @Published public internal(set) var renameNotice: String?
     private var renameNoticeClear: DispatchWorkItem?
 
+    /// Which standing notice the row shows, so that ending one never hides
+    /// a newer one.
+    enum RenameNoticeKind { case waiting, gaveUp }
+    private(set) var renameNoticeKind: RenameNoticeKind?
+
+    /// End the standing notice of `kind`, and no other.
+    func clearRenameNotice(kind: RenameNoticeKind) {
+        guard renameNoticeKind == kind else { return }
+        showRenameNotice(nil)
+    }
+
     /// Shown for `seconds`, or until replaced or cleared when that is nil,
     /// which is how a rename still waiting to be sent stays on the row.
-    func showRenameNotice(_ text: String?, for seconds: TimeInterval? = 8) {
+    func showRenameNotice(_ text: String?, for seconds: TimeInterval? = 8, kind: RenameNoticeKind? = nil) {
         renameNoticeClear?.cancel()
         if renameNotice != text { renameNotice = text }
+        renameNoticeKind = text == nil ? nil : kind
         guard text != nil, let seconds else { return }
         let clear = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.renameNotice = nil }
@@ -345,26 +357,12 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     }
 
     func update(lane new: AgentLane) {
-        let old = lane
         lane = new
-        if Self.isAnotherSession(old, new, backend: backend) {
-            titleSync.sessionChanged()
-            onSessionRebound?(self)
-        }
     }
 
-    /// Told when the row starts showing a different session.
-    var onSessionRebound: ((AgentLaneSession) -> Void)?
-
-    /// Whether `new` attaches a different session from `old`: another host,
-    /// another named session, or another session id (a row that only learns
-    /// its id has not changed session).
-    static func isAnotherSession(_ old: AgentLane, _ new: AgentLane, backend: any LaneBackend) -> Bool {
-        if old.host != new.host { return true }
-        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return true }
-        if let a = backend.sessionName(for: old), let b = backend.sessionName(for: new), a != b { return true }
-        return false
-    }
+    /// Counts the times the row has been pointed at another session, so that
+    /// something started for the old one can tell it no longer applies.
+    var renameBinding = 0
 
     func update(orphan: Bool) {
         if orphan != isOrphan { isOrphan = orphan }

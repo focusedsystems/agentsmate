@@ -121,6 +121,7 @@ public struct LaneTranscript: Equatable, Sendable {
             if let window, fileSize > window {
                 offset = fileSize - window
                 skipPartialLine = true
+                startsMidStream = true
             }
         }
         guard fileSize > offset else { return true }
@@ -204,11 +205,13 @@ public struct LaneTranscript: Equatable, Sendable {
             default: break
             }
         case "custom-title":
+            sawTitleRecord = true
             if let title = object["customTitle"] as? String {
                 customTitle = Self.trimmed(title)
                 setSessionTitle(title)
             }
         case "ai-title":
+            sawTitleRecord = true
             // Claude's own generated title, which it follows with an
             // `agent-name` line of the same text. No person typed it.
             if let title = object["aiTitle"] as? String { generatedTitle = Self.trimmed(title) }
@@ -217,6 +220,10 @@ public struct LaneTranscript: Equatable, Sendable {
             // title; only the first is a title a person gave.
             if let title = object["agentName"] as? String {
                 let text = Self.trimmed(title)
+                // Read from the middle of a file, the generated title this line
+                // repeats may be just before the start: nothing says it was
+                // typed, so it is left alone until a title line has been seen.
+                if startsMidStream, !sawTitleRecord { return }
                 if text == nil || text != generatedTitle || text == customTitle { setSessionTitle(title) }
             }
         case "queue-operation":
@@ -230,6 +237,10 @@ public struct LaneTranscript: Equatable, Sendable {
 
     private var customTitle: String?
     private var generatedTitle: String?
+    private var sawTitleRecord = false
+    /// Whether what was read began somewhere in the middle of the file: a
+    /// window cut off its start, or the text is the tail of one.
+    public var startsMidStream = false
 
     private static func trimmed(_ title: String) -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)

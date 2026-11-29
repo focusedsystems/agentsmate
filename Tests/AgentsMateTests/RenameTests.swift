@@ -329,6 +329,7 @@ final class LaneTitleSyncTests: XCTestCase {
         XCTAssertTrue(store.sessions["a"]?.titleSync.hasPending ?? false)
         lane.sessionName = "second"
         store.sessions["a"]?.update(lane: lane)
+        store.rowSessionChanged("a")
         XCTAssertFalse(store.sessions["a"]?.titleSync.hasPending ?? true)
         let waiting = defaults.dictionary(forKey: store.keys.titlePending) as? [String: String]
         XCTAssertNil(waiting?["a"] ?? nil, "and it is not restored after a restart")

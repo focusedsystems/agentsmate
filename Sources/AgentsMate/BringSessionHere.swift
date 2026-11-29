@@ -429,6 +429,7 @@ extension AgentLaneStore {
         }
         lanes[index] = lane
         session.update(lane: lane)
+        rowSessionChanged(id)
         // Rows folded into the one brought here are not the person closing them.
         for entry in folded { close(entry.lane.id, origin: .system) }
         // The row is now on that session, so closing the other rows must not leave it hidden.
@@ -458,6 +459,7 @@ extension AgentLaneStore {
         }
         lanes[index] = undo.previousLane
         sessions[undo.rowID]?.update(lane: undo.previousLane)
+        rowSessionChanged(undo.rowID)
         setName(undo.rowID, to: undo.previousName)
         for entry in undo.folded where entry.wasDetached {
             // A found row comes back from the next look for sessions, once it is no longer hidden.
