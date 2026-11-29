@@ -19,22 +19,24 @@ extension AgentLaneStore {
 
     private func takeLaneRequest(bundleID: String) {
         guard let request = LaneRequest.take(bundleID: bundleID) else { return }
-        carryOut(request, attempt: 0)
+        // Decided now, when it is read: a lane found later, or a request left in a file, is not a fresh click.
+        let person = request.isPersonClick(now: Date(), thisMac: agentHosts?.selfName) ? LaneChangeOrigin.person : .system
+        carryOut(request, attempt: 0, origin: person)
     }
 
     /// Lanes and detached sessions fill in after launch, so a lane not
     /// found yet is looked for again for a few seconds.
-    func carryOut(_ request: LaneRequest, attempt: Int) {
+    func carryOut(_ request: LaneRequest, attempt: Int, origin: LaneChangeOrigin) {
         guard let id = laneID(for: request) else {
             guard attempt < 15 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.carryOut(request, attempt: attempt + 1)
+                self?.carryOut(request, attempt: attempt + 1, origin: origin)
             }
             return
         }
         switch request.action {
-        case .show: showFromNotification(id)
-        case .close: close(id)
+        case .show: showFromNotification(id, origin: origin)
+        case .close: close(id, origin: origin)
         }
     }
 

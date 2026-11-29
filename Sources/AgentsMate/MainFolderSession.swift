@@ -18,15 +18,16 @@ public extension AgentLaneStore {
         return independentLane(in: Self.canonicalFolder(folder), group: nil) != nil
     }
 
-    /// Start the default agent in the main folder, in `group`'s section.
+    /// Start the default agent in the main folder, in `group`'s section. `origin` is the person's when they chose the menu
+    /// item or button, and the caller's to say; nothing here decides it.
     @discardableResult
-    func newSessionInMainFolder(in group: LaneGroup? = nil, focus: Bool = true) -> AgentLaneSession? {
+    func newSessionInMainFolder(in group: LaneGroup? = nil, focus: Bool = true, origin: LaneChangeOrigin) -> AgentLaneSession? {
         guard let folder = configuration.mainFolder, group.map(canAddLane(to:)) ?? true,
               let lane = independentLane(in: Self.canonicalFolder(folder), group: group) else { return nil }
         let section = lane.section
         layout.move(lane.id, to: section)
         if group?.isPinned == true { layout.setPinned(lane.id, true) }
-        let added = add(lane, focus: focus, open: true, after: nil, keepingVariant: true)
+        let added = add(lane, focus: focus, open: true, after: nil, keepingVariant: true, origin: origin)
         if let added { claimOwnership(of: added, created: true) }
         return added
     }

@@ -285,7 +285,7 @@ final class MainFolderSessionTests: XCTestCase {
         let store = store(dir, backends: [tmux("app.claude", flag: nil)])
         XCTAssertNil(store.independentLane(in: dir, group: nil))
         XCTAssertFalse(store.canStartInMainFolder)
-        XCTAssertNil(store.newSessionInMainFolder())
+        XCTAssertNil(store.newSessionInMainFolder(origin: .person))
         XCTAssertTrue(store.lanes.isEmpty)
     }
 
@@ -295,7 +295,7 @@ final class MainFolderSessionTests: XCTestCase {
         let core = AgentLane(id: "core", title: "Core", directory: dir, backendID: "app.claude")
         let store = store(dir, backends: [backend], rows: [core])
         let before = store.lanes
-        let session = try XCTUnwrap(store.newSessionInMainFolder(focus: false))
+        let session = try XCTUnwrap(store.newSessionInMainFolder(focus: false, origin: .person))
         XCTAssertEqual(store.lanes.count, before.count + 1)
         XCTAssertEqual(Array(store.lanes.prefix(before.count)), before, "existing rows are unchanged")
         XCTAssertNotEqual(session.lane.id, "core")

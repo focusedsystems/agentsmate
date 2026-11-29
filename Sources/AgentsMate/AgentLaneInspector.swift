@@ -44,7 +44,7 @@ public struct AgentLaneInspector<Empty: View>: View {
             Menu {
                 ForEach(Array(store.lanes.enumerated()), id: \.element.id) { index, lane in
                     Button {
-                        store.open(lane.id)
+                        store.open(lane.id, origin: .person)
                     } label: {
                         if let session = store.sessions[lane.id] {
                             Text("\(session.title) — \(session.status.title)")
@@ -73,7 +73,7 @@ public struct AgentLaneInspector<Empty: View>: View {
             Spacer()
             if let id = store.selectedID {
                 Button {
-                    store.reattach(id)
+                    store.reattach(id, origin: .person)
                 } label: {
                     Label("Reattach", systemImage: "arrow.clockwise")
                         .labelStyle(.iconOnly)

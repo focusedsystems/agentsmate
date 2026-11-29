@@ -294,22 +294,22 @@ extension AgentLaneStore {
     func perform(_ command: LaneMenuCommand, on session: AgentLaneSession, openWindow: OpenWindowAction?) {
         let lane = session.lane
         switch command {
-        case .open: open(lane.id)
-        case .reattach: reattach(lane.id)
+        case .open: open(lane.id, origin: .person)
+        case .reattach: reattach(lane.id, origin: .person)
         case .resume: resumeBackground(lane.id, stoppingBackground: false)
         case .resumeHere: resumeBackground(lane.id, stoppingBackground: true)
         case .resumeSession: chooseSessionToResume(in: lane.id)
         case .bringSessionHere: startBringSession(lane.id)
         case .switchToClaude: switchAgent(lane.id, to: .claude)
         case .switchToCodex: switchAgent(lane.id, to: .codex)
-        case .detach: detach(lane.id)
+        case .detach: detach(lane.id, origin: .person)
         case .message: if let openWindow { _ = showMessageAgent(to: lane.id, openWindow: openWindow) }
         case .markRead: markRead(lane.id)
         case .changeIcon: menus.choosingIcon = lane.id
         case .rename: menus.rename(session)
         case .automaticName: rename(lane.id, to: nil)
         case .pin: setPinned(lane.id, !layout.pinned.contains(lane.id))
-        case .close: close(lane.id)
+        case .close: close(lane.id, origin: .person)
         case .stop: menus.pendingStop = .init(id: lane.id, title: session.title)
         case .copyBranch: if let branch = session.rowMetadata.branch { Self.copyToPasteboard(branch) }
         case .copyPath: Self.copyToPasteboard(session.currentDirectory)

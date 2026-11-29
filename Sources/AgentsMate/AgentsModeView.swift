@@ -182,10 +182,10 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 newLaneItems(LaneGroup(section: nil, lanes: []))
             }
         } primaryAction: { ids in
-            if let id = ids.first { store.open(id) }
+            if let id = ids.first { store.open(id, origin: .person) }
         }
         .onDeleteCommand {
-            if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id) }
+            if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id, origin: .person) }
         }
         // Right and Left Arrow open and close the selected lane's other
         // sessions, as they do for a disclosure in any list.
@@ -429,7 +429,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                     // list with the arrow keys attaches each lane but leaves
                     // the keyboard in the list; Return then hands it over.
                     let fromKeyboard = NSApp.currentEvent?.type == .keyDown
-                    if let id { store.open(id, focus: !fromKeyboard) }
+                    if let id { store.open(id, focus: !fromKeyboard, origin: .person) }
                 })
     }
 
@@ -812,7 +812,7 @@ struct LaneTerminalPane: View {
                         .foregroundStyle(.secondary)
                     Text(session.title).font(.title3)
                     Text("Not attached").foregroundStyle(.secondary)
-                    Button("Start Session") { store.open(session.id, focus: true) }
+                    Button("Start Session") { store.open(session.id, focus: true, origin: .person) }
                         .keyboardShortcut(.defaultAction)
                         .controlSize(.large)
                 }
@@ -829,7 +829,7 @@ struct LaneTerminalPane: View {
                         .font(.callout)
                     Spacer()
                     Button(session.backend.keepsRunningWhenDetached ? "Reattach" : "Start Again") {
-                        store.reattach(session.id)
+                        store.reattach(session.id, origin: .person)
                     }
                     .keyboardShortcut(.defaultAction)
                 }
@@ -1534,7 +1534,7 @@ struct AgentAccessoryLaneButton: View {
 
     var body: some View {
         let selected = store.isShowingAccessory(lane.id)
-        Button { store.open(lane.id) } label: {
+        Button { store.open(lane.id, origin: .person) } label: {
             LaneIconView(icon: accessory.icon, tint: selected ? .accentColor : .primary, size: 14)
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())

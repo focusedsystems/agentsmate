@@ -76,7 +76,7 @@ extension BoardModel {
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
             let conversation = answer.sessionID.flatMap { LaneAsk.isValidSessionID($0) ? $0 : nil }
             LaneRequest(action: .show, app: app, laneID: answer.laneID, conversationID: conversation,
-                        host: answer.host).send()
+                        host: answer.host, click: true, machine: AgentHosts.load()?.selfName).send()
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             NSWorkspace.shared.openApplication(at: url, configuration: configuration)

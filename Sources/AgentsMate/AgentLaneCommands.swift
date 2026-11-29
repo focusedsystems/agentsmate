@@ -80,7 +80,7 @@ public struct AgentLaneCommands: Commands {
                 if let accessory = lane.accessory {
                     Button(accessory.label) {
                         reveal()
-                        store.open(lane.id)
+                        store.open(lane.id, origin: .person)
                     }
                     .disabled(store.sessions[lane.id] == nil)
                 }
@@ -141,7 +141,7 @@ public struct AgentLaneCommands: Commands {
             if let title = store.mainFolderItemTitle, store.canStartInMainFolder {
                 Button(title) {
                     reveal()
-                    store.newSessionInMainFolder()
+                    store.newSessionInMainFolder(origin: .person)   // the person chose the menu item
                 }
             }
             Menu("New \(noun) in Section") {
@@ -207,7 +207,7 @@ public struct AgentLaneCommands: Commands {
     private func laneButton(_ lane: AgentLane, index: Int) -> some View {
         let button = Button(store.sessions[lane.id]?.title ?? lane.title) {
             reveal()
-            store.open(lane.id)
+            store.open(lane.id, origin: .person)
         }
         if numberShortcuts {
             button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)

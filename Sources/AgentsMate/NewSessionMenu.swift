@@ -69,7 +69,7 @@ struct NewSessionMenuItems: View {
         case .mainFolder(let title):
             Button(title) {
                 reveal()
-                store.newSessionInMainFolder(in: group)
+                store.newSessionInMainFolder(in: group, origin: .person)   // the person chose the item
             }
             .help("Start the default agent in the main folder, as a new session of its own")
         case .defaultAgent(let title, let reason):

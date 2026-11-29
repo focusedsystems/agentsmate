@@ -36,7 +36,7 @@ extension AgentLaneStore {
         guard let id = Self.sessionID(in: text) else { return .invalid }
         if let existing = laneHolding(sessionID: id) {
             if isDetached(existing) { adopt(existing, into: section, attach: false) }
-            open(existing)
+            open(existing, origin: .person)   // Open Session by ID is the person's command
             return .opened(existing)
         }
         guard let backend = availableBackends.compactMap({ $0 as? ClaudeBackgroundLaneBackend }).first else {
@@ -47,7 +47,7 @@ extension AgentLaneStore {
         guard let record = Self.record(for: id, in: records), let short = record.agentID else { return .notFound(id) }
         let lane = Self.lane(attaching: record, shortID: short, backendID: backend.id, section: section)
         layout.move(lane.id, to: section)
-        guard add(lane) != nil else { return .notFound(id) }
+        guard add(lane, origin: .person) != nil else { return .notFound(id) }
         return .opened(lane.id)
     }
 
