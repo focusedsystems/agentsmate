@@ -58,13 +58,16 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         public var session: SessionRecord?
         /// The revision at which this lane was opened.
         public var n: UInt64
+        /// Chosen at random when the lane is opened. A close or selection names the lane by this too, so one made against
+        /// an older copy of the file cannot land on a different lane that was given the same `n` there.
+        public var token: String?
         public var extra: [String: JSONValue]
 
-        public init(key: OpenLaneKey, n: UInt64, session: SessionRecord? = nil, extra: [String: JSONValue] = [:]) {
-            self.key = key; self.n = n; self.session = session; self.extra = extra
+        public init(key: OpenLaneKey, n: UInt64, session: SessionRecord? = nil, token: String? = nil, extra: [String: JSONValue] = [:]) {
+            self.key = key; self.n = n; self.session = session; self.token = token; self.extra = extra
         }
 
-        private enum Known: String, CaseIterable { case key, n, session }
+        private enum Known: String, CaseIterable { case key, n, session, token }
         private struct AnyKey: CodingKey {
             var stringValue: String; var intValue: Int? { nil }
             init(_ s: String) { stringValue = s }
@@ -77,6 +80,8 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             n = try c.decode(UInt64.self, forKey: AnyKey("n"))
             // A record that does not validate is dropped, not the lane: the lane then needs a client to attach.
             session = (try? c.decodeIfPresent(SessionRecord.self, forKey: AnyKey("session"))) ?? nil
+            let token = (try? c.decodeIfPresent(String.self, forKey: AnyKey("token"))) ?? nil
+            self.token = token.flatMap { OpenLaneBoard.isValidEpoch($0) ? $0 : nil }
             var extra: [String: JSONValue] = [:]
             for k in c.allKeys where Known(rawValue: k.stringValue) == nil { extra[k.stringValue] = try c.decode(JSONValue.self, forKey: k) }
             self.extra = extra
@@ -87,6 +92,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             try c.encode(key, forKey: AnyKey("key"))
             try c.encode(n, forKey: AnyKey("n"))
             try c.encodeIfPresent(session, forKey: AnyKey("session"))
+            try c.encodeIfPresent(token, forKey: AnyKey("token"))
         }
     }
 
@@ -111,14 +117,17 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
         /// For a close or a selection: the id of the file whose change numbers `seenN` refers to. Such an action
         /// applies only to that file; an open is Rod's intent and carries over to any file.
         public var epoch: String?
-        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0, session: SessionRecord? = nil, epoch: String? = nil) {
-            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id; self.session = session; self.epoch = epoch
+        /// For a close or a selection: the lane's token when it was seen. For an open: the token the lane is given.
+        public var laneToken: String?
+        public init(_ kind: Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, id: UInt64 = 0, session: SessionRecord? = nil, epoch: String? = nil,
+                    laneToken: String? = nil) {
+            self.kind = kind; self.key = key; self.seenN = seenN; self.id = id; self.session = session; self.epoch = epoch; self.laneToken = laneToken
         }
 
         /// Whether this action's change numbers mean anything: only a close or a selection has any.
         public var dependsOnFile: Bool { kind == .close || kind == .select }
 
-        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id, session, epoch }
+        private enum CodingKeys: String, CodingKey { case kind, key, seenN, id, session, epoch, laneToken }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             kind = try c.decode(Kind.self, forKey: .kind); key = try c.decode(OpenLaneKey.self, forKey: .key)
@@ -126,6 +135,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             id = try c.decodeIfPresent(UInt64.self, forKey: .id) ?? 0
             session = try? c.decodeIfPresent(SessionRecord.self, forKey: .session)
             epoch = try? c.decodeIfPresent(String.self, forKey: .epoch)
+            laneToken = try? c.decodeIfPresent(String.self, forKey: .laneToken)
         }
     }
 
@@ -179,9 +189,11 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
             if action.dependsOnFile, action.epoch != epoch { continue }
             switch action.kind {
             case .open:
-                if lanes[slot] == nil, lanes.count < Self.maximumLanes { lanes[slot] = Lane(key: action.key, n: n, session: action.session); changed = true }
+                if lanes[slot] == nil, lanes.count < Self.maximumLanes {
+                    lanes[slot] = Lane(key: action.key, n: n, session: action.session, token: action.laneToken ?? Self.newEpoch()); changed = true
+                }
             case .close:
-                if let held = lanes[slot], held.n == action.seenN {
+                if let held = lanes[slot], held.n == action.seenN, held.token == action.laneToken {
                     lanes.removeValue(forKey: slot); changed = true
                     if selection?.key == action.key { selection = nil }
                 }
@@ -189,7 +201,7 @@ public struct OpenLaneBoard: Equatable, Codable, Sendable {
                 // Not a change to the lane (its number stays), only to what is known of its session.
                 if var held = lanes[slot], held.session != action.session { held.session = action.session; lanes[slot] = held; changed = true }
             case .select:
-                if (selection?.n ?? 0) == action.seenN, lanes[slot] != nil {
+                if (selection?.n ?? 0) == action.seenN, let held = lanes[slot], held.token == action.laneToken {
                     selection = Selection(key: action.key, n: n); changed = true
                 }
             }

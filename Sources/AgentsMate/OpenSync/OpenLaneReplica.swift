@@ -52,10 +52,13 @@ public struct OpenLaneReplica: Equatable, Sendable {
         self.needsSeed = needsSeed; self.lineage = lineage
     }
 
-    private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil) {
+    private mutating func enqueue(_ kind: Action.Kind, _ key: OpenLaneKey, seenN: UInt64 = 0, session: OpenLaneBoard.SessionRecord? = nil,
+                                  laneToken: String? = nil) {
         lastActionID &+= 1
         let isFileBound = kind == .close || kind == .select
-        queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session, epoch: isFileBound ? board.epoch : nil))
+        // An open carries the token its lane will have on the hub, so a later close or selection made here names the same one.
+        let token = kind == .open ? OpenLaneBoard.newEpoch() : laneToken
+        queue.append(Action(kind, key, seenN: seenN, id: lastActionID, session: session, epoch: isFileBound ? board.epoch : nil, laneToken: token))
     }
 
     public var unpublished: Bool { !queue.isEmpty }
@@ -97,7 +100,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
             return true
         }
         guard let held = board.lane(key), effective.lane(key) != nil else { return false }
-        enqueue(.close, key, seenN: held.n)
+        enqueue(.close, key, seenN: held.n, laneToken: held.token)
         return true
     }
 
@@ -106,14 +109,25 @@ public struct OpenLaneReplica: Equatable, Sendable {
     public mutating func recordSelection(_ key: OpenLaneKey, now: Date = Date()) -> Bool {
         if effective.selection?.key == key { return false }
         queue.removeAll { $0.kind == .select }
-        enqueue(.select, key, seenN: board.selection?.n ?? 0)
+        enqueue(.select, key, seenN: board.selection?.n ?? 0, laneToken: effective.lane(key)?.token)
         return true
     }
 
     // MARK: What the hub says
 
+    /// The one way a board read from the hub is taken in, wherever it was read. A file that went backwards, was restored
+    /// or is another file is dropped first (no view closes for what the old one listed, and the replica reads afresh), so
+    /// nothing can take a board in without that check. True when the board was a replacement.
+    @discardableResult
+    public mutating func take(_ hub: OpenLaneBoard) -> Bool {
+        let replaced = isReplacement(by: hub)
+        if replaced { forgetFile() }
+        absorb(hub)
+        return replaced
+    }
+
     /// Take the board just read as the hub's truth. Nothing here is dropped: the queue stays until the hub has it.
-    public mutating func absorb(_ hub: OpenLaneBoard) {
+    private mutating func absorb(_ hub: OpenLaneBoard) {
         var seen = confirmed
         for lane in hub.lanes.values { seen[lane.key.canonical] = lane.n }
         // Actions made against a file that had no id belong to the same file once another Mac gave it one.
@@ -153,7 +167,7 @@ public struct OpenLaneReplica: Equatable, Sendable {
             for action in carried where action.kind == .open && !kept.contains(action.id) {
                 if let held = hubBoard.lane(action.key) {
                     lastActionID &+= 1
-                    remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID, epoch: hubBoard.epoch))
+                    remaining.append(Action(.close, action.key, seenN: held.n, id: lastActionID, epoch: hubBoard.epoch, laneToken: held.token))
                 }
             }
         } else {

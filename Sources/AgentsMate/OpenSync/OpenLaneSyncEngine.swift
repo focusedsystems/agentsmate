@@ -161,9 +161,8 @@ public struct OpenLaneSyncEngine: Sendable {
             if let raw {
                 do { hub = try OpenLaneBoard.decode(raw) } catch { return .paused("\(error)") }
                 // A replaced file is never taken as a continuation, in a newer format or not.
-                if replica.isReplacement(by: hub) { replica.hubWasReplaced() }
                 if hub.isNewerThanKnown {
-                    replica.absorb(hub)
+                    replica.take(hub)
                     save(replica, to: cache)
                     return .readOnly
                 }
@@ -179,7 +178,7 @@ public struct OpenLaneSyncEngine: Sendable {
             // A file that went backwards, was restored, or is another file says nothing about a lane being closed:
             // the old board is dropped (no view closes for it), the new one is read afresh, and what this Mac has open
             // is added to it.
-            if raw != nil { replica.absorb(hub) }
+            if raw != nil { replica.take(hub) }
             if !seeded, firstContact || raw == nil || replica.needsSeed {
                 seed?(&replica)
                 replica.seeded()
@@ -219,5 +218,5 @@ public struct OpenLaneSyncEngine: Sendable {
 
 extension OpenLaneReplica {
     /// The hub has no file and this Mac has nothing to put in one.
-    mutating func contactedWithoutFile() { absorb(OpenLaneBoard()) }
+    mutating func contactedWithoutFile() { take(OpenLaneBoard()) }
 }
