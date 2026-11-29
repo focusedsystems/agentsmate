@@ -216,37 +216,49 @@ final class ScrollbackGovernorTests: XCTestCase {
         return total
     }
 
+    /// Lines SwiftTerm holds, and the slots of its line list that have a line in them. Right after a
+    /// resize SwiftTerm has filled every slot up to the capacity with a blank line, so the slots
+    /// are the memory in lines, and counting them gives the same answer on every machine.
+    private func materialised(_ view: AgentTerminalView) -> (held: Int, slots: Int) {
+        let buffer = view.getTerminal().normalBuffer
+        return (buffer.lines.count, buffer.lines.getArray().reduce(0) { $0 + ($1 == nil ? 0 : 1) })
+    }
+
     func testALaneThatHasPrintedLittleHoldsLittleWhateverItsLimit() {
-        let start = heapInUse()
-        let plain = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
-        plain.scrollback.isEnabled = false
-        window.contentView?.addSubview(plain)
-        plain.setScrollbackLimit(12_000)
-        plain.setFrameSize(NSSize(width: 1500, height: 500))
-        feed([plain], text(0..<300, width: 100, tag: "p"))
-        let plainBytes = heapInUse() - start
-
-        let mid = heapInUse()
-        let governed = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
-        window.contentView?.addSubview(governed)
-        governed.setScrollbackLimit(12_000)
-        governed.setFrameSize(NSSize(width: 1500, height: 500))
-        feed([governed], text(0..<300, width: 100, tag: "p"))
-        let governedBytes = heapInUse() - mid
-
-        let cols = governed.getTerminal().cols
-        let line = cols * MemoryLayout<CharData>.stride
-        XCTAssertGreaterThan(plainBytes, 12_000 * line, "SwiftTerm on its own holds a line for every slot of the limit")
-        XCTAssertLessThan(governedBytes, 2_000 * line, "the governed lane holds about what it printed")
-        XCTAssertLessThan(governedBytes * 8, plainBytes)
+        func lane(governed: Bool) -> AgentTerminalView {
+            let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+            view.scrollback.isEnabled = governed
+            window.contentView?.addSubview(view)
+            view.setScrollbackLimit(12_000)
+            view.setFrameSize(NSSize(width: 1500, height: 500))
+            feed([view], text(0..<300, width: 100, tag: "p"))
+            return view
+        }
+        let heapBefore = heapInUse()
+        let plain = lane(governed: false)
+        let heapPlain = heapInUse()
+        let governed = lane(governed: true)
+        let heapGoverned = heapInUse()
+        let p = materialised(plain), g = materialised(governed)
+        // Logged for the reader; nothing asserts on it, since other threads allocate too.
+        print("heap: plain +\((heapPlain - heapBefore) / 1_000_000) MB, governed +\((heapGoverned - heapPlain) / 1_000_000) MB; lines held \(p.held) and \(g.held), slots filled \(p.slots) and \(g.slots)")
+        XCTAssertEqual(p.held, g.held)
+        XCTAssertGreaterThanOrEqual(p.slots, 12_000, "SwiftTerm on its own holds a line for every slot of the limit")
+        XCTAssertLessThanOrEqual(g.slots, g.held + ScrollbackGovernor.headroom + 8, "the governed lane holds about what it printed")
+        XCTAssertLessThan(g.slots * 8, p.slots)
+        XCTAssertEqual(governed.scrollback.capacity, 12_000)
     }
 
     func testAnUnstartedLaneHoldsNoHistory() {
         let start = heapInUse()
         let views = (0..<20).map { _ in AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480)) }
-        let each = (heapInUse() - start) / views.count
+        print("heap: 20 unstarted lanes +\((heapInUse() - start) / 1_000) KB")
         XCTAssertEqual(views[0].getTerminal().options.scrollback, 0)
-        XCTAssertLessThan(each, 400_000, "an unstarted lane's terminal holds its screen, not 500 lines")
+        for view in views {
+            let lines = materialised(view)
+            XCTAssertLessThanOrEqual(lines.slots, view.getTerminal().rows + 8, "an unstarted lane's terminal holds its screen, not 500 lines")
+            XCTAssertEqual(lines.held, view.getTerminal().rows)
+        }
     }
 
     func testTheLimitIsAvailableToOutputAndRestoredAfterEveryResize() {
@@ -331,7 +343,10 @@ final class ScrollbackGovernorTests: XCTestCase {
             session.start(configuration: configuration, font: lane)
             session.view.setFrameSize(NSSize(width: 1600, height: 780))
         }
-        XCTAssertLessThan(first, 64_000_000, "first start and layout, rose \(first / 1_000_000) MB")
+        var lines = materialised(session.view)
+        print("footprint: first start and layout rose \(first / 1_000_000) MB; \(lines.held) lines held, \(lines.slots) slots filled")
+        XCTAssertLessThanOrEqual(lines.slots, lines.held + ScrollbackGovernor.headroom + 8, "first start and layout")
+        XCTAssertEqual(session.view.scrollback.capacity, 50_000)
         feed([session.view], text(0..<4000, width: 100, tag: "run"))
         session.detach()
         // A restart builds a new view in SwiftTerm's own font, then sets the lane's.
@@ -341,24 +356,62 @@ final class ScrollbackGovernorTests: XCTestCase {
             window.contentView?.addSubview(session.view)
             session.view.setFrameSize(NSSize(width: 1600, height: 780))
         }
-        XCTAssertLessThan(second, 64_000_000, "restart, rose \(second / 1_000_000) MB")
+        lines = materialised(session.view)
+        print("footprint: restart rose \(second / 1_000_000) MB; \(lines.held) lines held, \(lines.slots) slots filled")
+        XCTAssertLessThanOrEqual(lines.slots, lines.held + ScrollbackGovernor.headroom + 8, "restart")
         XCTAssertEqual(session.view.scrollback.capacity, 50_000)
     }
 
+    /// A font change and a drag are run in the steps the view runs them in, with a look at the line
+    /// list between SwiftTerm's resize and the hand-back, which is where the most memory is held.
     func testAFontChangeToAnotherTypefaceNeverAllocatesAnythingNearTheLimit() {
         let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
         window.contentView?.addSubview(view)
         view.setScrollbackLimit(50_000)
         view.setFrameSize(NSSize(width: 1600, height: 700))
         feed([view], text(0..<3000, width: 100, tag: "f"))
-        // What the whole limit would take at this width. Footprint is noisy in a full run, so the
-        // bound is a fraction of that, well under it and well over what 3,000 lines need.
-        let wholeLimit = 50_000 * view.getTerminal().cols * MemoryLayout<CharData>.stride
-        let rose = rise {
-            view.setLaneFont(NSFont(name: "Menlo", size: 18) ?? NSFont.monospacedSystemFont(ofSize: 18, weight: .bold))
-            view.setLaneFont(NSFont.monospacedSystemFont(ofSize: 9, weight: .regular))
+        let terminal = view.getTerminal()
+        for next in [NSFont(name: "Menlo", size: 18) ?? NSFont.monospacedSystemFont(ofSize: 18, weight: .bold),
+                     NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)] {
+            let held = materialised(view).held
+            view.scrollback.willChangeFont(from: view.font, to: next, terminal: terminal)
+            let cut = view.scrollback.capacity
+            XCTAssertLessThan(cut, 50_000 / 2, "room made for a font change with \(held) lines in use is well under the limit")
+            XCTAssertLessThanOrEqual(cut, held * 4 + terminal.rows * 4 + 1_200, "and a few times the lines in use at most")
+            XCTAssertGreaterThanOrEqual(cut, held - terminal.rows, "and never below the lines held")
+            view.font = next
+            let peak = materialised(view)
+            XCTAssertLessThanOrEqual(peak.slots, cut + terminal.rows + 8, "SwiftTerm filled no more than the cut capacity")
+            view.scrollback.didResize(terminal)
+            let after = materialised(view)
+            XCTAssertLessThanOrEqual(after.slots, after.held + ScrollbackGovernor.headroom + 8, "blank lines handed back")
+            XCTAssertEqual(view.scrollback.capacity, 50_000)
         }
-        XCTAssertLessThan(rose, wholeLimit / 2, "two font changes with 3,000 lines in use rose \(rose / 1_000_000) MB of \(wholeLimit / 1_000_000) MB")
+    }
+
+    func testADragNeverAllocatesAnythingNearTheLimitEither() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        window.contentView?.addSubview(view)
+        view.setScrollbackLimit(50_000)
+        view.setFrameSize(NSSize(width: 1600, height: 700))
+        feed([view], text(0..<3000, width: 100, tag: "d"))
+        let terminal = view.getTerminal()
+        for width in [1200, 700, 1500] {
+            let held = materialised(view).held
+            let size = NSSize(width: CGFloat(width), height: 700)
+            view.scrollback.willResize(from: view.frame.size, to: size, terminal: terminal)
+            let cut = view.scrollback.capacity
+            XCTAssertLessThan(cut, 50_000 / 4, "room made for a drag to \(width) with \(held) lines in use")
+            XCTAssertGreaterThanOrEqual(cut, held - terminal.rows)
+            view.scrollback.isEnabled = false
+            view.setFrameSize(size)
+            view.scrollback.isEnabled = true
+            XCTAssertLessThanOrEqual(materialised(view).slots, cut + terminal.rows + 8, "SwiftTerm filled no more than the cut capacity")
+            view.scrollback.didResize(terminal)
+            let after = materialised(view)
+            XCTAssertLessThanOrEqual(after.slots, after.held + ScrollbackGovernor.headroom + 8)
+            XCTAssertEqual(view.scrollback.capacity, 50_000)
+        }
     }
 
     // MARK: What the review asked about
@@ -603,11 +656,6 @@ final class ScrollbackGovernorTests: XCTestCase {
     }
 
     // MARK: Full lanes, wrapped lists, tall changes, memory handed back
-
-    private func materialised(_ view: AgentTerminalView) -> (held: Int, slots: Int) {
-        let buffer = view.getTerminal().normalBuffer
-        return (buffer.lines.count, buffer.lines.getArray().reduce(0) { $0 + ($1 == nil ? 0 : 1) })
-    }
 
     func testAFullLaneThatHasWrappedItsListNarrowsAndWidensLikePlainSwiftTerm() {
         let p = pair(limit: 1500)
