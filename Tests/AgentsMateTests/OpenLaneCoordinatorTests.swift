@@ -22,6 +22,10 @@ final class FakeHost: OpenLaneHost {
     var closedViews: [String] = []
     var selections: [String] = []
     var rowReads = 0
+    /// How many times the app would publish: one per batch, and one per call made outside a batch.
+    var publishes = 0
+    var batching = false
+    func performBatch(_ changes: () -> Void) { batching = true; changes(); batching = false; publishes += 1 }
     var closeResult = true
     var selectResult = true
     /// Called inside closeView / selectLane, as a store whose own hooks fire would.
@@ -43,6 +47,7 @@ final class FakeHost: OpenLaneHost {
     func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy: OpenLaneOperation?) -> Bool {
         if let ifStartedBy, startedBy[laneID] != ifStartedBy { return false }
         closedBy[laneID] = ifStartedBy
+        if !batching { publishes += 1 }
         duringClose?(laneID, operation)
         guard closeResult else { return false }
         closedViews.append(laneID)
@@ -53,6 +58,7 @@ final class FakeHost: OpenLaneHost {
         duringSelect?(id, operation)
         guard selectResult else { return false }
         selections.append(id)
+        if !batching { publishes += 1 }
         return true
     }
 }
@@ -98,10 +104,12 @@ final class SharedHub: @unchecked Sendable {
         guard let data = try? transport.read() else { return nil }
         return try? OpenLaneSet.decode(data)
     }
-    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome) {
-        { [transport] replica, now in
+    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (set: OpenLaneSet?, outcome: OpenLaneSyncEngine.Outcome) {
+        { [transport] replica, now, seed in
             var copy = replica
-            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now)
+            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now) {
+                $0.seed(confirmedOpen: seed, selected: nil, now: now)
+            }
             return (copy.set, outcome)
         }
     }
@@ -380,7 +388,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(p.hub.transport.writes, writes, "applying a close published nothing")
     }
 
-    func testADelayedEchoIsStillRecognisedAfterTheCallReturned() async {
+    func testADelayedEchoOfTheExactOperationIsRecognisedOnceAndAForgedOneIsRodsAction() async {
         let p = await pair(["a"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         var token: OpenLaneOperation?
@@ -388,9 +396,16 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.laptop.personClosed("L-a"); await p.laptop.waitUntilIdle()
         p.desk.sync(); await p.desk.waitUntilIdle()
         let writes = p.hub.transport.writes
+        // The echo arrives after the call returned: it is the very change, once.
         p.desk.personClosed("L-a", origin: .sync(token!))
         XCTAssertEqual(p.desk.echoesIgnored, 1)
         XCTAssertEqual(p.hub.transport.writes, writes)
+        // The same token again, a token for another lane or action, and one never issued: all Rod's.
+        p.desk.personOpened("L-a", origin: .sync(token!))
+        XCTAssertEqual(p.desk.echoesIgnored, 1, "consumed once")
+        XCTAssertEqual(p.desk.replica.set.entry(key("a"))?.state, .open, "recorded as the person's open")
+        p.desk.personClosed("L-a", origin: .sync(OpenLaneOperation(id: 999_999)))
+        XCTAssertEqual(p.desk.echoesIgnored, 1, "an operation never issued is not an echo")
     }
 
     func testTheSamePersonsActionDuringACatchUpIsRecordedAndDoesNotCrash() async {
@@ -561,5 +576,61 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         p.desk.personClosed("S"); p.desk.personSelected("S"); await p.desk.waitUntilIdle()
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         XCTAssertTrue(p.laptopHost.selections.isEmpty)
+    }
+    // MARK: Rod's own open is never undone
+
+    func testAnOpenRodMadeWhileOfflineSurvivesAnOlderCloseFromTheOtherMacAndTheFirstCatchUp() async {
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        deskHost.rows = [row("a", attached: true)]
+        laptopHost.rows = [row("a", attached: false)]
+        let desk = mac("desk", hub: hub, host: deskHost)
+        let laptop = mac("laptop", hub: hub, host: laptopHost, live: ["a"])
+        desk.personOpened("L-a"); await desk.waitUntilIdle()
+        laptop.sync(); await laptop.waitUntilIdle()
+        // The laptop goes offline. The desktop closes it and the laptop's Rod opens it again, unseen by the desktop.
+        hub.transport.unreachable = true
+        deskHost.rows[0].isAttached = true
+        desk.personClosed("L-a"); desk.personOpened("L-a"); desk.personClosed("L-a")
+        laptopHost.rows[0].isAttached = true
+        laptop.personClosed("L-a"); laptopHost.rows[0].isAttached = true; laptop.personOpened("L-a")
+        hub.transport.unreachable = false
+        await desk.waitUntilIdle()
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertTrue(laptopHost.closedViews.isEmpty, "the view Rod just opened is not closed")
+        XCTAssertEqual(laptop.replica.set.entry(key("a"))?.state, .open)
+        desk.sync(); await desk.waitUntilIdle()
+        // A real later close, made after seeing it, wins and closes the laptop's view at its next catch-up.
+        desk.personClosed("L-a"); await desk.waitUntilIdle()
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertEqual(laptopHost.closedViews, ["L-a"])
+    }
+
+    func testAnOpenWhoseKeyWasNotConfirmedYetIsRecordedWhenItIsAndItsViewIsNotClosedMeanwhile() async {
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        deskHost.rows = [row("a", attached: true)]
+        laptopHost.rows = [OpenLaneRow(key: nil, laneID: "L-a", isAttached: true)]
+        let desk = mac("desk", hub: hub, host: deskHost)
+        let laptop = mac("laptop", hub: hub, host: laptopHost, live: ["a"])
+        desk.personOpened("L-a"); await desk.waitUntilIdle()
+        desk.personClosed("L-a"); await desk.waitUntilIdle()
+        laptop.personOpened("L-a")                       // no key yet: nothing recorded, remembered
+        XCTAssertTrue(laptop.replica.set.records(for: key("a")).isEmpty)
+        laptop.sync(); await laptop.waitUntilIdle()
+        XCTAssertTrue(laptopHost.closedViews.isEmpty)
+        laptopHost.rows = [row("a", attached: true)]     // the key is confirmed
+        laptop.catchUp()
+        XCTAssertEqual(laptop.replica.set.entry(key("a"))?.state, .open, "recorded now")
+        XCTAssertTrue(laptopHost.closedViews.isEmpty)
+    }
+
+    func testAHundredLaneCatchUpPublishesOnce() async {
+        let names = (0..<100).map { "lane-\($0)" }
+        let p = await pair(names, laptopAttached: true)
+        p.laptop.sync(); await p.laptop.waitUntilIdle()
+        for n in names { p.laptop.personClosed("L-" + n) }
+        await p.laptop.waitUntilIdle()
+        p.desk.sync(); await p.desk.waitUntilIdle()
+        XCTAssertEqual(p.deskHost.closedViews.count, 100)
+        XCTAssertEqual(p.deskHost.publishes, 1, "one publish for the whole catch-up, not one per lane")
     }
 }
