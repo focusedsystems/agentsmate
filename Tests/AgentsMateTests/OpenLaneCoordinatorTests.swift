@@ -18,6 +18,7 @@ final class FakeHost: OpenLaneHost {
     var hasUnsentText = false
     var isLoadingRows = false
     var reopensLanes = true
+    var syncsOpenLanes = true
     var attached: [String] = []
     var closedViews: [String] = []
     var selections: [String] = []
@@ -106,11 +107,13 @@ final class SharedHub: @unchecked Sendable {
         guard let data = try? transport.read() else { return nil }
         return try? OpenLaneBoard.decode(data)
     }
-    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome) {
-        { [transport] replica, now, seed in
-            var copy = replica
-            let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now) { $0.seed(confirmedOpen: seed) }
-            return (copy, outcome)
+    func io(cache: MemoryCache) -> @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome) {
+        { [transport] replica, now, seed, canWrite in
+            await Task.detached {
+                var copy = replica
+                let outcome = OpenLaneSyncEngine(transport: transport, cache: cache).sync(&copy, now: now, seed: { $0.seed(confirmedOpen: seed) }, canWrite: canWrite)
+                return (copy, outcome)
+            }.value
         }
     }
 }
@@ -759,5 +762,88 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         XCTAssertEqual(c.status, .idle)
         XCTAssertFalse(c.isBackingOff)
         XCTAssertTrue(c.replica.queue.isEmpty, "what Rod did while it was down reached the hub")
+    }
+
+    // MARK: The setting is enforced, and a missing value is off
+
+    private func offSetup() -> (c: OpenLaneCoordinator, host: FakeHost, hub: SharedHub) {
+        let hub = SharedHub(), host = FakeHost()
+        host.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: true)]
+        let clock = TestClock()
+        let c = OpenLaneCoordinator(host: host, replica: OpenLaneReplica(actor: "laptop")!, probe: FakeProbe(answers: ["a": .live(AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000)!)]),
+                                    thisMac: ["hub-mac"], now: { clock.now }, readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        return (c, host, hub)
+    }
+
+    func testWithTheSettingOffNothingIsRecordedReadWrittenAttachedClosedOrSelected() async {
+        let (c, host, hub) = offSetup()
+        host.syncsOpenLanes = false
+        c.syncSettingChanged()
+        c.personOpened("L-a"); c.personSelected("L-a"); c.personClosed("L-a")
+        c.sync(); c.catchUp()
+        await c.waitUntilIdle()
+        XCTAssertTrue(c.replica.queue.isEmpty)
+        XCTAssertEqual(hub.transport.reads, 0)
+        XCTAssertEqual(hub.transport.writes, 0)
+        XCTAssertEqual(c.hostCalls, 0)
+        XCTAssertTrue(host.attached.isEmpty && host.closedViews.isEmpty && host.selections.isEmpty)
+        XCTAssertEqual(host.rowReads, 0, "not even the rows are looked at")
+    }
+
+    func testTurningItOffDropsWhatWasUnsentSoItIsNotUploadedWhenTurnedOnAgain() async {
+        let (c, host, hub) = offSetup()
+        hub.transport.unreachable = true
+        c.personOpened("L-a"); await c.waitUntilIdle()
+        XCTAssertFalse(c.replica.queue.isEmpty, "queued while the hub was down")
+        host.syncsOpenLanes = false; c.syncSettingChanged()
+        XCTAssertTrue(c.replica.queue.isEmpty)
+        hub.transport.unreachable = false
+        host.syncsOpenLanes = true; c.syncSettingChanged(); await c.waitUntilIdle()
+        XCTAssertNil(hub.transport.data, "what was recorded before was not uploaded")
+    }
+
+    func testTurningItOffDuringARoundInFlightWritesNothing() async {
+        let (c, host, hub) = offSetup()
+        c.personOpened("L-a")                                  // starts a round
+        await c.waitUntilIdle()
+        hub.transport.data = nil
+        let writesBefore = hub.transport.writes
+        let block = DispatchSemaphore(value: 0)
+        hub.transport.blockReads = block
+        c.personOpened("L-a")                                   // already queued: nothing new
+        host.rows[0].isAttached = true
+        c.personClosed("L-a"); c.personOpened("L-a")            // a new queue entry and a new round, held on its read
+        for _ in 0..<50 { await Task.yield() }
+        host.syncsOpenLanes = false; c.syncSettingChanged()
+        hub.transport.blockReads = nil
+        block.signal(); block.signal(); block.signal()
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(hub.transport.writes, writesBefore, "no further write after it was turned off")
+        XCTAssertNil(hub.transport.data)
+        XCTAssertTrue(c.replica.queue.isEmpty)
+    }
+
+    func testTurningItOffVoidsAnAttachAlreadyWaitingOnItsCheck() async {
+        let probe = GatedProbe(.live(AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1_800_000_000)!))
+        let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
+        deskHost.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: true)]
+        laptopHost.rows = [OpenLaneRow(key: laneKey("a"), laneID: "L-a", isAttached: false)]
+        let clock = TestClock()
+        func mac(_ a: String, _ h: FakeHost, _ p: any SessionProbe) -> OpenLaneCoordinator {
+            OpenLaneCoordinator(host: h, replica: OpenLaneReplica(actor: a)!, probe: p, thisMac: ["hub-mac"], now: { clock.now },
+                                readIO: { await hub.read() }, syncIO: hub.io(cache: MemoryCache()))
+        }
+        let desk = mac("desk", deskHost, FakeProbe(answers: [:])), laptop = mac("laptop", laptopHost, probe)
+        desk.personOpened("L-a"); for _ in 0..<4 { await desk.waitUntilIdle() }
+        laptop.sync(); await laptop.waitUntilIdle()
+        laptopHost.attached = []; laptopHost.rows[0].isAttached = false; laptop.invalidateAll()
+        await probe.hold()
+        laptop.catchUp()
+        await probe.waitUntilAsked(2)
+        laptopHost.syncsOpenLanes = false; laptop.syncSettingChanged()
+        await probe.release()
+        await laptop.waitUntilIdle()
+        XCTAssertTrue(laptopHost.attached.isEmpty)
     }
 }

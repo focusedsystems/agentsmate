@@ -28,6 +28,9 @@ public protocol OpenLaneHost: AnyObject, Sendable {
     var hasUnsentText: Bool { get }
     /// Whether rows are still loading, so an absent row proves nothing.
     var isLoadingRows: Bool { get }
+    /// The person's setting "Keep open lanes in sync between Macs". Missing means off: nothing is recorded,
+    /// read, written, attached or closed for it while this is false.
+    var syncsOpenLanes: Bool { get }
     /// The setting "Reopen the lanes open at quit". Off, nothing is opened
     /// automatically (and that is not a close).
     var reopensLanes: Bool { get }
@@ -65,6 +68,14 @@ public extension OpenLaneHost {
 /// The runner's launcher slot is unused here: the coordinator starts the line itself.
 private struct NeverLaunches: AttachLauncher {
     func launch(line: String, laneID: String) async -> AttachResult { .cancelled }
+}
+
+/// A flag a background round can read without touching the main actor.
+final class SharingFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    var isOn: Bool { lock.withLock { on } }
+    func set(_ value: Bool) { lock.withLock { on = value } }
 }
 
 /// Keeps one app's open lanes in step with the other Macs. It records what
@@ -106,7 +117,8 @@ public final class OpenLaneCoordinator {
     private let thisMac: Set<String>
     private let now: @Sendable () -> Date
     private let persist: @Sendable (OpenLaneReplica) -> Void
-    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
+    private let syncIO: @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)
+    private let sharing = SharingFlag()
     private var syncing = false
     /// A hub that cannot be read is asked again after a growing wait, quietly, not on every action or every activation.
     private var failures = 0
@@ -129,9 +141,10 @@ public final class OpenLaneCoordinator {
                 now: @escaping @Sendable () -> Date = { Date() },
                 persist: @escaping @Sendable (OpenLaneReplica) -> Void = { _ in },
                 readIO: @escaping @Sendable () async -> OpenLaneBoard?,
-                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey]) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
+                syncIO: @escaping @Sendable (OpenLaneReplica, Date, [OpenLaneKey], @escaping @Sendable () -> Bool) async -> (replica: OpenLaneReplica?, outcome: OpenLaneSyncEngine.Outcome)) {
         self.host = host; self.replica = replica; self.thisMac = thisMac
         self.now = now; self.persist = persist; self.syncIO = syncIO
+        sharing.set(host.syncsOpenLanes)
         self.readIO = readIO
         self.probe = probe
         self.runner = AttachRunner(probe: probe, launcher: NeverLaunches())
@@ -173,7 +186,7 @@ public final class OpenLaneCoordinator {
     private var openedHere: Set<String> = []
 
     private func confirmPendingOpens() {
-        guard let host else { return }
+        guard recordingAllowed, let host else { return }
         for id in openedHere.sorted() {
             guard let key = host.openLaneKey(forLane: id) else { continue }
             openedHere.remove(id)
@@ -191,14 +204,14 @@ public final class OpenLaneCoordinator {
             guard case .live(let identity) = await probe.liveness(kind: key.kind, host: key.host, session: session),
                   let record = OpenLaneBoard.SessionRecord(id: identity.id, created: identity.created, serverPID: identity.serverPID,
                                                            serverStart: identity.serverStart, columns: identity.columns, rows: identity.rows),
-                  let self, !self.stopped, self.replica.recordIdentity(key, record) else { return }
+                  let self, self.recordingAllowed, self.replica.recordIdentity(key, record) else { return }
             self.changed()
         }
     }
 
     /// The person opened a lane (here or from the dashboard).
     public func personOpened(_ laneID: String, origin: OpenLaneOrigin = .person) {
-        guard !isEcho(origin, lane: laneID, .open), OpenLaneSync.recordingEnabled else { return }
+        guard !isEcho(origin, lane: laneID, .open), recordingAllowed else { return }
         guard let key = host?.openLaneKey(forLane: laneID) else { openedHere.insert(laneID); return }
         if replica.recordOpen(key, now: now()) { changed(); captureSession(key) }
     }
@@ -208,13 +221,13 @@ public final class OpenLaneCoordinator {
         guard !isEcho(origin, lane: laneID, .close) else { return }
         openedHere.remove(laneID)
         cancelAttempts(forLane: laneID)
-        guard OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
+        guard recordingAllowed, let key = host?.openLaneKey(forLane: laneID) else { return }
         if replica.recordClose(key, now: now()) { changed() }
     }
 
     /// The person selected a lane.
     public func personSelected(_ laneID: String, origin: OpenLaneOrigin = .person) {
-        guard !isEcho(origin, lane: laneID, .select), OpenLaneSync.recordingEnabled, let key = host?.openLaneKey(forLane: laneID) else { return }
+        guard !isEcho(origin, lane: laneID, .select), recordingAllowed, let key = host?.openLaneKey(forLane: laneID) else { return }
         if replica.recordSelection(key, now: now()) { changed() }
     }
 
@@ -265,8 +278,26 @@ public final class OpenLaneCoordinator {
         if !allowed { invalidateAll() }
     }
 
+    /// Recording, reading and writing need the package switch and the person's setting; a missing host is off.
+    private var recordingAllowed: Bool { !stopped && OpenLaneSync.recordingEnabled && host?.syncsOpenLanes == true }
+
     private var allowed: Bool {
-        !stopped && !asleep && OpenLaneSync.recordingEnabled && OpenLaneSync.automaticOpeningEnabled && (host?.reopensLanes ?? false)
+        recordingAllowed && !asleep && OpenLaneSync.automaticOpeningEnabled && (host?.reopensLanes ?? false)
+    }
+
+    /// The setting changed. Off: the round in flight is cancelled and writes nothing, attempts are void, pending opens
+    /// and unsent actions are dropped, so nothing recorded earlier is uploaded if it is turned on again later. On: sync.
+    public func syncSettingChanged() {
+        let on = host?.syncsOpenLanes == true
+        sharing.set(on)
+        guard !on else { sync(); return }
+        syncTask?.cancel()
+        syncing = false; rerun = false
+        invalidateAll()
+        openedHere = []
+        replica.discardUnsent()
+        status = .idle
+        save()
     }
 
     // MARK: Syncing
@@ -275,7 +306,7 @@ public final class OpenLaneCoordinator {
     /// the app coming to the front, wake and reconnect, and a slow timer;
     /// never a view body.
     public func sync() {
-        guard OpenLaneSync.recordingEnabled, !stopped else { return }
+        guard recordingAllowed else { return }
         if let notBefore, now() < notBefore { return }
         if syncing { rerun = true; return }
         syncing = true
@@ -284,9 +315,11 @@ public final class OpenLaneCoordinator {
         let seed = replica.contacted ? [] : (host?.openLaneRows().filter(\.isAttached).compactMap(\.key) ?? [])
         syncTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.syncIO(snapshot, time, seed)
+            let flag = self.sharing
+            let result = await self.syncIO(snapshot, time, seed, { flag.isOn })
             self.syncing = false
-            guard !self.stopped else { return }
+            // Turned off while the round ran: nothing from it is taken in.
+            guard self.recordingAllowed else { return }
             switch result.outcome {
             case .synced, .readOnly, .contended:
                 self.status = .idle
@@ -495,8 +528,8 @@ public final class OpenLaneCoordinator {
     /// person has opened the lane here since.
     private func checkAfterAttach(laneID: String, key: OpenLaneKey, n: UInt64, operation: OpenLaneOperation) {
         Task { @MainActor [weak self] in
-            guard let self, let fresh = await self.readIO() else { return }
-            guard !self.stopped, self.launched[laneID]?.operation == operation else { return }
+            guard let self, self.allowed, let fresh = await self.readIO() else { return }
+            guard self.allowed, self.launched[laneID]?.operation == operation else { return }
             self.replica.absorb(fresh)
             // Gone from the hub since this attach was authorised, and not opened again here.
             guard fresh.lane(key) == nil, self.replica.effective.lane(key) == nil else { return }
