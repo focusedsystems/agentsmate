@@ -64,6 +64,11 @@ public enum AttachOnly {
         /// The window's size when asked, to size the terminal before an attach. Not part of what must match.
         public var columns: Int?
         public var rows: Int?
+        /// This session's identity as the board records it.
+        public var record: OpenLaneBoard.SessionRecord? {
+            OpenLaneBoard.SessionRecord(id: id, created: created, serverPID: serverPID, serverStart: serverStart, columns: columns, rows: rows)
+        }
+
         public static func == (a: TmuxIdentity, b: TmuxIdentity) -> Bool {
             a.name == b.name && a.id == b.id && a.created == b.created && a.serverPID == b.serverPID
                 && a.serverStart == b.serverStart && a.socket == b.socket && a.version == b.version
@@ -117,11 +122,11 @@ public enum AttachOnly {
             return .clickToConnect(reason: "Attaching a \(kind) session can start it again, so it is not connected automatically.")
         }
         guard let identity else { return .clickToConnect(reason: "The session was not confirmed running on that host, so it was not connected.") }
-        // With no client attached the session is connected only if it is the very session this app recorded when
-        // the person last had the lane open: its id, creation time, and the server's pid and start all still match.
-        let needsClient = identity.attached == 0 ? !matches(recorded, identity) : false
-        guard identity.attached > 0 || !needsClient else {
-            return .clickToConnect(reason: "Nothing has this session open and it is not the one recorded for this lane, so it is not connected.")
+        // Every automatic attach, with a client or without one, connects only the very session this app recorded when the
+        // person had the lane open: its id, creation time, and the server's pid and start must all still match. A name
+        // alone can be another session that took it; no record, or any difference, is a click.
+        guard matches(recorded, identity) else {
+            return .clickToConnect(reason: "This is not the session recorded for this lane (or none was recorded), so it is not connected.")
         }
         guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
@@ -138,7 +143,7 @@ public enum AttachOnly {
             "#{==:#{session_name},\(identity.name)}", "#{==:#{session_created},\(identity.created)}",
             "#{==:#{pid},\(identity.serverPID)}", "#{==:#{start_time},\(identity.serverStart)}",
             "#{==:#{socket_path},\(identity.socket)}", "#{==:#{version},\(identity.version)}",
-        ] + (identity.attached == 0 ? [] : ["#{>:#{session_attached},0}"]))
+        ])
         let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
         let run = "\(program) if-shell -F -t \(ShellQuote.quote(id)) \(ShellQuote.quote(condition)) \(ShellQuote.quote(attach)) "
@@ -211,8 +216,10 @@ public enum AttachOnly {
         }
     }
 
+    /// An absolute path only, and only characters that need no quoting. A bare name would be looked up in whatever PATH
+    /// the process has, which is not the PATH the other half of an attach uses.
     static func isSafeProgram(_ path: String) -> Bool {
-        !path.isEmpty && path.utf8.count <= 200 && path.utf8.allSatisfy {
+        path.hasPrefix("/") && path.count > 1 && path.utf8.count <= 200 && path.utf8.allSatisfy {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2F || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
         } && !path.hasPrefix("-")
     }
@@ -382,8 +389,11 @@ public struct AttachRunner: Sendable {
         public var laneID: String, kind: String, host: String, session: String
         /// The identity this lane's session had when last attached, if known.
         public var known: AttachOnly.TmuxIdentity?
-        public init(laneID: String, kind: String, host: String, session: String, known: AttachOnly.TmuxIdentity? = nil) {
-            self.laneID = laneID; self.kind = kind; self.host = host; self.session = session; self.known = known
+        /// The identity the board recorded for the lane. Without it, or if anything differs, nothing is attached.
+        public var recorded: OpenLaneBoard.SessionRecord?
+        public init(laneID: String, kind: String, host: String, session: String, known: AttachOnly.TmuxIdentity? = nil,
+                    recorded: OpenLaneBoard.SessionRecord? = nil) {
+            self.laneID = laneID; self.kind = kind; self.host = host; self.session = session; self.known = known; self.recorded = recorded
         }
     }
 
@@ -433,7 +443,7 @@ public struct AttachRunner: Sendable {
         case .live(let identity):
             // A session the lane was last attached as must still be that one.
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, recorded: target.recorded) else { return .failed }
             return await launcher.launch(line: line, laneID: target.laneID)
         }
     }

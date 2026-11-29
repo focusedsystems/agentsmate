@@ -56,13 +56,13 @@ final class AttachOnlyTests: XCTestCase {
     }
 
     func testTheLineChecksTheIdThenAttachesByIdWithBothKindsOfDashFInTheRightPlace() {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], tmux: "/opt/homebrew/bin/tmux") else {
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], tmux: "/opt/homebrew/bin/tmux", recorded: ident.record) else {
             return XCTFail()
         }
         XCTAssertTrue(line.contains("'/opt/homebrew/bin/tmux' -f /dev/null if-shell -F -t '$7'"), "one tmux command checks and attaches")
         XCTAssertTrue(line.contains("attach-session -E -f ignore-size -t "), "the config file is before the subcommand; the client flag is after it")
         for needle in ["#{==:#{session_name},cx-munki}", "#{==:#{session_created},1800000000}", "#{==:#{pid},4242}",
-                       "#{==:#{start_time},1799999000}", "#{==:#{socket_path},/private/tmp/tmux-501/default}", "#{>:#{session_attached},0}"] {
+                       "#{==:#{start_time},1799999000}", "#{==:#{socket_path},/private/tmp/tmux-501/default}"] {
             XCTAssertTrue(line.contains(needle), needle)
         }
         XCTAssertFalse(line.contains("=cx-munki"), "never by name")
@@ -73,7 +73,7 @@ final class AttachOnlyTests: XCTestCase {
     }
 
     func testARemoteLineGoesOverSSHInBatchModeWithTheSameCheck() {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["laptop"]) else { return XCTFail() }
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["laptop"], recorded: ident.record) else { return XCTFail() }
         XCTAssertTrue(line.hasPrefix("exec '/usr/bin/ssh' -t "))
         XCTAssertTrue(line.contains("-- 'hub-mac' "))
         for needle in ["'-a'", "'-x'", "'ForwardAgent=no'", "'ForwardX11=no'", "'ClearAllForwardings=yes'", "'ControlMaster=no'",
@@ -86,18 +86,18 @@ final class AttachOnlyTests: XCTestCase {
     }
 
     func testEveryConditionIsATwoOperandAndAndTheVersionMustBeTested() {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"]) else { return XCTFail() }
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"], recorded: ident.record) else { return XCTFail() }
         // No `#{&&:` has a third operand: counting commas at its own depth would show it; nested pairs only.
         let condition = line.components(separatedBy: "if-shell -F -t ").last ?? ""
         XCTAssertTrue(condition.contains("#{&&:#{&&:"))
         XCTAssertEqual(AttachOnly.all(["a", "b", "c"]), "#{&&:#{&&:a,b},c}")
         XCTAssertEqual(AttachOnly.all(["a"]), "a")
         let old = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1, version: "2.9")!
-        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: old, thisMac: ["h"]) else { return XCTFail("an untested tmux is a click") }
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: old, thisMac: ["h"], recorded: old.record) else { return XCTFail("an untested tmux is a click") }
     }
 
     func testARemoteLineAndQueryUseAnAbsoluteTmuxPath() {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "far", identity: ident, thisMac: ["h"]) else { return XCTFail() }
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "far", identity: ident, thisMac: ["h"], recorded: ident.record) else { return XCTFail() }
         XCTAssertTrue(line.contains("/opt/homebrew/bin/tmux"))
         let q = AttachOnly.identityQuery(name: "x", host: "far", thisMac: ["h"])
         XCTAssertTrue(q?.arguments.last?.contains("/opt/homebrew/bin/tmux") ?? false)
@@ -122,10 +122,17 @@ final class AttachOnlyTests: XCTestCase {
         other = rec; other.created += 1; click(other, "created changed: a recreated session with the same name")
         other = rec; other.serverPID += 1; click(other, "a restarted server")
         other = rec; other.serverStart += 1; click(other, "a restarted server, same pid")
-        // With a client attached the record is not needed.
+        // With a client attached the record is needed just the same, and no client is needed at attach time.
         let viewed = AttachOnly.TmuxIdentity(name: "a", id: "$7", created: 1_800_000_000, serverPID: 4242, serverStart: 1_799_999_000, attached: 1)!
-        guard case .attach(let withClient) = AttachOnly.plan(kind: "tmux", host: "h", identity: viewed, thisMac: ["h"]) else { return XCTFail() }
-        XCTAssertTrue(withClient.contains("#{>:#{session_attached},0}"))
+        guard case .attach(let withClient) = AttachOnly.plan(kind: "tmux", host: "h", identity: viewed, thisMac: ["h"], recorded: viewed.record) else { return XCTFail() }
+        XCTAssertFalse(withClient.contains("session_attached"))
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: viewed, thisMac: ["h"]) else {
+            return XCTFail("a session with a client but nothing recorded for the lane is a click: a name alone can be another session")
+        }
+        var collided = viewed.record!; collided.created += 5
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: viewed, thisMac: ["h"], recorded: collided) else {
+            return XCTFail("a session of the same name that is not the recorded one is a click")
+        }
         XCTAssertEqual(AttachOnly.windowSize(identity: idle, recorded: rec)?.columns, 120)
         XCTAssertEqual(AttachOnly.windowSize(identity: idle, recorded: rec)?.rows, 31, "one more than the window, for the status line")
     }
@@ -147,20 +154,20 @@ final class AttachOnlyTests: XCTestCase {
 
     func testASessionNobodyHasAttachedIsNotConnectedAutomatically() {
         let idle = AttachOnly.TmuxIdentity(name: "a", id: "$1", created: 1, attached: 0)!
-        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"]) else { return XCTFail() }
+        guard case .clickToConnect = AttachOnly.plan(kind: "tmux", host: "h", identity: idle, thisMac: ["h"], recorded: idle.record) else { return XCTFail() }
     }
 
     func testSharedSizingIsOptIn() {
-        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"], sizing: .shared) else { return XCTFail() }
+        guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"], sizing: .shared, recorded: ident.record) else { return XCTFail() }
         XCTAssertFalse(line.contains("ignore-size"))
     }
 
     func testHostileHostsAndProgramsAreRefused() {
         for bad in ["a b", "a;b", "$(x)", "-t", "", "a'b", "a\nb", ".hidden", String(repeating: "a", count: 101)] {
-            guard case .refused = AttachOnly.plan(kind: "tmux", host: bad, identity: ident, thisMac: ["hub-mac"]) else { return XCTFail(bad) }
+            guard case .refused = AttachOnly.plan(kind: "tmux", host: bad, identity: ident, thisMac: ["hub-mac"], recorded: ident.record) else { return XCTFail(bad) }
             XCTAssertNil(AttachOnly.identityQuery(name: bad, host: "h", thisMac: ["h"]))
         }
-        guard case .refused = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"], tmux: "tmux; rm") else { return XCTFail() }
+        guard case .refused = AttachOnly.plan(kind: "tmux", host: "h", identity: ident, thisMac: ["h"], tmux: "tmux; rm", recorded: ident.record) else { return XCTFail() }
     }
 
     func testTheIdentityQuestionIsReadOnlyAndSharesTheAttachQuoting() throws {
@@ -178,7 +185,7 @@ final class AttachOnlyTests: XCTestCase {
     func testALiveSessionIsAttachedThroughOnlyTheAttachLine() async {
         let launcher = StrictLauncher()
         let runner = AttachRunner(probe: FakeProbe(answers: ["live": .live(ident)]), launcher: launcher)
-        let result = await runner.connect(.init(laneID: "L", kind: "tmux", host: "hub-mac", session: "live"), thisMac: ["hub-mac"])
+        let result = await runner.connect(.init(laneID: "L", kind: "tmux", host: "hub-mac", session: "live", recorded: ident.record), thisMac: ["hub-mac"])
         XCTAssertEqual(result, .attached)
         XCTAssertEqual(launcher.launched.count, 1)
     }
@@ -211,7 +218,7 @@ final class AttachOnlyTests: XCTestCase {
         var scheduler = AttachScheduler()
         scheduler.want(["L"], selected: "L")
         let attempt = scheduler.next(now: t0)[0]
-        let result = await runner.connect(.init(laneID: attempt.id, kind: "tmux", host: "h", session: "s"), thisMac: ["h"])
+        let result = await runner.connect(.init(laneID: attempt.id, kind: "tmux", host: "h", session: "s", recorded: ident.record), thisMac: ["h"])
         scheduler.finish(attempt, result, now: t0)
         XCTAssertEqual(scheduler.states["L"], .notRunning)
         XCTAssertTrue(scheduler.next(now: t0.addingTimeInterval(3600)).isEmpty, "an ended session is not retried")
