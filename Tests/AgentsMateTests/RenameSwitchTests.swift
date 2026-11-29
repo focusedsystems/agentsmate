@@ -250,6 +250,20 @@ final class UndoRenameStateTests: XCTestCase {
 /// A result belongs to the exact run that produced it.
 @MainActor
 final class RunTokenTests: XCTestCase {
+    func testABindingChangedWhileAnAttachRunsStopsItsResultEvenWithTheSameNameStillQueued() async throws {
+        let store = store()
+        let gates = Gates()
+        store.headlessRun = { _, _, _ in await gates.wait(); return true }
+        let session = try XCTUnwrap(store.sessions["b"])
+        session.update(record: listed, polled: listed)
+        store.rename("b", to: "Mine")
+        try await waitFor(gates, runs: 1)
+        session.renameBinding += 1   // the count alone, with the run's own entry still in place
+        gates.release(0)
+        try await settle()
+        XCTAssertEqual(session.titleSync.pending, "Mine", "the result is for the binding it was started for")
+    }
+
     private final class Gates: @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: [CheckedContinuation<Void, Never>?] = []
@@ -306,8 +320,6 @@ final class RunTokenTests: XCTestCase {
             store.sync(lanes: [AgentLane(id: "b", title: "B", backendID: backendID)])
             let again = try XCTUnwrap(store.sessions["b"])
             again.update(record: listed, polled: listed)
-            gates.release(0)
-            try await settle()
             if sameName {
                 // The same name queued for the restored row.
                 again.titleSync.rowRenamed(to: "Mine")
@@ -316,7 +328,9 @@ final class RunTokenTests: XCTestCase {
                 store.rename("b", to: "Different")
             }
             store.flushPendingRenames()
-            try await waitFor(gates, runs: 2)
+            try await waitFor(gates, runs: 2)   // the old row's run is still going, and does not hold the new row back
+            gates.release(0)
+            try await settle()
             XCTAssertEqual(again.titleSync.pending, sameName ? "Mine" : "Different", "the old run's result did not type or clear anything")
             gates.release(1)
         }
@@ -337,6 +351,7 @@ final class RunTokenTests: XCTestCase {
             gates.release(firstEndsFirst ? 0 : 1)
             try await settle()
             store.flushPendingRenames()
+            try await settle()
             XCTAssertEqual(gates.started, 2, "the run still going is still counted, so no third one starts")
             gates.release(firstEndsFirst ? 1 : 0)
             try await settle()

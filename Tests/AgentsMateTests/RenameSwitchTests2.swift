@@ -370,6 +370,10 @@ final class UndoAndFoldSafetyTests: XCTestCase {
         lane.sessionName = "cx-one"
         store.add(lane, focus: false, open: false, origin: .system)
         let again = try XCTUnwrap(store.sessions["a"])
+        // Same binding count and same name as when the move was made; only the row object differs.
+        store.rowSessionChanged("a")
+        XCTAssertEqual(again.renameBinding, undo.bindingAfter)
+        XCTAssertEqual(store.layout.names["a"], undo.nameAfter)
         again.titleSync.rowRenamed(to: "Typed on the new row")
         store.bringSession.undo = undo
         store.undoBringHere()
