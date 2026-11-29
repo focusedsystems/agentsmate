@@ -86,7 +86,7 @@ public enum ClaudeLiveAttach {
         func click(_ why: String) -> Plan { .clickToConnect(reason: why) }
         guard enabled else { return click("Connecting a Claude session automatically is off.") }
         guard HostSessions.isValidAgentID(expected.id), AttachOnly.isSafeWord(expected.host),
-              AttachOnly.isSafeProgram(claude), AttachOnly.isSafeProgram(ssh) else { return click("The session id or host is not usable.") }
+              AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return click("The session id or host is not usable.") }
         guard let e = evidence else { return click("The host's list could not be read.") }
         guard e.host == expected.host, e.id == expected.id, e.kind == "background" else { return click("The list does not show this session on this host.") }
         guard e.entriesWithID == 1 else { return click("More than one entry has this id.") }
@@ -118,7 +118,7 @@ public enum ClaudeLiveAttach {
     /// over ssh with the automatic options. Asked immediately before the attach.
     public static func listQuery(host: String, thisMac: Set<String>, claude: String = "claude",
                                  ssh: String = "/usr/bin/ssh") -> (executable: String, arguments: [String])? {
-        guard AttachOnly.isSafeWord(host), AttachOnly.isSafeProgram(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
+        guard AttachOnly.isSafeWord(host), AttachOnly.isSafeCommandName(claude), AttachOnly.isSafeProgram(ssh) else { return nil }
         if thisMac.map({ $0.lowercased() }).contains(host.lowercased()) { return (claude, ["agents", "--json"]) }
         let remote = ShellQuote.quote(claude) + " agents --json"
         return (ssh, AutomaticSSH.options + ["--", host, remote])

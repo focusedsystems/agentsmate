@@ -216,6 +216,14 @@ public enum AttachOnly {
         }
     }
 
+    /// A command name or path for the Claude attach, which runs in the person's login shell and is found there. Unlike tmux
+    /// it is not probed by a process with another PATH, and it is off in this chain, so a bare name is allowed here only.
+    static func isSafeCommandName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 200 && !name.hasPrefix("-") && name.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2F || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
+        }
+    }
+
     /// An absolute path only, and only characters that need no quoting. A bare name would be looked up in whatever PATH
     /// the process has, which is not the PATH the other half of an attach uses.
     static func isSafeProgram(_ path: String) -> Bool {
