@@ -97,8 +97,9 @@ final class TitleOrderTests: XCTestCase {
         sync.rowRenamed(to: "Mine")
         XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: t0))
         XCTAssertNil(sync.observe(title: "Theirs", rowName: "Mine", now: t0))
-        XCTAssertFalse(sync.hasPending, "not typed over it")
+        XCTAssertTrue(sync.hasPending, "one read is not enough")
         XCTAssertEqual(sync.observe(title: "Theirs", rowName: "Mine", now: t0), "Theirs")
+        XCTAssertFalse(sync.hasPending, "not typed over it")
     }
 
     func testATitleNeverReadBeforeTheRenameIsNotTakenOverTheRow() {
@@ -171,7 +172,7 @@ final class RebindTests: XCTestCase {
         session.showRenameNotice("Agent rename waits: the session isn’t open here", for: nil)
         store.undoBringHere()
         XCTAssertNil(session.titleSync.pending)
-        XCTAssertNil(session.renameNotice)
+        XCTAssertNotNil(session.renameNotice, "a rename made since is not sent to the old session, and the row says so")
     }
 
     func testChangingWhereARowRunsIsASwitch() throws {

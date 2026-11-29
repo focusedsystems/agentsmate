@@ -34,14 +34,33 @@ struct LaneTitleSync: Equatable {
     /// session's own rename, made after the row's, and it wins.
     private var baseline: String?
     private var baselineReadSince = false
+    /// A title read once that is neither the old one nor the new: the session's
+    /// own rename wins only once the same one has been read twice in a row.
+    private var rival: String?
+
+    /// A different title has been read once while a rename is queued, so
+    /// nothing is typed until a second read settles it.
+    var isWeighingSessionTitle: Bool { pending != nil && rival != nil }
+
+    /// What is saved with a queued rename, so a relaunch can still tell a
+    /// session renamed meanwhile from the title the row was measured against.
+    var savedBaseline: String? { pending != nil ? baseline : nil }
     /// The agent's title still showed the old name after every attempt, so
     /// the rename never arrived. The row keeps the person's name.
     private(set) var gaveUp = false
 
-    init(acknowledged: String? = nil, pending: String? = nil, gaveUp: Bool = false) {
+    init(acknowledged: String? = nil, pending: String? = nil, gaveUp: Bool = false, baseline: String? = nil) {
         self.acknowledged = acknowledged
         self.pending = pending
         self.gaveUp = gaveUp
+        self.baseline = pending != nil ? baseline : nil
+    }
+
+    /// The row's name changed some other way than the person renaming it (it
+    /// came from another Mac, or Undo put one back), so a "didn't take" that was
+    /// about the old name is over.
+    mutating func nameReplaced() {
+        gaveUp = false
     }
 
     static func == (a: Self, b: Self) -> Bool {
@@ -60,6 +79,7 @@ struct LaneTitleSync: Equatable {
     mutating func rowRenamed(to name: String) {
         baseline = seen ?? acknowledged
         baselineReadSince = false
+        rival = nil
         pending = name
         awaiting = nil
         candidate = nil
@@ -71,6 +91,9 @@ struct LaneTitleSync: Equatable {
     /// about the old one applies: a rename the person made for it is never
     /// typed into this one, and this one's title is read afresh.
     mutating func sessionChanged() {
+        baseline = nil
+        baselineReadSince = false
+        rival = nil
         pending = nil
         awaiting = nil
         candidate = nil
@@ -84,6 +107,9 @@ struct LaneTitleSync: Equatable {
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
     mutating func rowReset(sessionTitle: String?) {
+        baseline = nil
+        baselineReadSince = false
+        rival = nil
         pending = nil
         awaiting = nil
         candidate = nil
@@ -96,6 +122,9 @@ struct LaneTitleSync: Equatable {
     mutating func typed(now: Date = Date()) {
         guard let name = pending else { return }
         awaiting = (name, now.addingTimeInterval(Self.awaitingWindow), seen ?? acknowledged)
+        baseline = nil
+        baselineReadSince = false
+        rival = nil
         pending = nil
         attempts += 1
     }
@@ -122,21 +151,33 @@ struct LaneTitleSync: Equatable {
                 }
             }
         }
-        guard let clean else { candidate = nil; return nil }
+        guard let clean else { candidate = nil; rival = nil; return nil }
         if let wanted = pending ?? awaiting?.name {
             // A title that is neither the old one nor the new, read after the
             // old one was read again, is the session's own rename, made after
             // the row's: it wins, and the queued name is not typed over it.
             if pending != nil, !Self.same(clean, wanted) {
-                if Self.same(clean, baseline) { baselineReadSince = true }
-                else if baselineReadSince {
+                if Self.same(clean, baseline) {
+                    baselineReadSince = true
+                    rival = nil
+                } else if baselineReadSince {
+                    guard Self.same(clean, rival) else { rival = clean; candidate = nil; return nil }
+                    // The same other title twice in a row: the session was renamed
+                    // after the row, and its name wins.
                     pending = nil
                     baseline = nil
                     baselineReadSince = false
-                    return observe(title: title, rowName: rowName, now: now)
+                    rival = nil
+                    candidate = nil
+                    acknowledged = clean
+                    gaveUp = false
+                    return clean
                 }
             }
             if Self.same(clean, wanted) {
+                baseline = nil
+                baselineReadSince = false
+                rival = nil
                 if pending != nil { pending = nil }
                 awaiting = nil
                 acknowledged = clean

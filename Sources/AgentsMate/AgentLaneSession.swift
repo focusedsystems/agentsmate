@@ -363,6 +363,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Counts the times the row has been pointed at another session, so that
     /// something started for the old one can tell it no longer applies.
     var renameBinding = 0
+    /// Names this session object, so a background attach started for a row that
+    /// has since closed cannot be taken for one started for its successor.
+    let runKey = UUID()
 
     func update(orphan: Bool) {
         if orphan != isOrphan { isOrphan = orphan }

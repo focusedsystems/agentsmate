@@ -770,6 +770,23 @@ final class OwnSessionIDTests: XCTestCase {
         XCTAssertNil(lane.agentConversationID, "the other session's full id goes with it")
     }
 
+    func testARowGivenItsOwnIDInPlaceOfAnotherDropsTheNameQueuedForTheOther() throws {
+        let store = store()
+        var lane = AgentLane(id: rowID, title: "Munki", directory: URL(fileURLWithPath: "/tmp/tcc"), backendID: "claude-bg")
+        store.sync(lanes: [lane])
+        if let at = store.lanes.firstIndex(where: { $0.id == rowID }) { store.lanes[at].agentSessionID = "11112222" }
+        store.rename(rowID, to: "Mine")
+        let session = try XCTUnwrap(store.sessions[rowID])
+        XCTAssertEqual(session.titleSync.pending, "Mine")
+        store.recordBackgroundSessionIDs([])
+        XCTAssertEqual(store.lanes.first { $0.id == rowID }?.agentSessionID, "97a86545")
+        XCTAssertNil(session.titleSync.pending, "it was queued for a session the row does not hold")
+        let again = try XCTUnwrap(store.sessions[rowID])
+        store.rename(rowID, to: "Second")
+        store.recordBackgroundSessionIDs([])
+        XCTAssertEqual(again.titleSync.pending, "Second", "learning the id it already has changes nothing")
+    }
+
     func testNoPathWritesAnotherSessionsIDOntoTheRow() {
         let store = store()
         var lane = AgentLane(id: rowID, title: "Munki", directory: URL(fileURLWithPath: "/tmp/tcc"), backendID: "claude-bg")

@@ -370,6 +370,27 @@ final class FoundRowCleanupTests: XCTestCase {
                        "the merge is kept")
     }
 
+    func testMergingAnotherConversationDropsTheQueuedRenameButTheSameConversationKeepsIt() async throws {
+        for sameConversation in [false, true] {
+            try writeByLane(ownShort)
+            try writeJob(short: ownShort, full: ownFull)
+            let rig = rig()
+            rig.box.list = [session(ownShort, ownFull), session(otherShort, sameConversation ? ownFull : otherFull, name: "Other Work")]
+            await sweep(rig.store)
+            let store = rig.store
+            let foundID = try foundID(store, otherShort)
+            store.rename(laneID, to: "Mine")
+            let row = try XCTUnwrap(store.sessions[laneID])
+            if let at = store.lanes.firstIndex(where: { $0.id == laneID }) { store.lanes[at].agentConversationID = ownFull }
+            XCTAssertEqual(row.titleSync.pending, "Mine")
+            let before = row.renameBinding
+            store.merge(foundID, into: laneID)
+            XCTAssertGreaterThan(row.renameBinding, before, "a run started for the old id no longer applies")
+            XCTAssertEqual(row.titleSync.pending, sameConversation ? "Mine" : nil,
+                           sameConversation ? "the same conversation under a new short id keeps its queued name" : "another conversation")
+        }
+    }
+
     func testAFoundSessionOutsideEveryLanesFolderHasNothingToMergeInto() async throws {
         let rig = rig()
         rig.box.list = [DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Elsewhere", directory: "/w/elsewhere",
@@ -411,3 +432,4 @@ final class FoundRowCleanupTests: XCTestCase {
         XCTAssertEqual(read.byName, ["good": ownShort])
     }
 }
+
