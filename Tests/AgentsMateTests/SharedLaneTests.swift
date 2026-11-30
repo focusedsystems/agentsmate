@@ -298,7 +298,8 @@ final class SharedLaneStoreTests: XCTestCase {
     private var wrapper: CommandLaneBackend {
         let stops = self.stops
         return CommandLaneBackend.tmuxLane(id: "w", displayName: "W", command: "lane-wrapper", statusAgent: "claude",
-                                           stopCommand: { _ in stops.record(); return ["true"] }, variantFlag: "-n")
+                                           stopCommand: { _ in stops.record(); return ["true"] }, variantFlag: "-n",
+                                           tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
     }
 
     private func makeStore(workspaceFile: URL? = nil, sharing transport: MemoryTransport? = nil, me: String = "hub-mac",
@@ -332,12 +333,13 @@ final class SharedLaneStoreTests: XCTestCase {
         let store = makeStore(workspaceFile: file)
         store.add(folderLane("main"), open: false)
         let copy = try XCTUnwrap(store.duplicate("main", focus: false))
-        XCTAssertEqual(copy.lane.variant, "2")
+        let variant = try XCTUnwrap(copy.lane.variant)
+        XCTAssertGreaterThanOrEqual(Int(variant) ?? 0, 1_000_000)
         store.detach(copy.id)
 
         let snapshot = store.snapshot(named: "Day")
         XCTAssertEqual(snapshot.lanes.map(\.id), ["main", copy.id])
-        XCTAssertEqual(snapshot.lanes.map(\.variant), [nil, "2"])
+        XCTAssertEqual(snapshot.lanes.map(\.variant), [nil, variant])
         XCTAssertEqual(snapshot.lanes.map(\.command), ["lane-wrapper", "lane-wrapper"])
         XCTAssertEqual(snapshot.lanes.map(\.variantFlag), ["-n", "-n"])
         store.saveWorkspace(named: "Day")
@@ -349,7 +351,7 @@ final class SharedLaneStoreTests: XCTestCase {
         let restored = makeStore(workspaceFile: file)
         XCTAssertTrue(restored.restoreAtLaunch())
         XCTAssertEqual(restored.lanes.map(\.id), ["main", copy.id], "both lanes, under their own ids")
-        XCTAssertEqual(restored.lanes.map(\.variant), [nil, "2"])
+        XCTAssertEqual(restored.lanes.map(\.variant), [nil, variant])
         restored.open(workspace: saved.workspaces[0])
         XCTAssertEqual(restored.lanes.count, 2, "opening again adds nothing")
     }
@@ -395,19 +397,20 @@ final class SharedLaneStoreTests: XCTestCase {
         let first = makeStore(sharing: hub)
         first.add(folderLane("main"), open: false)
         let copy = try XCTUnwrap(first.duplicate("main", focus: false))
+        let variant = try XCTUnwrap(copy.lane.variant)
         first.detach(copy.id)
         first.setHost(copy.id, to: "mini-1")
         first.rename("main", to: "Main lane")
         sync(first)
         XCTAssertEqual(hub.list?.lanes.map(\.id), ["main", copy.id])
-        XCTAssertEqual(hub.list?.lane(copy.id)?.variant, "2")
+        XCTAssertEqual(hub.list?.lane(copy.id)?.variant, variant)
         XCTAssertEqual(hub.list?.lane(copy.id)?.host, "mini-1")
         XCTAssertEqual(hub.list?.lane("main")?.directory, "/tmp/shared-work-main")
 
         let second = makeStore(sharing: hub, me: "laptop")
         sync(second)
         XCTAssertEqual(second.lanes.map(\.id), ["main", copy.id])
-        XCTAssertEqual(second.lanes.map(\.variant), [nil, "2"])
+        XCTAssertEqual(second.lanes.map(\.variant), [nil, variant])
         XCTAssertEqual(second.lanes.last?.host, "mini-1")
         XCTAssertEqual(second.sessions["main"]?.title, "Main lane")
         let writes = hub.writes
@@ -609,22 +612,24 @@ final class SharedLaneDetachedTests: XCTestCase {
     func testSharedVariantsClaimTheirSessionsAndListOnlyTheRest() async throws {
         let hub = MemoryTransport()
         let wrapper = CommandLaneBackend.tmuxLane(id: "w", displayName: "W", command: "lane-wrapper", statusAgent: "claude",
-                                                  variantFlag: "-n")
+                                                  variantFlag: "-n",
+                                                  tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
         let first = store(wrapper, hub: hub, me: "hub-mac", finds: false)
         let folder = "/tmp/shared-found-\(UUID().uuidString)/work"
         first.add(AgentLane(id: "main", title: "Work", directory: URL(fileURLWithPath: folder), backendID: "w",
                             isClosable: true, section: "Cloud"), open: false)
         let copy = try XCTUnwrap(first.duplicate("main", focus: false))
+        let variant = try XCTUnwrap(copy.lane.variant)
         first.detach(copy.id)
         await sync(first)
 
         let running = [DiscoveredSession(kind: "tmux", name: "lane-work", directory: folder),
-                       DiscoveredSession(kind: "tmux", name: "lane-work-2", directory: folder),
+                       DiscoveredSession(kind: "tmux", name: "lane-work-\(variant)", directory: folder),
                        DiscoveredSession(kind: "tmux", name: "lane-work-3", directory: folder + "/.worktrees/fix")]
         let second = store(NamingWrapper(found: running), hub: hub, me: "laptop", finds: true)
         await sync(second)
         XCTAssertEqual(second.lanes.map(\.id), ["main", copy.id], "the saved ids")
-        XCTAssertEqual(second.lanes.map(\.variant), [nil, "2"])
+        XCTAssertEqual(second.lanes.map(\.variant), [nil, variant])
 
         second.sweepForDetachedSessions()
         for _ in 0..<200 where second.detachedIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }

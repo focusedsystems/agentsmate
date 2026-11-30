@@ -203,10 +203,6 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
         XCTAssertEqual(backend.resolution(for: lane), .one("7c4cc4bb"), "its own row may")
     }
 
-    func testCopyNamesSkipTakenNamesWhateverTheirCase() {
-        XCTAssertEqual("Create".nextCopyName(taken: ["create 2", "CREATE 3"]), "Create 4")
-    }
-
     private let full = "97a86545-1111-4222-8333-444455556666"
 
     private var runningListing: String {

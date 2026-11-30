@@ -277,6 +277,11 @@ public struct AgentUsageFooter: View {
 /// visible without reading numbers. Drawn here rather than with ProgressView
 /// so the mark lines up exactly with the fill.
 struct PaceBar: View {
+    static let barHeight: CGFloat = 6
+    static let markHeight: CGFloat = 12
+    /// The least a used window shows, so 1% still reads as used.
+    static let minimumFill: CGFloat = 3
+
     var percent: Double
     var tint: Color
     var pace: Double?
@@ -285,20 +290,33 @@ struct PaceBar: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.2))
-                Capsule().fill(tint)
-                    .frame(width: max(width * min(max(percent, 0), 100) / 100, percent > 0 ? 4 : 0))
+                // The bar has a height of its own: in a stack with the taller
+                // mark, shapes with no height grow to the mark's. The fill is
+                // cut to the track's rounded ends, because a capsule narrower
+                // than it is tall turns into an upright pill.
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.secondary.opacity(0.2))
+                    Rectangle().fill(tint).frame(width: Self.fillWidth(percent: percent, width: width))
+                }
+                .frame(height: Self.barHeight)
+                .clipShape(Capsule())
                 if let pace {
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Color.primary.opacity(0.75))
-                        .frame(width: 2, height: 12)
+                        .frame(width: 2, height: Self.markHeight)
                         .offset(x: min(max(width * pace - 1, 0), width - 2))
                 }
             }
-            .frame(height: 6)
-            .frame(maxHeight: .infinity)
+            .frame(height: Self.markHeight)
         }
-        .frame(height: 12)
+        .frame(height: Self.markHeight)
         .accessibilityHidden(true)
+    }
+
+    /// How much of a bar `width` wide is filled: nothing at 0%, else its share, at least ``minimumFill`` and never
+    /// more than the bar.
+    static func fillWidth(percent: Double, width: CGFloat) -> CGFloat {
+        guard percent > 0, width > 0 else { return 0 }
+        return min(max(width * min(percent, 100) / 100, minimumFill), width)
     }
 }

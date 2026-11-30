@@ -345,7 +345,7 @@ public struct AgentHomeView: View {
                 if let onNewLane = store.onNewLane {
                     onNewLane()
                 } else {
-                    Task { await store.newSessionLane(in: LaneGroup(section: nil, lanes: [])) }
+                    Task { await store.newSessionLane(in: LaneGroup(section: nil, lanes: []), origin: .person) }
                 }
             }
             .keyboardShortcut(.defaultAction)
