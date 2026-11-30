@@ -8,7 +8,7 @@ import AppKit
 ///
 /// Click a card, or move to it with the arrow keys and press Return, to open
 /// its lane exactly as the sidebar does. Typing filters the board; the
-/// sidebar's status filters apply here too. It fills in as hosts answer and
+/// sidebar's status filters apply here too, except Active. It fills in as hosts answer and
 /// never waits on them.
 public struct AgentHomeView: View {
     @ObservedObject var store: AgentLaneStore
@@ -35,7 +35,7 @@ public struct AgentHomeView: View {
         self.labels = labels
         self.rowActions = rowActions
         let keys = store.keys
-        _filterAttached = AppStorage(wrappedValue: false, keys.filterActive)
+        _filterAttached = AppStorage(wrappedValue: false, keys.filterOpen)
         _filterRunning = AppStorage(wrappedValue: false, keys.filterRunning)
         _filterNeedsYou = AppStorage(wrappedValue: false, keys.filterWaiting)
         _filterIdle = AppStorage(wrappedValue: false, keys.filterIdle)
@@ -67,15 +67,18 @@ public struct AgentHomeView: View {
                     loadingRow(loading, progress: progress)
                     Divider()
                 }
-                if store.homeSessions.isEmpty {
-                    emptyState
-                } else {
-                    if isFiltering, columns.allSatisfy(\.items.isEmpty) {
-                        noMatchesRow
-                        Divider()
-                    }
-                    board(columns)
+                switch Self.notice(laneCount: store.homeSessions.count, isFiltering: isFiltering,
+                                   allColumnsEmpty: columns.allSatisfy(\.items.isEmpty)) {
+                case .noLanes:
+                    noLanesRow
+                    Divider()
+                case .noMatches:
+                    noMatchesRow
+                    Divider()
+                case .none:
+                    EmptyView()
                 }
+                board(columns)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,9 +97,30 @@ public struct AgentHomeView: View {
         Self.columns(store: store, query: query, filters: activeFilters)
     }
 
+    /// The status filters All Agents applies: every one the sidebar has on
+    /// except Active, which belongs to the sidebar alone.
+    static func homeFilters(_ filters: Set<LaneStatusFilter>) -> Set<LaneStatusFilter> {
+        filters.subtracting([.active])
+    }
+
+    /// What is still on after Show All: only the filters All Agents ignores,
+    /// so the sidebar's Active stays as it was.
+    static func filtersLeftAfterShowAll(_ filters: Set<LaneStatusFilter>) -> Set<LaneStatusFilter> {
+        filters.subtracting(homeFilters(filters))
+    }
+
+    /// What the board says above its columns, which always stay.
+    enum Notice: Equatable { case none, noLanes, noMatches }
+
+    static func notice(laneCount: Int, isFiltering: Bool, allColumnsEmpty: Bool) -> Notice {
+        if laneCount == 0 { return .noLanes }
+        return isFiltering && allColumnsEmpty ? .noMatches : .none
+    }
+
     /// Every column, empty ones included, with the lanes the search and the
-    /// status filters let through.
-    static func columns(store: AgentLaneStore, query: String, filters: Set<LaneStatusFilter>) -> [(section: AgentHomeSection, items: [AgentHomeItem])] {
+    /// status filters let through. Active is never one of them.
+    static func columns(store: AgentLaneStore, query: String, filters allFilters: Set<LaneStatusFilter>) -> [(section: AgentHomeSection, items: [AgentHomeItem])] {
+        let filters = homeFilters(allFilters)
         let text = query.trimmingCharacters(in: .whitespaces)
         let sessions = store.homeSessions.filter { session in
             if !text.isEmpty {
@@ -122,7 +146,7 @@ public struct AgentHomeView: View {
     }
 
     private var isFiltering: Bool {
-        !query.trimmingCharacters(in: .whitespaces).isEmpty || !activeFilters.isEmpty
+        !query.trimmingCharacters(in: .whitespaces).isEmpty || !Self.homeFilters(activeFilters).isEmpty
     }
 
     /// The board: a column per state, a card per session.
@@ -306,20 +330,21 @@ public struct AgentHomeView: View {
         .padding(.vertical, 6)
     }
 
-    /// Shown only when there are no lanes at all; otherwise every column stays.
-    @ViewBuilder
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            LaneIconView(icon: AgentsToolbar.agentsIcon, tint: .secondary, size: 32)
-                .accessibilityHidden(true)
-            Text("No Sessions").font(.title3)
+    /// With no lanes at all the columns stay, empty, under this row.
+    private var noLanesRow: some View {
+        HStack(spacing: 10) {
+            Text("No Sessions").font(.callout)
             Text(store.homeLoading.isLoading ? "Still asking for sessions…"
                  : "Pick a \(labels.laneNoun) in the sidebar, or start a new session.")
+                .font(.callout)
                 .foregroundStyle(.secondary)
             newSessionButton
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
+        .accessibilityLabel("No sessions")
     }
 
     @ViewBuilder
@@ -330,7 +355,7 @@ public struct AgentHomeView: View {
                 NewSessionMenuItems(store: store, group: LaneGroup(section: nil, lanes: []))
             }
             .fixedSize()
-            .controlSize(.large)
+            .controlSize(.small)
             .help(store.newSessionPlan().reason ?? "")
         } else {
             Button("New Session") {
@@ -341,19 +366,19 @@ public struct AgentHomeView: View {
                 }
             }
             .keyboardShortcut(.defaultAction)
-            .controlSize(.large)
+            .controlSize(.small)
             .help(store.newSessionPlan().reason ?? "")
         }
     }
 
     private func clearFilters() {
         query = ""
-        filterAttached = false
-        filterRunning = false
-        filterNeedsYou = false
-        filterIdle = false
-        filterUnread = false
-        filterPinned = false
+        let kept = Self.filtersLeftAfterShowAll(activeFilters)
+        filterRunning = kept.contains(.running)
+        filterNeedsYou = kept.contains(.needsYou)
+        filterIdle = kept.contains(.idle)
+        filterUnread = kept.contains(.unread)
+        filterPinned = kept.contains(.pinned)
     }
 }
 

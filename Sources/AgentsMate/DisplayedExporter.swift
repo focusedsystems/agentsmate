@@ -130,7 +130,7 @@ extension AgentLaneStore {
     /// The status chips that are on, as the sidebar and All Agents read them.
     var activeStatusFilters: Set<LaneStatusFilter> {
         var on: Set<LaneStatusFilter> = []
-        if defaults.bool(forKey: keys.filterActive) { on.insert(.active) }
+        if defaults.bool(forKey: keys.filterOpen) { on.insert(.active) }
         if defaults.bool(forKey: keys.filterRunning) { on.insert(.running) }
         if defaults.bool(forKey: keys.filterWaiting) { on.insert(.needsYou) }
         if defaults.bool(forKey: keys.filterIdle) { on.insert(.idle) }

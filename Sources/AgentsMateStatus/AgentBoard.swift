@@ -89,7 +89,6 @@ public enum AgentBoard {
         }
     }
 
-    /// One session as the board shows it.
     /// The cards the host and agent chips and the search let through. Every
     /// card is a candidate: a stopped one is not left out.
     public static func filter(_ cards: [Card], query: String, host: String, agent: String,
@@ -110,6 +109,7 @@ public enum AgentBoard {
         Column.allCases.map { column in (column, cards.filter { $0.column == column }) }
     }
 
+    /// One session as the board shows it.
     public struct Card: Identifiable, Equatable, Sendable {
         /// Where the session runs and which it is: stable across refreshes.
         public var id: String
