@@ -188,14 +188,18 @@ public struct TmuxLaneSessions: Sendable {
     static func target(_ name: String) -> String { "=" + name }
 
     /// The command that attaches `session` with `tmux`, for a shell.
-    static func attachCommand(tmux: String, session: String) -> String {
-        ShellQuote.quote(tmux) + " attach-session -t " + ShellQuote.quote(target(session))
+    static func attachCommand(tmux: String, session: String, readsConfiguration: Bool = true) -> String {
+        // `-f /dev/null` only matters when no server is running: a server that
+        // has to be started for the attach then reads no configuration, so a
+        // configuration that creates sessions cannot create one here. A
+        // running server ignores it.
+        ShellQuote.quote(tmux) + (readsConfiguration ? "" : " -f /dev/null") + " attach-session -t " + ShellQuote.quote(target(session))
     }
 
     /// The shell line that attaches `session` on this Mac, or runs
     /// `fallback` (the wrapper) when that session has gone.
-    public func localAttachLine(session: String, fallback: String?) -> String {
-        let attach = Self.attachCommand(tmux: tmux, session: session)
+    public func localAttachLine(session: String, fallback: String?, readsConfiguration: Bool = true) -> String {
+        let attach = Self.attachCommand(tmux: tmux, session: session, readsConfiguration: readsConfiguration)
         guard let fallback, !fallback.isEmpty else { return "exec " + attach }
         return attach + " 2>/dev/null || " + fallback
     }

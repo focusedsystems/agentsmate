@@ -189,14 +189,14 @@ public extension LaneBackend {
     func attachLaunch(for lane: AgentLane, sessionName: String, shell: String) -> TerminalLaunch? { nil }
 }
 
-/// Tells the person a Stop did not end the session, with what the stop said.
+/// Tells the person a Stop was not confirmed, with what the stop said. It does not say the session is still running.
 @MainActor
 enum LaneStopReport {
     static func failed(_ title: String, _ message: String?) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "“\(title)” did not stop"
-        alert.informativeText = message ?? "The session is still running."
+        alert.messageText = "Stop was not confirmed for “\(title)”"
+        alert.informativeText = message ?? "It is not known whether the session is still running."
         alert.runModal()
     }
 }
@@ -388,7 +388,9 @@ public struct CommandLaneBackend: LaneBackend {
     public func attachLaunch(for lane: AgentLane, sessionName name: String, shell: String) -> TerminalLaunch? {
         guard keepsRunningWhenDetached, let tmux = tmuxSessions, tmux.host == nil,
               sessionName(for: lane) == name, TmuxLaneSessions.isValidSessionName(name) else { return nil }
-        let line = tmux.localAttachLine(session: name, fallback: nil)
+        // This opens a lane by itself at launch and must create nothing: with no server
+        // running, the server the attach would start reads no configuration.
+        let line = tmux.localAttachLine(session: name, fallback: nil, readsConfiguration: false)
         return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: .local(.exactAttach))
     }
 
