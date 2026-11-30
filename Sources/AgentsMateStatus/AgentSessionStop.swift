@@ -4,8 +4,10 @@ import Foundation
 /// whether it ended.
 ///
 /// - A Claude Code background session: `claude stop <id>` on the Mac it
-///   runs on, then its list is read until the id is gone. Its conversation
-///   is kept.
+///   runs on, sent only if a valid `claude agents --json` list read first
+///   includes the id, then the list is read until a valid one no longer
+///   includes it. That is all it shows: Claude no longer lists the id. Its
+///   conversation is kept.
 /// - A tmux lane: when Claude Code or Codex is in front in its pane, `/exit`
 ///   is typed so the agent ends its turn and saves; the session is ended
 ///   with `kill-session` once the agent has gone, or after a few seconds.
@@ -19,6 +21,10 @@ public enum AgentSessionStop {
     }
 
     public struct Outcome: Equatable, Sendable {
+        /// True when the script exited 0. For a Claude background session that means a valid list, read after the
+        /// stop was sent, no longer includes the id: Claude no longer lists it. That is all it shows. A retired job
+        /// also leaves the list, and an outside process that restarts a job can bring the same id back after the
+        /// last read, or start a replacement under another id.
         public var stopped: Bool
         public var message: String?
     }
@@ -38,7 +44,8 @@ public enum AgentSessionStop {
             }
     }
 
-    /// The script that stops `target` and exits 0 only once it has ended.
+    /// The script that stops `target`. For a Claude background session it exits 0 only when a valid list read
+    /// after the stop no longer includes the id; for tmux, when the session is gone.
     public static func script(for target: Target, claude: String = "claude", tmux: String = "tmux",
                               wait: Int = 10) -> String? {
         let q = ShellWords.quote
@@ -46,17 +53,55 @@ public enum AgentSessionStop {
         case .claudeBackground(let id):
             guard isValidClaudeID(id) else { return nil }
             let c: String = q(claude)
-            let needle: String = q("\"id\":\"\(id)\"")
-            let failed: String = q("Claude still lists \(id) as running.")
-            // The default list leaves stopped sessions out.
+            let qid: String = q(id)
+            // A list counts only if `claude agents --json` exits 0 and prints, within the limit, one whole valid
+            // JSON array of objects. plutil (part of macOS) parses all of it and rewrites it one key per line, with
+            // keys in order and every string escaped, so a name or folder cannot look like an `id` line; an entry's
+            // own `id` is the line indented exactly four spaces. The check is exact: no part of an id matches.
+            let awkProgram = #"""
+            NR == 1 { if ($0 != "[") bad = 1; next }
+            /^\]$/ { closed = 1; next }
+            closed { if ($0 != "") bad = 1; next }
+            /^$/ { next }
+            /^  [{]$/ { next }
+            /^  [}],?$/ { next }
+            /^    "id" : "/ { v = $0; sub(/^    "id" : "/, "", v); sub(/",?$/, "", v); if (v == ENVIRON["AM_ID"]) found = 1; next }
+            /^  [^ ]/ { bad = 1 }
+            END { if (bad || !closed) exit 2; exit found ? 0 : 1 }
+            """#
+            let awk: String = q(awkProgram)
+            let unreadable: String = q("Claude's list of sessions could not be read there, so no stop was sent.")
+            let notListed: String = q("Claude does not list session \(id) there, so no stop was sent.")
+            let gone: String = q("Claude no longer lists that session.")
+            let stillListed: String = q("Claude still lists session \(id), so the stop could not be confirmed.")
+            let lostList: String = q("Claude's list of sessions could not be read after the stop was sent, so it is not known whether it took effect.")
+            let noFolder: String = q("A temporary folder could not be made, so no stop was sent.")
             let lines: [String] = [
-                "\(c) stop \(q(id)) >/dev/null 2>&1",
+                "d=$(/usr/bin/mktemp -d \"${TMPDIR:-/tmp}/amstop.XXXXXX\") || { echo \(noFolder); exit 1; }",
+                "trap '/bin/rm -rf \"$d\"' EXIT",
+                "list() {",
+                "  /bin/rm -f \"$d/raw\" \"$d/rc\" \"$d/pretty\"",
+                "  ( \(c) agents --json 2>/dev/null; echo $? > \"$d/rc\" ) | /usr/bin/head -c 2097153 > \"$d/raw\"",
+                "  [ \"$(/bin/cat \"$d/rc\" 2>/dev/null)\" = 0 ] || return 2",
+                "  [ \"$(/usr/bin/wc -c < \"$d/raw\" | /usr/bin/tr -d ' ')\" -le 2097152 ] || return 2",
+                "  /usr/bin/plutil -convert json -r -o \"$d/pretty\" -- \"$d/raw\" >/dev/null 2>&1 || return 2",
+                "  AM_ID=\(qid) /usr/bin/awk \(awk) \"$d/pretty\"",
+                "  r=$?",
+                "  [ \"$r\" -le 1 ] || return 2",
+                "  return \"$r\"",
+                "}",
+                "list; r=$?",
+                "if [ \"$r\" -eq 2 ]; then echo \(unreadable); exit 1; fi",
+                "if [ \"$r\" -eq 1 ]; then echo \(notListed); exit 1; fi",
+                "\(c) stop \(qid) >/dev/null 2>&1",
                 "i=0",
+                "r=2",
                 "while [ $i -lt \(wait) ]; do",
-                "  \(c) agents --json 2>/dev/null | tr -d ' \\n' | grep -q \(needle) || exit 0",
+                "  list; r=$?",
+                "  if [ \"$r\" -eq 1 ]; then echo \(gone); exit 0; fi",
                 "  sleep 1; i=$((i+1))",
                 "done",
-                "echo \(failed)",
+                "if [ \"$r\" -eq 0 ]; then echo \(stillListed); else echo \(lostList); fi",
                 "exit 1",
             ]
             return lines.joined(separator: "\n")
@@ -104,11 +149,12 @@ public enum AgentSessionStop {
             && host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }
     }
 
-    /// Stop `target` on `host` (nil for this Mac) and report whether it ended.
+    /// Stop `target` on `host` (nil for this Mac) and report the result. `shell`, `ssh` and `wait` are for tests.
     public static func run(_ target: Target, host: String?, claude: String = "claude", tmux: String = "tmux",
-                           timeout: TimeInterval = 40) async -> Outcome {
-        guard let script = script(for: target, claude: claude, tmux: tmux),
-              let command = command(script: script, host: host) else {
+                           timeout: TimeInterval = 40, shell: String = "/bin/zsh", ssh: String = "/usr/bin/ssh",
+                           wait: Int = 10) async -> Outcome {
+        guard let script = script(for: target, claude: claude, tmux: tmux, wait: wait),
+              let command = command(script: script, host: host, shell: shell, ssh: ssh) else {
             return Outcome(stopped: false, message: "That session cannot be named safely, so it was not stopped.")
         }
         return await Task.detached(priority: .userInitiated) { () -> Outcome in
@@ -124,9 +170,16 @@ public enum AgentSessionStop {
             }
             let data = BoundedProcessOutput.read(process, from: out, limit: 1 << 20, timeout: timeout) ?? Data()
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if process.terminationStatus == 0 { return Outcome(stopped: true, message: nil) }
+            // Only a script that ran to its end and exited 0 counts: one killed by a signal, such as after the
+            // timeout, never does.
+            if process.terminationReason == .exit, process.terminationStatus == 0 {
+                return Outcome(stopped: true, message: text.isEmpty ? nil : text)
+            }
             if host != nil, process.terminationStatus == 255 {
                 return Outcome(stopped: false, message: "\(host!) did not answer over ssh.")
+            }
+            if process.terminationReason == .uncaughtSignal {
+                return Outcome(stopped: false, message: "It did not finish in time, so it is not known whether it took effect.")
             }
             return Outcome(stopped: false, message: text.isEmpty ? "The session did not stop." : text)
         }.value
