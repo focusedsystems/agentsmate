@@ -250,15 +250,15 @@ final class DetachedMatchingTests: XCTestCase {
         let background = ClaudeBackgroundLaneBackend(id: "bg")
         let backends: [String: any LaneBackend] = ["w": wrapper, "bg": background]
         let found: [DetachedSessions.Found] = [
-            .init(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Work - Business",
-                                                              directory: "/tmp/business", sessionID: "7724e818-1111-2222")),
+            .init(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Work - Trade",
+                                                              directory: "/tmp/trade", sessionID: "7724e818-1111-2222")),
             .init(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Work - Other",
                                                               directory: "/tmp/other", sessionID: "aaaa0000-1111-2222")),
         ]
-        let row = AgentLane(id: "business", title: "Business", directory: URL(fileURLWithPath: "/tmp/elsewhere"), backendID: "w")
+        let row = AgentLane(id: "trade", title: "Trade", directory: URL(fileURLWithPath: "/tmp/elsewhere"), backendID: "w")
         XCTAssertEqual(DetachedSessions.unclaimed(found, lanes: [row], backends: backends).count, 2,
                        "the row's name is not the session's, and its folder is not either")
-        let left = DetachedSessions.unclaimed(found, lanes: [row], backends: backends, heldSessionIDs: ["business": ["7724e818"]])
+        let left = DetachedSessions.unclaimed(found, lanes: [row], backends: backends, heldSessionIDs: ["trade": ["7724e818"]])
         XCTAssertEqual(left.map(\.session.name), ["Work - Other"], "the start of the id the wrapper recorded is enough")
         XCTAssertEqual(DetachedSessions.heldSessionIDs(match: .firstOf([.session("abc"), .lane("x")]),
                                                       record: LaneStatus(agent: "claude", state: .running, sessionID: "def", event: "e")),
@@ -277,14 +277,14 @@ final class DetachedMatchingTests: XCTestCase {
         let s = { (name: String, dir: String) in
             DetachedSessions.Found(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: name, directory: dir))
         }
-        let found = [s("Work - Business", "/tmp/business/"), s("Work - Fitness", "/tmp/fitness"), s("notes", "/tmp/fitness")]
+        let found = [s("Work - Trade", "/tmp/trade/"), s("Work - Garden", "/tmp/garden"), s("notes", "/tmp/garden")]
         let rows = [
-            AgentLane(id: "b", title: "Business", directory: URL(fileURLWithPath: "/tmp/business"), backendID: "w"),
-            AgentLane(id: "f", title: "Fitness", directory: URL(fileURLWithPath: "/tmp/fitness"), backendID: "w"),
+            AgentLane(id: "b", title: "Trade", directory: URL(fileURLWithPath: "/tmp/trade"), backendID: "w"),
+            AgentLane(id: "f", title: "Garden", directory: URL(fileURLWithPath: "/tmp/garden"), backendID: "w"),
         ]
         XCTAssertEqual(DetachedSessions.unclaimed(found, lanes: rows, backends: backends).map(\.session.name),
-                       ["Work - Fitness", "notes"], "the only session in a Claude row's folder is the row's; two are not")
-        let codexRow = AgentLane(id: "x", title: "Business", directory: URL(fileURLWithPath: "/tmp/business"), backendID: "c")
+                       ["Work - Garden", "notes"], "the only session in a Claude row's folder is the row's; two are not")
+        let codexRow = AgentLane(id: "x", title: "Trade", directory: URL(fileURLWithPath: "/tmp/trade"), backendID: "c")
         XCTAssertEqual(DetachedSessions.unclaimed([found[0]], lanes: [codexRow], backends: backends).count, 1,
                        "a Codex row in the folder holds no Claude session")
         XCTAssertEqual(DetachedSessions.unclaimed([found[0]], lanes: [rows[0]], backends: backends, heldSessionIDs: ["b": ["ffff"]]).count, 1,
@@ -292,7 +292,7 @@ final class DetachedMatchingTests: XCTestCase {
     }
 
     func testBackgroundSessionsCarryTheirIDs() {
-        let records = [LaneStatus(agent: "claude", state: .running, lane: "Work - Business", directory: "/tmp/b",
+        let records = [LaneStatus(agent: "claude", state: .running, lane: "Work - Trade", directory: "/tmp/b",
                                   sessionID: "7724e818-1111", event: ClaudeAgentsList.event)]
         XCTAssertEqual(ClaudeBackgroundLaneBackend.sessions(from: records, isLaneSession: nil).first?.sessionID, "7724e818-1111")
     }
@@ -366,25 +366,25 @@ final class DetachedStoreTests: XCTestCase {
     func testRowThatAttachesASessionTakesItOutOfDetachedAtOnce() async throws {
         let idFile = FileManager.default.temporaryDirectory.appendingPathComponent("lane-id-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: idFile) }
-        let session = DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Work - Business",
-                                        directory: "/tmp/business", sessionID: "7724e818-1111-2222")
+        let session = DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Work - Trade",
+                                        directory: "/tmp/trade", sessionID: "7724e818-1111-2222")
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil),
                                    backends: [FakeIDBackend(idFile: idFile), FakeDiscoveringBackend(id: "bg", found: [session])],
                                    statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-detached-\(UUID().uuidString)")!)
-        store.sync(lanes: [AgentLane(id: "business", title: "Business", directory: URL(fileURLWithPath: "/tmp/elsewhere"), backendID: "row")])
+        store.sync(lanes: [AgentLane(id: "trade", title: "Trade", directory: URL(fileURLWithPath: "/tmp/elsewhere"), backendID: "row")])
         store.sweepForDetachedSessions()
         await waitFor { !store.detachedIDs.isEmpty }
         XCTAssertEqual(store.detachedIDs.count, 1, "a row that knows no session yet holds none")
 
         // The row attaches, and its wrapper records the session it picked up.
         try "7724e818\n".write(to: idFile, atomically: true, encoding: .utf8)
-        store.open("business", focus: false)
+        store.open("trade", focus: false)
         XCTAssertTrue(store.detachedIDs.isEmpty, "gone as the row attaches, not at the next sweep")
         store.sweepForDetachedSessions()
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(store.detachedIDs.isEmpty, "and not listed again")
-        store.close("business")
+        store.close("trade")
     }
 
     func testAdoptKeepsTheSession() async throws {
@@ -655,13 +655,13 @@ final class SharedFolderSessionTests: XCTestCase {
                                                   tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"]))
         let backends: [String: any LaneBackend] = ["c": wrapper]
         let s = { (name: String) in
-            DetachedSessions.Found(backendID: "c", session: DiscoveredSession(kind: "tmux", name: name, directory: "/w/tcc"))
+            DetachedSessions.Found(backendID: "c", session: DiscoveredSession(kind: "tmux", name: name, directory: "/w/kiln"))
         }
-        let row = AgentLane(id: "1", title: "TCC", directory: URL(fileURLWithPath: "/w/tcc"), backendID: "c")
-        let left = DetachedSessions.unclaimed([s("cx-tcc"), s("cx-munki-binary-naming")], lanes: [row], backends: backends)
-        XCTAssertEqual(Set(left.map(\.session.name)), ["cx-tcc", "cx-munki-binary-naming"],
+        let row = AgentLane(id: "1", title: "KILN", directory: URL(fileURLWithPath: "/w/kiln"), backendID: "c")
+        let left = DetachedSessions.unclaimed([s("cx-kiln"), s("cx-orchard-binary-naming")], lanes: [row], backends: backends)
+        XCTAssertEqual(Set(left.map(\.session.name)), ["cx-kiln", "cx-orchard-binary-naming"],
                        "a row with no name of its own takes neither of two sessions that share its folder")
-        let alone = DetachedSessions.unclaimed([s("cx-tcc")], lanes: [row], backends: backends)
+        let alone = DetachedSessions.unclaimed([s("cx-kiln")], lanes: [row], backends: backends)
         XCTAssertTrue(alone.isEmpty, "a lone session in the folder is still its row's")
     }
 
@@ -671,12 +671,12 @@ final class SharedFolderSessionTests: XCTestCase {
         let bg = ClaudeBackgroundLaneBackend(id: "bg")
         let backends: [String: any LaneBackend] = ["c": wrapper, "bg": bg]
         let found: [DetachedSessions.Found] = [
-            .init(backendID: "c", session: DiscoveredSession(kind: "tmux", name: "cx-cimian", directory: "/w/cimian")),
-            .init(backendID: "bg", session: DiscoveredSession(kind: "claude-bg", name: "cimian", directory: "/w/cimian", agentID: "14375687")),
+            .init(backendID: "c", session: DiscoveredSession(kind: "tmux", name: "cx-ember", directory: "/w/ember")),
+            .init(backendID: "bg", session: DiscoveredSession(kind: "claude-bg", name: "ember", directory: "/w/ember", agentID: "14375687")),
         ]
-        let row = AgentLane(id: "1", title: "cimian", directory: URL(fileURLWithPath: "/w/cimian"), backendID: "c")
+        let row = AgentLane(id: "1", title: "ember", directory: URL(fileURLWithPath: "/w/ember"), backendID: "c")
         let left = DetachedSessions.unclaimed(found, lanes: [row], backends: backends)
-        XCTAssertFalse(left.contains { $0.session.name == "cx-cimian" }, "the row keeps its own tmux session by name")
+        XCTAssertFalse(left.contains { $0.session.name == "cx-ember" }, "the row keeps its own tmux session by name")
     }
 }
 
@@ -698,8 +698,8 @@ final class AgentProcessTests: XCTestCase {
 
     func testPresenceWithoutAnAgentDoesNotCount() throws {
         let lane = AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/a"), backendID: "s")
-        let list = [LanePresence(name: "munki-devops", directory: "/w/a", attachedClients: 1, hasAgent: false)]
-        XCTAssertNotNil(list.find(for: lane, match: .lane("munki-devops")), "the match itself is unchanged")
+        let list = [LanePresence(name: "orchard-devops", directory: "/w/a", attachedClients: 1, hasAgent: false)]
+        XCTAssertNotNil(list.find(for: lane, match: .lane("orchard-devops")), "the match itself is unchanged")
         XCTAssertEqual(list.locate(for: lane, match: .session("97a86545"))?.byName, false)
     }
 }
@@ -717,12 +717,12 @@ final class PresenceRulesTests: XCTestCase {
 
     func testAPaneWithNoAgentProcessIsNotPresent() {
         let backend = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "w", statusAgent: "codex",
-                                                  tmuxSessions: TmuxLaneSessions(sessionName: { _ in "munki-devops" }))
+                                                  tmuxSessions: TmuxLaneSessions(sessionName: { _ in "orchard-devops" }))
         let store = store(backend)
-        store.apply(presence: [LanePresence(name: "munki-devops", directory: "/w/r", attachedClients: 1, hasAgent: false)])
+        store.apply(presence: [LanePresence(name: "orchard-devops", directory: "/w/r", attachedClients: 1, hasAgent: false)])
         XCTAssertEqual(store.sessions["r"]?.isPresent, false, "a bare shell is not an agent")
         XCTAssertEqual(store.sessions["r"]?.isActive, false)
-        store.apply(presence: [LanePresence(name: "munki-devops", directory: "/w/r", attachedClients: 1, hasAgent: true)])
+        store.apply(presence: [LanePresence(name: "orchard-devops", directory: "/w/r", attachedClients: 1, hasAgent: true)])
         XCTAssertEqual(store.sessions["r"]?.isPresent, true)
     }
 
@@ -730,7 +730,7 @@ final class PresenceRulesTests: XCTestCase {
         var bg = ClaudeBackgroundLaneBackend(id: "bg")
         bg.agentsListCache = FileManager.default.temporaryDirectory.appendingPathComponent("am-none-\(UUID().uuidString)")
         let store = store(bg, sessionID: "97a86545")
-        store.apply(presence: [LanePresence(name: "cx-tcc", directory: "/w/r", attachedClients: 1, hasAgent: true)])
+        store.apply(presence: [LanePresence(name: "cx-kiln", directory: "/w/r", attachedClients: 1, hasAgent: true)])
         XCTAssertEqual(store.sessions["r"]?.isPresent, false)
     }
 }
@@ -759,7 +759,7 @@ final class OwnSessionIDTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         var workspace = LaneWorkspaceFile()
         workspace.restore = LaneWorkspace(name: "Last Session", lanes: [
-            .init(directory: "/tmp/tcc", backendID: "claude-bg", agentSessionID: "0d4c8edf",
+            .init(directory: "/tmp/kiln", backendID: "claude-bg", agentSessionID: "0d4c8edf",
                   agentConversationID: "0d4c8edf-52c9-40a0-8092-59dcb2dd864d", id: rowID),
         ])
         try workspace.save(file)
@@ -772,7 +772,7 @@ final class OwnSessionIDTests: XCTestCase {
 
     func testARowGivenItsOwnIDInPlaceOfAnotherDropsTheNameQueuedForTheOther() throws {
         let store = store()
-        var lane = AgentLane(id: rowID, title: "Munki", directory: URL(fileURLWithPath: "/tmp/tcc"), backendID: "claude-bg")
+        var lane = AgentLane(id: rowID, title: "Orchard", directory: URL(fileURLWithPath: "/tmp/kiln"), backendID: "claude-bg")
         store.sync(lanes: [lane])
         if let at = store.lanes.firstIndex(where: { $0.id == rowID }) { store.lanes[at].agentSessionID = "11112222" }
         store.rename(rowID, to: "Mine")
@@ -789,10 +789,10 @@ final class OwnSessionIDTests: XCTestCase {
 
     func testNoPathWritesAnotherSessionsIDOntoTheRow() {
         let store = store()
-        var lane = AgentLane(id: rowID, title: "Munki", directory: URL(fileURLWithPath: "/tmp/tcc"), backendID: "claude-bg")
-        lane.sessionName = "tcc"
+        var lane = AgentLane(id: rowID, title: "Orchard", directory: URL(fileURLWithPath: "/tmp/kiln"), backendID: "claude-bg")
+        lane.sessionName = "kiln"
         store.sync(lanes: [lane])
-        let other = LaneStatus(agent: "claude", state: .running, lane: "tcc", directory: "/tmp/tcc", sessionID: "0d4c8edf-52c9-40a0-8092-59dcb2dd864d",
+        let other = LaneStatus(agent: "claude", state: .running, lane: "kiln", directory: "/tmp/kiln", sessionID: "0d4c8edf-52c9-40a0-8092-59dcb2dd864d",
                                message: ClaudeAgentsList.backgroundMessage, event: ClaudeAgentsList.event, agentID: "0d4c8edf")
         store.recordBackgroundSessionIDs([other])
         XCTAssertEqual(store.lanes.first { $0.id == rowID }?.agentSessionID, "97a86545", "never the same-named session in its folder")

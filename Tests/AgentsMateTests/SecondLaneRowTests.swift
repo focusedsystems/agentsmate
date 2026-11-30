@@ -14,7 +14,7 @@ final class SecondLaneRowTests: XCTestCase {
             tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: named ? TmuxLaneSessions.folderSessionName(prefix: "cx-") : nil))
         let store = AgentLaneStore(configuration: config, backends: [codex], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-second-\(UUID().uuidString)")!)
-        for name in ["Vantage", "Midpoint"] {
+        for name in ["Meadow", "Harbor"] {
             store.add(AgentLane(id: name, title: name, directory: URL(fileURLWithPath: "\(root)/\(name)"), backendID: "codex",
                                 isClosable: false), open: false)
         }
@@ -27,32 +27,32 @@ final class SecondLaneRowTests: XCTestCase {
 
     func testASecondSessionInAFolderShowsAsItsOwnRow() {
         let store = store()
-        store.received(found: [found("cx-vantage", "Vantage"), found("cx-vantage-2", "Vantage")])
+        store.received(found: [found("cx-meadow", "Meadow"), found("cx-meadow-2", "Meadow")])
         let names = store.displayedExport().rows.map { $0.sessionName ?? "" }.sorted()
-        XCTAssertEqual(names, ["cx-midpoint", "cx-vantage", "cx-vantage-2"])
+        XCTAssertEqual(names, ["cx-harbor", "cx-meadow", "cx-meadow-2"])
     }
 
     func testASessionAloneNamedForASecondLaneIsNotTakenByTheFoldersRow() {
         let store = store()
-        store.received(found: [found("cx-midpoint-2", "Midpoint")])
+        store.received(found: [found("cx-harbor-2", "Harbor")])
         let rows = store.displayedExport().rows
-        XCTAssertTrue(rows.contains { $0.sessionName == "cx-midpoint-2" })
-        XCTAssertEqual(rows.first { $0.sessionName == "cx-midpoint" }?.state, .notAttached)
+        XCTAssertTrue(rows.contains { $0.sessionName == "cx-harbor-2" })
+        XCTAssertEqual(rows.first { $0.sessionName == "cx-harbor" }?.state, .notAttached)
         let second = store.lanes.first { store.isDetached($0.id) }
-        XCTAssertEqual(second?.sessionName, "cx-midpoint-2")
+        XCTAssertEqual(second?.sessionName, "cx-harbor-2")
     }
 }
 
 extension SecondLaneRowTests {
     func testARowWithNoSessionNameDoesNotTakeASecondLanesSession() {
         let a = store(named: false)
-        a.received(found: [found("cx-vantage", "Vantage"), found("cx-vantage-2", "Vantage")])
-        XCTAssertTrue(a.displayedExport().rows.contains { $0.sessionName == "cx-vantage-2" })
+        a.received(found: [found("cx-meadow", "Meadow"), found("cx-meadow-2", "Meadow")])
+        XCTAssertTrue(a.displayedExport().rows.contains { $0.sessionName == "cx-meadow-2" })
         let b = store(named: false)
-        b.received(found: [found("cx-midpoint-2", "Midpoint")])
+        b.received(found: [found("cx-harbor-2", "Harbor")])
         let rows = b.displayedExport().rows
-        XCTAssertTrue(rows.contains { $0.sessionName == "cx-midpoint-2" }, "a lone second-lane session still gets its row")
-        XCTAssertEqual(b.lanes.first { b.isDetached($0.id) }?.sessionName, "cx-midpoint-2")
+        XCTAssertTrue(rows.contains { $0.sessionName == "cx-harbor-2" }, "a lone second-lane session still gets its row")
+        XCTAssertEqual(b.lanes.first { b.isDetached($0.id) }?.sessionName, "cx-harbor-2")
     }
 
     func testAFolderNamedWithANumberStillOwnsItsLoneSession() {

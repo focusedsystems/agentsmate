@@ -15,7 +15,7 @@ final class FreshVariantTests: XCTestCase {
         config.variantOccupied = occupied
         let store = AgentLaneStore(configuration: config, backends: [backend()], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-fresh-\(UUID().uuidString)")!)
-        store.sync(lanes: [AgentLane(id: "row", title: "Munki", directory: URL(fileURLWithPath: "/w/Munki"), backendID: "app.codex")])
+        store.sync(lanes: [AgentLane(id: "row", title: "Orchard", directory: URL(fileURLWithPath: "/w/Orchard"), backendID: "app.codex")])
         return store
     }
 
