@@ -207,6 +207,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     public var isAttached: Bool { isStarted && !hasExited }
 
+    #if DEBUG
+    /// For tests: read as open here without starting anything.
+    func markStartedForTests() { isStarted = true }
+    #endif
+
     /// Start by resuming the agent's last conversation, once. Set for lanes
     /// brought back at launch.
     public var resumeOnStart = false
@@ -256,7 +261,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// Which standing notice the row shows, so that ending one never hides
     /// a newer one.
-    enum RenameNoticeKind { case waiting, gaveUp }
+    enum RenameNoticeKind { case waiting }
     private(set) var renameNoticeKind: RenameNoticeKind?
 
     /// End the standing notice of `kind`, and no other.

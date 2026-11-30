@@ -180,13 +180,15 @@ Two inferences are made and are not changed here. A fresh lane under a host wrap
 
 Which host is this Mac is decided by the app's one rule (`AgentHosts.namesThisMac`), the same in the lane list, the Claude backend, the usage sources and here: this Mac's own names exactly (the kernel's host name and the names the system last gave the app), and the registry's name for it also with `.local` or a tailnet `.ts.net` ending. Any other domain is another machine, and nothing is looked up on the network. For the sync this means a Claude background lane whose host is the registry's name for this Mac with `.local` or `.ts.net` is this Mac's, where only the exact name was before; a tmux lane is placed by the paste route, which takes the registry's name exactly, so one named with `.local` is not placed and not shared; and a host named by the name a reverse lookup once gave (an internet provider's, for instance) is no longer taken to be this Mac.
 
-A tmux session's name comes from the lane's folder: it is lowercased with spaces and dots turned into dashes, so an ordinary folder passes the allow-list. A folder name with non-ASCII characters, or with `+`, `@` or `&`, gives a name outside the list; that lane is left unshared and nothing says so in the app.
+A tmux session's name comes from the lane's folder: it is lowercased with spaces and dots turned into dashes, so an ordinary folder passes the allow-list. A folder name with non-ASCII characters, or with `+`, `@` or `&`, gives a name outside the list; that lane is left unshared and nothing says so in the app. A quiet line in the lane's inspector, "not shared: session name has characters outside the allowed set", is a later improvement and is not built.
 
 A lane that is not shared has no key. Nothing is recorded for it, nothing is asked of it, and it shows no badge or error: it looks and behaves as it does without this feature. Automatic connection is further limited to the kinds the package switch lists, and `claude-bg` is not one of them.
 
 ## What is and is not the person's act
 
 Only an explicit command of the person's records anything: opening, closing or selecting a lane from the lane list, the menu, a shortcut, search, a button or a notification they click. Showing, hiding, closing or recreating a window, a mode or tab change (an app that now opens on its Metrics tab instead of Agents mode, for one), quitting, sleeping, restoring at launch, and the app opening its single main lane when its Agents mode appears are all `system`: never the person's open or close, never recorded, and never sent to the other Mac. If an app moves from one window to several, closing or recreating a window stays `system` in the same way.
+
+Names and ids that come from tmux, from ssh output or from the hub file are compared by their UTF-8 bytes, not as Swift strings, which would count a Kelvin sign as a K or a decomposed accent as a precomposed one. Keys are built only from ASCII text, so no lookalike ever becomes one.
 
 ## When a lane connects by itself
 

@@ -1,0 +1,37 @@
+Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
+Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
+PROCESS-ID label=AttachOnlyTmuxTests pid=4242 start=1700000000
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARecordedSessionWithNoClientIsAttachedAndARecreatedOrRestartedOneIsNot]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testARestartedServerWithTheSameNameIsNotAttached]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionNobodyHasAttachedIsNotConnected]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionRecreatedUnderTheSameNameIsNotAttached]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testASessionRecreatedUnderTheSameNameIsNotAttached]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAttachesTheLiveSessionByIdAsAnIgnoreSizeClient]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' passed (1.000 seconds).
+PROCESS-ID label=TmuxHubProbeTests pid=4242 start=1700000000
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' started.
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' started.
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' passed (1.000 seconds).
+PROCESS-ID label=RunnerFactsTests pid=4242 start=1700000000
+Test Case '-[AgentsMateTests.RunnerFactsTests testTheRunnerFactsAreRecordedAndMatchWhatTheTestsAndTheAppUse]' started.
+Test Case '-[AgentsMateTests.RunnerFactsTests testTheRunnerFactsAreRecordedAndMatchWhatTheTestsAndTheAppUse]' passed (1.000 seconds).
+FACTS runner: os=Version 27.0 (Build 27A0) arch=arm64 pid=4242 TERM=xterm-256color isatty0=0 isatty1=0 isatty2=0 devtty_opens=false devtty_errno=6 tmux_path=/opt/homebrew/bin/tmux tmux_file=/opt/homebrew/Cellar/tmux/3.8/bin/tmux tmux_version=tmux 3.8 tmux_sha256=abababababababababababababababababababababababababababababababab script_pty=[PTY isatty0=1 isatty1=1 TERM=xterm-256color] client_TERM=xterm-256color server_version=3.8 server_file=/opt/homebrew/Cellar/tmux/3.8/bin/tmux server_sha256=abababababababababababababababababababababababababababababababab client_file=/opt/homebrew/Cellar/tmux/3.8/bin/tmux client_sha256=abababababababababababababababababababababababababababababababab
+Test Suite 'AgentsMateTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
+Test Suite 'All tests' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds

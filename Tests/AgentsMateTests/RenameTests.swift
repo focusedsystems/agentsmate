@@ -268,20 +268,19 @@ final class LaneTitleSyncTests: XCTestCase {
         XCTAssertEqual(sync.observe(title: "Changed", rowName: nil, now: t0), "Changed")
     }
 
-    func testATypedRenameThatDidNotLandIsQueuedAgainAndThenGivenUpOn() {
+    func testATypedRenameThatDidNotLandIsNeverQueuedAgain() {
         var sync = LaneTitleSync(acknowledged: "Old")
         sync.rowRenamed(to: "New")
         var now = t0
-        for attempt in 1...LaneTitleSync.maxAttempts {
+        for attempt in 1...4 {
             sync.typed(now: now)
             now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
             XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now))
-            XCTAssertEqual(sync.hasPending, attempt < LaneTitleSync.maxAttempts, "attempt \(attempt)")
+            XCTAssertFalse(sync.hasPending, "attempt \(attempt): the old title still showing does not queue it again")
         }
-        XCTAssertTrue(sync.gaveUp)
         for _ in 0..<3 { XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now), "the row keeps the person's name") }
         sync.rowRenamed(to: "Newer")
-        XCTAssertFalse(sync.gaveUp)
+        XCTAssertTrue(sync.hasPending, "a new name from the person is queued as before")
     }
 
     func testAnUnreadableOrDifferentTitleIsNotMistakenForARenameThatDidNotLand() {
@@ -303,7 +302,6 @@ final class LaneTitleSyncTests: XCTestCase {
         sync.typed(now: t0)
         XCTAssertNil(sync.observe(title: "New", rowName: "New", now: t0.addingTimeInterval(40)))
         XCTAssertFalse(sync.hasPending)
-        XCTAssertFalse(sync.gaveUp)
         XCTAssertEqual(sync.acknowledged, "New")
     }
 

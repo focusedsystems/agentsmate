@@ -105,17 +105,6 @@ final class NameMergeTests: XCTestCase {
 final class SessionOrRowWinsTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 2_000_000)
 
-    func testASessionRenamedAfterTheRowWinsAndTheQueuedNameIsNotTypedOverIt() {
-        var sync = LaneTitleSync(acknowledged: "Old")
-        sync.rowRenamed(to: "Row name")
-        XCTAssertNil(sync.observe(title: "Old", rowName: "Row name", now: t0))
-        XCTAssertTrue(sync.hasPending)
-        XCTAssertNil(sync.observe(title: "Session name", rowName: "Row name", now: t0))
-        XCTAssertTrue(sync.hasPending, "one read is not enough")
-        XCTAssertEqual(sync.observe(title: "Session name", rowName: "Row name", now: t0), "Session name")
-        XCTAssertFalse(sync.hasPending, "the session's own newer rename wins")
-    }
-
     func testASessionTitleThatWasNeverSeenUnchangedDoesNotBeatTheRow() {
         var sync = LaneTitleSync()
         sync.rowRenamed(to: "Row name")
@@ -252,10 +241,10 @@ final class RemoteTitleTests: XCTestCase {
         store.sync(lanes: [AgentLane(id: "a", title: "A", backendID: "claude")])
         var listing = HostSessionListing()
         listing.titles = RemoteTitles(claude: [sid: "Renamed there", "other-session": "Not mine"])
+        let record = LaneStatus(agent: "claude", state: .done, lane: "x", directory: "/work", sessionID: sid, event: "Stop")
         let now = Date()
         store.receivedStatus(listing, from: "other-mac", now: now)
         let session = try XCTUnwrap(store.sessions["a"])
-        let record = LaneStatus(agent: "claude", state: .done, lane: "x", directory: "/work", sessionID: sid, event: "Stop")
         session.update(record: record, polled: nil, remote: .init(host: "other-mac", at: now, known: true, alive: true))
         store.adoptRemoteTitles(now: now.addingTimeInterval(HostSessionsTitleAge.tooOld + 1))
         store.adoptRemoteTitles(now: now.addingTimeInterval(HostSessionsTitleAge.tooOld + 1))

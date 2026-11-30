@@ -103,7 +103,7 @@ final class RemoteSessionIdentityTests: XCTestCase {
         store.add(AgentLane(id: registryLane, title: "Munki", directory: url, backendID: "cmd.codex", isClosable: false,
                             statusMatch: .directory(folder, agent: nil)), open: false)
         store.add(AgentLane(id: savedLane, title: "Munki · Prep", directory: url, backendID: "cmd.claude", isClosable: true), open: false)
-        // A Codex lane whose title Rod chose, which happens to equal the Claude session's.
+        // A Codex lane whose title the person chose, which happens to equal the Claude session's.
         store.add(AgentLane(id: "46D14DB1", title: "Munki · Faster Mac Speed", directory: url, backendID: "cmd.codex", isClosable: true,
                             statusMatch: .directory(folder, agent: nil)), open: false)
         store.setName("46D14DB1", to: "Munki · Faster Mac Speed")

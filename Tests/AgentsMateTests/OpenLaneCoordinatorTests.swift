@@ -563,7 +563,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
         XCTAssertEqual(p.hub.transport.writes, writes, "applying a close published nothing")
     }
 
-    func testADelayedEchoOfTheExactOperationIsRecognisedOnceAndAForgedOneIsRodsAction() async {
+    func testADelayedEchoOfTheExactOperationIsRecognisedOnceAndAForgedOneIsThePersonsAction() async {
         let p = await pair(["a"])
         p.laptop.sync(); await p.laptop.waitUntilIdle()
         var token: OpenLaneOperation?
@@ -754,7 +754,7 @@ final class OpenLaneCoordinatorTests: XCTestCase {
     }
     // MARK: The person's own open is never undone
 
-    func testAnOpenRodMadeWhileOfflineSurvivesAnOlderCloseFromTheOtherMacAndTheFirstCatchUp() async {
+    func testAnOpenThePersonMadeWhileOfflineSurvivesAnOlderCloseFromTheOtherMacAndTheFirstCatchUp() async {
         let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
         deskHost.rows = [row("a", attached: true)]
         laptopHost.rows = [row("a", attached: false)]
@@ -869,7 +869,7 @@ final class OpenLaneCoordinatorCombinedTests: XCTestCase {
         }
     }
 
-    func testASessionRodHadOpenIsRecordedAndConnectsWithNoClientOnlyWhileItIsStillThatSession() async {
+    func testASessionThePersonHadOpenIsRecordedAndConnectsWithNoClientOnlyWhileItIsStillThatSession() async {
         let hub = SharedHub(), deskHost = FakeHost(), laptopHost = FakeHost()
         let k = laneKey("a")
         deskHost.rows = [OpenLaneRow(key: k, laneID: "L-a", isAttached: true)]

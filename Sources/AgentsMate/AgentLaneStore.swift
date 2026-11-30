@@ -1,4 +1,5 @@
 import AppKit
+import os
 import UserNotifications
 import Combine
 import AgentsMateStatus
@@ -391,17 +392,84 @@ public final class AgentLaneStore: ObservableObject {
         configuration.sessionFileDirectory?.appendingPathComponent(AgentLaneSession.fileName(id) + ".json")
     }
 
-    /// How an app's preparation of a lane changed what it attaches: another
+    /// Whether an app's preparation of a lane changed what it attaches: another
     /// agent, another Mac, or another session than one the row already had. A
     /// name or id the row did not have yet is the row finding out, not a switch.
-    enum PreparedChange { case backend, session }
+    /// For a row that never had a session, ``rowHasHadSession`` says it is not one.
+    func sessionChange(from old: AgentLane, to new: AgentLane) -> Bool {
+        if old.backendID != new.backendID { return true }
+        if old.host != new.host, !samePlace(old, new) { return true }
+        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return true }
+        if let a = old.sessionName, let b = new.sessionName, a != b { return true }
+        return false
+    }
 
-    func sessionChange(from old: AgentLane, to new: AgentLane) -> PreparedChange? {
-        if old.backendID != new.backendID { return .backend }
-        if old.host != new.host, !(isThisMac(old.host) && isThisMac(new.host)) { return .session }
-        if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return .session }
-        if let a = old.sessionName, let b = new.sessionName, a != b { return .session }
-        return nil
+    /// Whether a row has had a session before, as far as what it carries shows: this
+    /// session object was started before (and may have exited or been detached since),
+    /// a record or a title was read from one, or the row holds a session id, a
+    /// conversation id, a session name or a binding to one, here or from a restart.
+    /// Nothing of this is not proof that it never did, but the app's preparation of
+    /// a row's very first start can change its agent and host without that being a
+    /// switch to another session, so only that is told apart here.
+    func rowHasHadSession(_ session: AgentLaneSession, lane: AgentLane) -> Bool {
+        func namesSession(_ match: LaneStatusMatch?) -> Bool {
+            switch match {
+            case .session: return true
+            case .firstOf(let matches): return matches.contains { namesSession($0) }
+            default: return false
+            }
+        }
+        if session.isStarted || session.hasExited { return true }
+        if session.record != nil || session.polledRecord != nil || session.titleSync.acknowledged != nil { return true }
+        if lane.agentSessionID != nil || lane.agentConversationID != nil || lane.sessionName != nil { return true }
+        if namesSession(lane.statusMatch) { return true }
+        return mergedSessions[lane.id] != nil || ledgerSessions[lane.id] != nil || ownedSession(for: lane) != nil
+    }
+
+    /// Where a lane's session really runs, as its backend runs it: a Claude
+    /// background session where its host says (none is this Mac); a lane
+    /// wrapper on its host, else the hub, which is another Mac on a Mac that is
+    /// not the hub; any other program here. Unknown when the registry needed to
+    /// say is missing, and an unknown place is never taken to be this Mac.
+    enum RunPlace: Equatable { case thisMac, host(String), unknown }
+
+    func runPlace(of lane: AgentLane) -> RunPlace {
+        guard let backend = backends[lane.backendID] else { return .unknown }
+        func place(_ name: String) -> RunPlace { isThisMac(name) ? .thisMac : .host(name) }
+        if backend is ClaudeBackgroundLaneBackend {
+            guard let host = lane.host, !host.isEmpty else { return .thisMac }
+            return place(host)
+        }
+        guard let command = backend as? CommandLaneBackend else { return .thisMac }
+        // The place a launch is configured to go to, by the same rules the app uses
+        // for pasting an image: the wrapper's own order of CLAUDE_REMOTE_HOST and
+        // CODEX_REMOTE_HOST, a lane host (which the app turns into both), the
+        // workspace-name marker and the registry's hub, over the environment the
+        // terminal really gets. Anything the rules cannot confirm is unknown.
+        let launch = command.launch(for: lane, shell: AgentLaneSession.loginShell)
+        var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
+        for (key, value) in configuration.environment { environment[key] = value }
+        for (key, value) in launch.environment { environment[key] = value }
+        for (key, value) in AgentLaneSession.hostEnvironment(for: lane) { environment[key] = value }
+        for (key, value) in lane.environment { environment[key] = value }
+        switch launch.route {
+        case .local: return .thisMac
+        case .uncertain: return .unknown
+        case .ssh, .hostWrapper:
+            guard let registry = agentHosts ?? listingHosts else { return .unknown }
+            switch PasteTargets.target(launch.route, environment, launch.command, registry) {
+            case .thisMac: return .thisMac
+            case .registryMac(let name): return place(name)
+            case .uncertain: return .unknown
+            }
+        }
+    }
+
+    /// Whether two lanes (or one before and after a change) really run in the
+    /// same place; a place that cannot be confirmed is not the same.
+    func samePlace(_ a: AgentLane, _ b: AgentLane) -> Bool {
+        let (x, y) = (runPlace(of: a), runPlace(of: b))
+        return x != .unknown && x == y
     }
 
     /// Start a lane's process, letting the app prepare it first.
@@ -413,9 +481,7 @@ public final class AgentLaneStore: ObservableObject {
                 lanes[index] = prepared
                 session.update(lane: prepared)
                 if let backend = backends[prepared.backendID] { session.update(backend: backend) }
-                if let change = sessionChange(from: was, to: prepared) {
-                    rowSessionChanged(session.id, .another, requeueRowName: change == .backend)
-                }
+                if sessionChange(from: was, to: prepared), rowHasHadSession(session, lane: was) { rowSessionChanged(session.id) }
             }
         }
         if !session.isAttached, session.attachOnlyLaunch == nil, let launch = boundSessionLaunch(for: session) {
@@ -473,6 +539,15 @@ public final class AgentLaneStore: ObservableObject {
 
     private var backends: [String: any LaneBackend] = [:]
     let defaults: UserDefaults
+    /// Where the number in a separate wrapper session's name comes from: random
+    /// and large, so a session no list shows is no more likely to have it than
+    /// the lists are to be incomplete. Replaceable so a test can name the numbers.
+    var variantNumberSource: () -> Int = { Int.random(in: 1_000_000...999_999_999) }
+    /// How many times the names in use have been gathered, for a test to show that drawing a menu gathers none.
+    var takenNameScans = 0
+    /// How a failed start of a separate session is shown. The default is an alert on the key window, which
+    /// needs no particular view on screen; a test replaces it.
+    var presentStartFailure: (String) -> Void = AgentLaneStore.showStartFailureAlert
     private var feedSubscription: AnyCancellable?
     private var presenceSubscription: AnyCancellable?
     private var notesSubscription: AnyCancellable?
@@ -892,6 +967,9 @@ public final class AgentLaneStore: ObservableObject {
     /// Every registered backend id, the accessory lanes' included.
     var registeredBackendIDs: [String] { Array(backends.keys) }
 
+    /// Every registered backend, the accessory lanes' included.
+    var registeredBackends: [any LaneBackend] { Array(backends.values) }
+
     /// The lanes the list shows: every lane but the accessory lanes.
     public var listedLanes: [AgentLane] { lanes.filter { $0.accessory == nil } }
     /// The lanes reached from a filter-bar button, in the order given.
@@ -1071,12 +1149,12 @@ public final class AgentLaneStore: ObservableObject {
     /// back. A lane saved before ids were kept is skipped when one is open in
     /// the same folder on the same backend, and gets a new id. They wait
     /// until shown, apart from the first.
-    public func open(workspace: LaneWorkspace, resume: Bool = false) {
+    public func open(workspace: LaneWorkspace, resume: Bool = false, origin: LaneChangeOrigin) {
         for name in workspace.sections { layout.addSection(name) }
         var first: AgentLane.ID?
         var chosen: AgentLane.ID?
         for saved in workspace.lanes {
-            guard let id = addSaved(saved, resume: resume) else { continue }
+            guard let id = addSaved(saved, resume: resume, origin: origin) else { continue }
             if first == nil { first = id }
             if saved.selected == true { chosen = id }
         }
@@ -1086,7 +1164,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Add one saved lane without showing it, returning its id, or nil when
     /// it is already open.
     @discardableResult
-    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool) -> AgentLane.ID? {
+    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool, origin: LaneChangeOrigin) -> AgentLane.ID? {
         let path = saved.directory.map { ($0 as NSString).expandingTildeInPath }
         if let scope = configuration.sessionScope, !scope(path, saved.host) { return nil }
         let already: Bool
@@ -1129,7 +1207,7 @@ public final class AgentLaneStore: ObservableObject {
            sessions[row.id]?.isAttached != true {
             removeDetachedRow(row.id)
         }
-        add(lane, focus: false, open: false, origin: .system)
+        add(lane, focus: false, open: false, origin: origin)
         if resume {
             sessions[lane.id]?.resumeOnStart = true
             restoredPending.insert(lane.id)
@@ -1211,12 +1289,13 @@ public final class AgentLaneStore: ObservableObject {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         let value = host.flatMap { $0.isEmpty || $0 == agentHosts?.hub?.name ? nil : $0 }
         guard lanes[index].host != value else { return }
-        let was = lanes[index].host
+        let was = lanes[index]
         lanes[index].host = value
         guard let session = sessions[id] else { return }
         session.update(lane: lanes[index])
-        // This Mac under another of its names is the same place, not another session.
-        if !(isThisMac(was) && isThisMac(value)) { rowSessionChanged(id) }
+        // Moving a row to the place it already runs, by another name for it, is not
+        // another session; a move that cannot be confirmed as that is.
+        if !samePlace(was, lanes[index]) { rowSessionChanged(id) }
         if shouldReattach, session.isAttached { reattach(id, origin: .system) }
     }
 
@@ -1300,7 +1379,7 @@ public final class AgentLaneStore: ObservableObject {
             guard remote.known, remote.at != nil else { return .unknown }
             return isThisMac(remote.host) ? .thisMac : .other(remote.host)
         }
-        return isThisMac(session.lane.host) ? .thisMac : .unknown
+        return runPlace(of: session.lane) == .thisMac ? .thisMac : .unknown
     }
 
     /// Whether another lane resolves to the same backend session as `id`.
@@ -1412,7 +1491,7 @@ public final class AgentLaneStore: ObservableObject {
                                             section: entry.section, pinned: entry.pinned, variant: entry.variant,
                                             sessionName: entry.sessionName, agentSessionID: entry.agentSessionID,
                                             id: entry.id, host: entry.host),
-                         resume: true)
+                         resume: true, origin: .system)
                 applyStyle(entry, now: nil)
             }
         }
@@ -1564,11 +1643,11 @@ public final class AgentLaneStore: ObservableObject {
         }
         reloadWorkspaces()
         if let restore = workspaces.restore, !restore.lanes.isEmpty {
-            open(workspace: restore, resume: true)
+            open(workspace: restore, resume: true, origin: .system)
             return true
         }
         if let launch = workspaces.launchWorkspace {
-            open(workspace: launch)
+            open(workspace: launch, origin: .system)
             return true
         }
         return false
@@ -1636,7 +1715,7 @@ public final class AgentLaneStore: ObservableObject {
     @Published private(set) var sweepingSessions = false
     /// Everything the last sweep found, kept so rows added later can claim
     /// their sessions without asking the backends again.
-    private var discovered: [DetachedSessions.Found] = []
+    private(set) var discovered: [DetachedSessions.Found] = []
     /// The agent session ids each row holds, as of the last status update,
     /// so a session a row attaches leaves Detached whatever it is named.
     private var heldSessionIDs: [AgentLane.ID: [String]] = [:]
@@ -2101,14 +2180,24 @@ public final class AgentLaneStore: ObservableObject {
     private func fold(foundRow id: AgentLane.ID, into owner: AgentLane.ID) {
         guard detachedIDs.contains(id), id != owner else { return }
         let queued = sessions[id]?.titleSync.pending
+        // The found row's queued name was for the session its own id names, and
+        // goes on only to an owner that holds that exact session in the same place.
+        let foundShort = DetachedSessions.ownAgentID(ofLaneID: id)
+        var sameSession = false
+        if let ownerLane = lanes.first(where: { $0.id == owner }), let foundLane = lanes.first(where: { $0.id == id }),
+           let foundShort {
+            sameSession = (ownerLane.agentSessionID ?? ownedSession(for: ownerLane)?.agentID) == foundShort
+                && samePlace(foundLane, ownerLane)
+        }
         if let name = layout.names[id], layout.names[owner] == nil {
             setName(owner, to: name)
             // Its queued rename is for the session the owner now shows too.
-            if queued == name, let ownerSession = sessions[owner] {
+            if queued == name, sameSession, let ownerSession = sessions[owner] {
                 ownerSession.titleSync.rowRenamed(to: name)
                 saveTitleSync(owner)
             }
-        } else if queued != nil {
+        }
+        if queued != nil, !(sameSession && layout.names[owner] == layout.names[id]) {
             sessions[owner]?.showRenameNotice("A rename queued on a row that was folded in was not kept")
         }
         let wasSelected = selectedID == id
@@ -2225,7 +2314,13 @@ public final class AgentLaneStore: ObservableObject {
             ?? discovered.first(where: { DetachedSessions.laneID($0) == foundID })?.session.sessionID
         mergedSessions[laneID] = short
         defaults.set(mergedSessions, forKey: keys.mergedSessions)
-        let oldConversation = lanes[index].agentConversationID ?? sessions[laneID]?.record?.sessionID
+        // A record matched by folder proves nothing about which conversation the row
+        // had: only the one the row learned for its own id, or a record it is bound
+        // to by id on a Mac that is confirmed.
+        var oldConversation = lanes[index].agentConversationID
+        if oldConversation == nil, let held = sessions[laneID], isBoundBySession(held), recordMac(of: held) != .unknown {
+            oldConversation = held.record?.sessionID
+        }
         lanes[index].agentSessionID = short
         lanes[index].agentConversationID = full.flatMap { ClaudeBackgroundLaneBackend.isValidConversationID($0) ? $0 : nil }
         sessions[laneID]?.update(lane: lanes[index])
@@ -2811,12 +2906,6 @@ public final class AgentLaneStore: ObservableObject {
     func setName(_ id: AgentLane.ID, to name: String?, at changed: Date? = nil) {
         let name = name?.trimmingCharacters(in: .whitespaces)
         let value = name?.isEmpty == false ? name : nil
-        if let session = sessions[id], session.customTitle != value, session.titleSync.gaveUp {
-            // The "didn't take" was about the name that was there.
-            session.titleSync.nameReplaced()
-            session.clearRenameNotice(kind: .gaveUp)
-            saveTitleSync(id)
-        }
         if value != layout.names[id] {
             var times = nameChangedAt
             times[id] = changed ?? Date()
@@ -2850,8 +2939,7 @@ public final class AgentLaneStore: ObservableObject {
     /// is not in front keeps the rename queued for the next sweep; one that
     /// cannot rename at all drops it.
     func flushPendingRename(_ id: AgentLane.ID) {
-        guard let session = sessions[id], let name = session.titleSync.pending,
-              !session.titleSync.isWeighingSessionTitle else { return }
+        guard let session = sessions[id], let name = session.titleSync.pending else { return }
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
         let outcome = AgentRenameOutcome.decide(command: command, enabled: renamesAgentSession,
                                                 attached: session.isAttached, agentInForeground: session.acceptsText,
@@ -2909,11 +2997,16 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// One background attach in flight or waiting to be tried again, by row.
-    /// `token` is its own, `runKey` the session object it was started for.
+    /// `token` is its own, `runKey` the session object and `binding` the rename
+    /// binding it was started for. While `active` it blocks every other run for the row, whatever happens
+    /// to the row's session; once it has ended without renaming, `until` only
+    /// delays another run for the same session object.
     struct HeadlessRun {
         var token: UUID
         var runKey: UUID
+        var binding: Int
         var until: Date
+        var active: Bool
     }
     var headlessRuns: [AgentLane.ID: HeadlessRun] = [:]
     /// The answer each row last took a remote title from.
@@ -2942,17 +3035,14 @@ public final class AgentLaneStore: ObservableObject {
     /// started for it can touch the new one. The same conversation under a
     /// new short id keeps its state but still ends anything started for the old
     /// id. A refresh of the row, or a row learning its own id or name, is not
-    /// this. With `requeueRowName` the row's own name is queued for the new
-    /// session, as for a row reopened as another agent that keeps its name.
-    /// Everything is saved here, before anything can attach.
-    func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another, requeueRowName: Bool = false) {
+    /// this. Nothing is queued for the new session: only a rename made after
+    /// the change is. Everything is saved here, before anything can attach.
+    func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another) {
         guard let session = sessions[id] else { return }
         session.renameBinding += 1
-        headlessRuns[id] = nil
         if change == .another {
             session.titleSync.sessionChanged()
             session.showRenameNotice(nil)
-            if requeueRowName, let name = session.customTitle { session.titleSync.rowRenamed(to: name) }
         }
         saveTitleSync(id)
     }
@@ -2962,9 +3052,10 @@ public final class AgentLaneStore: ObservableObject {
     /// until the agent's title shows it, so a failed one is tried again.
     private func startHeadlessRename(_ id: AgentLane.ID, command: String, name: String) -> Bool {
         guard let session = sessions[id], let launch = headlessRenameLaunch(for: session) else { return false }
-        if let run = headlessRuns[id], run.runKey == session.runKey, run.until > Date() { return true }
+        if let run = headlessRuns[id], run.active || (run.runKey == session.runKey && run.until > Date()) { return true }
         let token = UUID()
-        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, until: .distantFuture)
+        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding,
+                                           until: .distantFuture, active: true)
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "AGENTSMATE_LANE")
         let generation = session.renameBinding
@@ -2973,23 +3064,25 @@ public final class AgentLaneStore: ObservableObject {
             let renamed = await run(launch, command, environment)
             await MainActor.run {
                 guard let self else { return }
-                // A result only ever settles its own run: it clears or delays
-                // that entry and no other, and only changes the row when the
-                // same session object, the same binding and the same run are
-                // still the ones it was started for.
+                // A result only ever settles its own run: it ends that entry and
+                // no other, and only changes the row when the same session
+                // object, the same binding and the same run are still the ones
+                // it was started for. A run that ends for a row whose session
+                // has changed leaves nothing behind, so the row can send again.
                 let own = self.headlessRuns[id]?.token == token
-                if own {
-                    if renamed {
+                if own, let current = self.headlessRuns[id] {
+                    let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
+                    if renamed || !sameSession {
                         self.headlessRuns[id] = nil
-                    } else if let current = self.headlessRuns[id] {
-                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey,
-                                                            until: Date().addingTimeInterval(Self.headlessRetryDelay))
+                    } else {
+                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding,
+                                                            until: Date().addingTimeInterval(Self.headlessRetryDelay), active: false)
                     }
                 }
                 guard own, let session = self.sessions[id], session.renameBinding == generation,
                       session.titleSync.pending == name else { return }
                 guard renamed else {
-                    session.showRenameNotice("Agent rename waits: the session didn’t take it, trying again", for: nil, kind: .waiting)
+                    session.showRenameNotice("Agent rename waits: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
                     return
                 }
                 session.titleSync.typed()
@@ -3042,11 +3135,6 @@ public final class AgentLaneStore: ObservableObject {
         if sharesBackendSession(id) { return }
         if let name = session.titleSync.observe(title: title, rowName: session.customTitle) { setName(id, to: name) }
         if session.titleSync != before { saveTitleSync(id) }
-        if session.titleSync.gaveUp {
-            session.showRenameNotice("Agent rename didn’t take: rename it in the session", for: nil, kind: .gaveUp)
-        } else if before.gaveUp {
-            session.clearRenameNotice(kind: .gaveUp)
-        }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
     }
 
@@ -3059,12 +3147,6 @@ public final class AgentLaneStore: ObservableObject {
         var waiting = defaults.dictionary(forKey: keys.titlePending) as? [String: String] ?? [:]
         waiting[id] = sessions[id]?.titleSync.pending
         defaults.set(waiting, forKey: keys.titlePending)
-        var gaveUp = defaults.dictionary(forKey: keys.titleGaveUp) as? [String: String] ?? [:]
-        gaveUp[id] = sessions[id]?.titleSync.gaveUp == true ? sessions[id]?.customTitle : nil
-        defaults.set(gaveUp, forKey: keys.titleGaveUp)
-        var baselines = defaults.dictionary(forKey: keys.titleBaseline) as? [String: String] ?? [:]
-        baselines[id] = sessions[id]?.titleSync.savedBaseline
-        defaults.set(baselines, forKey: keys.titleBaseline)
     }
 
     /// The person's switch for renaming the agent's session with its lane,
@@ -3142,19 +3224,33 @@ public final class AgentLaneStore: ObservableObject {
     /// Settings says a new lane runs. `backendID` is the app's default for
     /// a new session: the person's New Sessions agent and the usage switch
     /// win over it (``newSessionPlan(preferring:switchingOnUsage:usages:)``)
-    /// unless `followsAgentChoice` is false.
+    /// unless `followsAgentChoice` is false. `separate` makes it a session of
+    /// its own with a name or variant nothing else has; it is off by default,
+    /// so an automatic open keeps the folder's own name.
     @discardableResult
     public func openNewLane(in directory: URL? = nil, backendID: String? = nil, focus: Bool = true,
                             open shouldOpen: Bool = true, section: String? = nil,
-                            followsAgentChoice: Bool = true, origin: LaneChangeOrigin) -> AgentLaneSession? {
+                            followsAgentChoice: Bool = true, separate: Bool = false, origin: LaneChangeOrigin) -> AgentLaneSession? {
         let directory = directory.map(Self.canonicalFolder)
         let id = followsAgentChoice ? newSessionPlan(preferring: backendID, in: directory).backendID
             : backendID ?? configuredNewLaneBackendID
         if backends[id] == nil, id == CommandLaneBackend.shell.id { register(CommandLaneBackend.shell) }
         let name = backends[id]?.displayName ?? "Lane"
-        let lane = AgentLane(id: UUID().uuidString, title: directory.map { "\(name) · \($0.lastPathComponent)" } ?? name,
+        var lane = AgentLane(id: UUID().uuidString, title: directory.map { "\(name) · \($0.lastPathComponent)" } ?? name,
                              directory: directory, backendID: id, isClosable: true, section: section)
-        return add(lane, focus: focus, open: shouldOpen, origin: origin)
+        // `separate` is for a lane the person starts as new: a session of its own, never
+        // the folder's plain name. Off, as it is for the automatic opens at launch and
+        // for an empty list, the lane is the folder's own and reaches its own session.
+        var keepsVariant = false
+        if separate {
+            let outcome = makeSeparateSession(&lane, host: .unset)
+            guard outcome == .separate else {
+                reportStartFailure(outcome, folder: lane.path, origin: origin)
+                return nil
+            }
+            keepsVariant = true
+        }
+        return add(lane, focus: focus, open: shouldOpen, after: nil, keepingVariant: keepsVariant, origin: origin)
     }
 
     /// What happens at launch, as Settings says: reopen the lanes open at
@@ -3186,7 +3282,8 @@ public final class AgentLaneStore: ObservableObject {
     /// The copy starts a session of its own, the way a brand-new lane does,
     /// and never attaches one that is already running.
     @discardableResult
-    public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true) -> AgentLaneSession? {
+    public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true,
+                          origin: LaneChangeOrigin) -> AgentLaneSession? {
         guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else { return nil }
         guard canDuplicate(id, backendID: backendID) else { return nil }
         var lane = source
@@ -3200,22 +3297,21 @@ public final class AgentLaneStore: ObservableObject {
         if backends[lane.backendID] is ClaudeBackgroundLaneBackend { lane.host = nil }
         lane.section = layout.section(of: source)
         lane.statusMatch = nil
-        // The copy is a lane of its own, not another view of the same session.
-        lane.sessionName = nil
-        lane.agentSessionID = nil
-        // A persistent lane in the same folder would attach the same session,
-        // so the copy asks for a lane of its own: the next free number.
-        lane.variant = nil
-        lane.variant = freeVariant(for: lane)
-        if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
-        let name = session.title.nextCopyName(taken: copyNamesTaken(in: lane.path))
-        // A Claude background copy starts a session of its own, named after
-        // itself, and binds only the id that start prints.
-        if backends[lane.backendID] is ClaudeBackgroundLaneBackend {
-            lane.sessionName = name
-            lane.startsNewSession = true
+        // The copy is a lane of its own, not another view of the same session:
+        // the one naming rule gives it a name or variant nothing else has.
+        let base = SessionNameKeys.cleanBase(session.title, fallback: source.title)
+        // The host is settled by now (a Claude background copy starts here, a wrapper copy stays where its
+        // source runs), so the names are gathered once, for the Mac the session will run on, and the row's name
+        // and the session's name come from the same set.
+        let taken = takenSessionNames(host: lane.host)
+        let name = taken.firstFree(base: base)
+        let outcome = makeSeparateSession(&lane, base: base, host: .keep, taken: taken)
+        guard outcome == .separate else {
+            reportStartFailure(outcome, folder: lane.path, origin: origin)
+            return nil
         }
-        let added = add(lane, focus: focus, after: id, origin: .person)
+        if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
+        let added = add(lane, focus: focus, open: true, after: id, keepingVariant: true, origin: origin)
         setName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
         return added
@@ -3238,24 +3334,9 @@ public final class AgentLaneStore: ObservableObject {
     public func canDuplicate(_ id: AgentLane.ID, backendID: String? = nil) -> Bool {
         guard let source = lanes.first(where: { $0.id == id }) else { return false }
         let target = backendID ?? duplicateBackendID(for: source, in: source.directory)
+        guard canStartSeparately(backendID: target, folder: source.directory) else { return false }
         guard backends[target] is ClaudeBackgroundLaneBackend else { return true }
         return isThisMac(source.host)
-    }
-
-    /// Names a copy must not take: every row's title and session name, and
-    /// the sessions running in `folder` (found by the sweep, or in this
-    /// Mac's Claude list).
-    func copyNamesTaken(in folder: String) -> Set<String> {
-        var taken = Set(sessions.values.map(\.title))
-        taken.formUnion(lanes.compactMap(\.sessionName))
-        let path = normalizedPath(folder)
-        taken.formUnion(discovered.filter { $0.session.directory.map(normalizedPath) == path }.map(\.session.name))
-        for backend in backends.values {
-            guard let claude = backend as? ClaudeBackgroundLaneBackend,
-                  let data = try? Data(contentsOf: claude.agentsListCache) else { continue }
-            taken.formUnion(ClaudeAgentsList.parse(data).filter { $0.directory.map(normalizedPath) == path }.compactMap(\.lane))
-        }
-        return taken
     }
 
     /// What a "Same Agent" duplicate of `source` runs. A lane on an agent
@@ -3311,8 +3392,47 @@ public final class AgentLaneStore: ObservableObject {
         return fallback
     }
 
+    /// The variant for a separate new session on a wrapper: a large random number, never the
+    /// next small one, because a wrapper attaches whatever session already has the name and
+    /// the lists can miss one. It skips every number used in the folder by a row on any
+    /// backend, every number a closed row on any backend had there, and every number whose
+    /// session name (or "<folder> <number>" display name) is in `taken`. Only a few numbers
+    /// reach the app's occupancy check, which can run a shell or ssh on the main thread.
+    /// Nil, so that nothing starts, when the check says each one is taken, or when the
+    /// backend's session name for a number cannot be worked out and so cannot be checked.
+    func separateVariant(for lane: AgentLane, taken: SessionNameKeys) -> String? {
+        guard let backend = backends[lane.backendID], backend.keepsRunningWhenDetached else { return nil }
+        let path = normalizedPath(lane.path)
+        let folderName = (lane.path as NSString).lastPathComponent
+        var used = Set(lanes.filter { normalizedPath($0.path) == path }.map { $0.variant ?? "1" })
+        for id in registeredBackendIDs { used.formUnion(retiredVariants(backendID: id, path: path)) }
+        func name(_ variant: String) -> String? {
+            var candidate = lane
+            candidate.variant = variant
+            return backend.sessionName(for: candidate)
+        }
+        guard let first = name("2"), let second = name("3"), first != second else { return nil }
+        let running = Set(discovered.map(\.session.name))
+        var outsideChecks = 0
+        for _ in 0..<1000 {
+            let candidate = String(variantNumberSource())
+            if used.contains(candidate) || taken.contains("\(folderName) \(candidate)") { continue }
+            guard let session = name(candidate) else { return nil }
+            if taken.contains(session) || running.contains(session) { continue }
+            guard let occupied = configuration.variantOccupied else { return candidate }
+            outsideChecks += 1
+            if !occupied(lane.backendID, session, lane.host) { return candidate }
+            if outsideChecks >= Self.separateOutsideChecks { break }
+        }
+        return nil
+    }
+
     /// The highest number ``freeVariant(for:)`` tries in order.
     static let maximumVariant = 500
+
+    /// How many numbers a separate session may put to the app's occupancy check,
+    /// which can run a shell or ssh with a timeout on the main thread.
+    static let separateOutsideChecks = 3
 
     // MARK: Variants of closed lanes
 
@@ -3380,11 +3500,13 @@ public final class AgentLaneStore: ObservableObject {
     /// folder another lane of that backend already uses gets a session of
     /// its own (``AgentLane/variant``).
     @discardableResult
-    public func newLane(in group: LaneGroup, backendID: String, focus: Bool = true) async -> AgentLaneSession? {
-        await newLane(in: group, backendID: backendID, focus: focus, folder: nil)
+    public func newLane(in group: LaneGroup, backendID: String, focus: Bool = true,
+                        origin: LaneChangeOrigin) async -> AgentLaneSession? {
+        await newLane(in: group, backendID: backendID, focus: focus, folder: nil, origin: origin)
     }
 
-    private func newLane(in group: LaneGroup, backendID: String, focus: Bool, folder chosen: URL?) async -> AgentLaneSession? {
+    private func newLane(in group: LaneGroup, backendID: String, focus: Bool, folder chosen: URL?,
+                         origin: LaneChangeOrigin) async -> AgentLaneSession? {
         guard canAddLane(to: group), backends[backendID] != nil else { return nil }
         var picked = chosen
         if picked == nil { picked = await configuration.chooseFolder(startingFolder(for: group)) }
@@ -3393,29 +3515,68 @@ public final class AgentLaneStore: ObservableObject {
         let name = backends[backendID]?.displayName ?? "Lane"
         var lane = AgentLane(id: UUID().uuidString, title: "\(name) · \(folder.lastPathComponent)",
                              directory: folder, backendID: backendID, isClosable: true, section: section)
-        lane.variant = freeVariant(for: lane)
-        if let variant = lane.variant { lane.title += " \(variant)" }
-        lane.startsNewSession = backends[backendID]?.keepsRunningWhenDetached == true
+        // A wrapper that cannot name a second session would attach the folder's own: not offered.
+        let outcome = makeSeparateSession(&lane, host: .unset)
+        guard outcome == .separate else {
+            reportStartFailure(outcome, folder: lane.path, origin: origin)
+            return nil
+        }
         // A person's move wins over a lane's own section, so record this
         // one as theirs: the lane stays where its + was pressed.
         layout.move(lane.id, to: section)
         if group.isPinned { layout.setPinned(lane.id, true) }
-        let added = add(lane, focus: focus, origin: .person)
+        let added = add(lane, focus: focus, open: true, after: nil, keepingVariant: true, origin: origin)
         if let added { claimOwnership(of: added, created: true) }
         return added
+    }
+
+    /// Say why a separate session was not started, in the window's own alert.
+    ///
+    /// Only the person's own action is told. A start that anything automatic reaches (`.system`, which is also what
+    /// the deprecated calls without an origin count as) fails quietly: an automatic failure never shows an alert.
+    func reportStartFailure(_ outcome: SeparateOutcome, folder: String, origin: LaneChangeOrigin) {
+        guard origin == .person, let text = outcome.failureText(folder: (folder as NSString).lastPathComponent) else { return }
+        presentStartFailure(text)
+    }
+
+    /// An alert on the key window (or its own, with none), shown the moment the person's action fails, whichever
+    /// view is on screen, and never kept to appear later.
+    nonisolated static func showStartFailureAlert(_ text: String) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+            // Only a running app shows an alert: a modal one would block a process that has no window to answer it.
+            guard NSApp?.isRunning == true else { return }
+            let alert = NSAlert()
+            alert.messageText = "Can't Start a Session"
+            alert.informativeText = text
+            alert.addButton(withTitle: "OK")
+            // A sheet on a window, never a modal alert of its own: with no window to answer it, it would block.
+            // Any window of the app will do, even one that is not key (a command from the Dock or a menu can come with
+            // none key). No window is opened and focus is not taken. With no window at all there is nowhere to
+            // show it: the app beeps and logs a line with no folder, session or path in it.
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible)
+                ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+                alert.beginSheetModal(for: window) { _ in }
+            } else {
+                NSSound.beep()
+                Logger(subsystem: "AgentsMate", category: "NewSession").notice("A new session was not started, and no window was open to say why.")
+            }
+            }
+        }
     }
 
     /// Ask for a folder, then open a lane in `group` there on the agent a
     /// new session starts on for that folder
     /// (``newSessionPlan(preferring:in:switchingOnUsage:usages:)``).
     @discardableResult
-    public func newSessionLane(in group: LaneGroup, focus: Bool = true) async -> AgentLaneSession? {
+    public func newSessionLane(in group: LaneGroup, focus: Bool = true,
+                               origin: LaneChangeOrigin) async -> AgentLaneSession? {
         guard canAddLane(to: group) else { return nil }
         guard let chosen = await configuration.chooseFolder(startingFolder(for: group)) else { return nil }
         // One resolved folder for the check, the plan and the lane itself.
         let folder = Self.canonicalFolder(chosen)
         return await newLane(in: group, backendID: newSessionPlan(in: folder).backendID, focus: focus,
-                             folder: folder)
+                             folder: folder, origin: origin)
     }
 
     /// Run a lane the person opened on another backend, keeping its name,
@@ -3438,7 +3599,7 @@ public final class AgentLaneStore: ObservableObject {
             lanes[index].backendID = backendID
             session.update(lane: lanes[index])
             session.update(backend: backend)
-            rowSessionChanged(id, .another, requeueRowName: true)
+            rowSessionChanged(id)
             apply(statusFeed?.records ?? [])
         }
         open(id, origin: .person)
@@ -3486,7 +3647,7 @@ public final class AgentLaneStore: ObservableObject {
         lanes[index].backendID = backendID
         session.update(lane: lanes[index])
         session.update(backend: backend)
-        rowSessionChanged(id, .another, requeueRowName: true)
+        rowSessionChanged(id)
         if wasAttached { reattach(id, origin: .system) }
         apply(statusFeed?.records ?? [])
     }
@@ -3512,10 +3673,7 @@ public final class AgentLaneStore: ObservableObject {
                                           pending: session.customTitle.flatMap { name in
                                               (defaults.dictionary(forKey: keys.titlePending) as? [String: String])?[id]
                                                   .flatMap { $0 == name ? $0 : nil }
-                                          },
-                                          gaveUp: session.customTitle != nil
-                                              && (defaults.dictionary(forKey: keys.titleGaveUp) as? [String: String])?[id] == session.customTitle,
-                                          baseline: (defaults.dictionary(forKey: keys.titleBaseline) as? [String: String])?[id])
+                                          })
         session.onShortcut = { [weak self] shortcut in self?.handle(shortcut, from: id) ?? false }
         session.shortcutResolver = { [weak self] event in self?.shortcuts.terminalShortcut(for: event) }
         session.onOpenLink = { [weak self] url in self?.onOpenLink?(url, id) ?? false }
@@ -3961,6 +4119,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         let closed = lanes[index]
         retireVariant(of: closed)
+        retireNames(of: closed, sessionTitle: sessions[id]?.title)
         hideSessions(of: closed, backend: backends[closed.backendID])
         restoredPending.remove(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
@@ -4510,12 +4669,10 @@ public struct AgentsModeKeys: Sendable {
     public var titleSync: String { prefix + "titleSync" }
     public var nameTimes: String { prefix + "nameTimes" }
     public var retiredVariants: String { prefix + "retiredVariants" }
+    /// The names of rows closed earlier, so a new session never takes one.
+    public var retiredNames: String { prefix + "retiredNames" }
     /// Row names the agent's session has not been told yet.
     public var titlePending: String { prefix + "titlePending" }
-    /// Row names the agent's session never took, by lane.
-    public var titleGaveUp: String { prefix + "titleGaveUp" }
-    /// The title a queued rename was measured against, by lane.
-    public var titleBaseline: String { prefix + "titleBaseline" }
     /// Sessions the person closed while they kept running: found rows and
     /// the rows of saved lanes, by short id or found key. They stay hidden
     /// until the person opens one again.

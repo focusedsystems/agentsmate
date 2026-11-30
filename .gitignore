@@ -6,3 +6,7 @@ xcuserdata/
 .DS_Store
 Package.resolved.orig
 /AgentsMate.app
+
+# Compiled Python caches (they carry the path they were built in)
+__pycache__/
+*.pyc

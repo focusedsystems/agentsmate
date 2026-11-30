@@ -271,7 +271,7 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(desk.replica.queue.count, 2, "both actions are still queued, to publish later")
     }
 
-    func testApplyingTheHubsListIsNeverQueuedAsRodsAction() {
+    func testApplyingTheHubsListIsNeverQueuedAsThePersonsAction() {
         let hub = FakeHub()
         var desk = SimMac("desk", hub: hub), laptop = SimMac("laptop", hub: hub)
         desk.act { $0.recordOpen(laneKey("a")) }; desk.sync(); laptop.sync()
@@ -281,7 +281,7 @@ final class OpenLaneSyncTests: XCTestCase {
         XCTAssertEqual(hub.writes, writes)
     }
 
-    func testWhatTheSyncCarriedIsNotLostWhenRodActsWhileItRuns() {
+    func testWhatTheSyncCarriedIsNotLostWhenThePersonActsWhileItRuns() {
         let hub = FakeHub()
         let x = laneKey("x"), y = laneKey("y")
         var mac = SimMac("laptop", hub: hub)
@@ -429,7 +429,7 @@ final class OpenLaneSyncTests: XCTestCase {
                        .attach(laneID: "L-c", key: laneKey("c")))
     }
 
-    func testALaneRodOpenedHereIsNeverClosedBeforeTheHubConfirmsIt() {
+    func testALaneThePersonOpenedHereIsNeverClosedBeforeTheHubConfirmsIt() {
         var laptop = OpenLaneReplica(actor: "laptop")!
         laptop.take(OpenLaneBoard())
         laptop.recordOpen(laneKey("x"))                         // queued, not confirmed

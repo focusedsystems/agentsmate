@@ -26,7 +26,8 @@ final class SessionOwnerTests: XCTestCase {
                                                   isLaneShared: shared)
         let store = AgentLaneStore(configuration: config,
                                    backends: [CommandLaneBackend.tmuxLane(id: "agent", displayName: "Agent", command: "true",
-                                                                          statusAgent: "claude", tmuxSessions: TmuxLaneSessions(prefixes: ["lane-"]))],
+                                                                          statusAgent: "claude", variantFlag: "-n",
+                                                                          tmuxSessions: TmuxLaneSessions(prefixes: ["lane-"], sessionName: TmuxLaneSessions.folderSessionName()))],
                                    statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-owner-\(UUID().uuidString)")!)
         store.sync(lanes: lanes ?? [lane("one")])
         // Every app these tests name counts as running, unless a test says otherwise.

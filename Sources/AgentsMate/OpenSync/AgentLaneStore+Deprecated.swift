@@ -32,4 +32,7 @@ public extension AgentLaneStore {
         openNewLane(in: directory, backendID: backendID, focus: focus, open: shouldOpen, section: section,
                     followsAgentChoice: followsAgentChoice, origin: .system)
     }
+
+    @available(*, deprecated, message: "Pass origin: .person for the person's own command, .system for anything else.")
+    func open(workspace: LaneWorkspace, resume: Bool = false) { open(workspace: workspace, resume: resume, origin: .system) }
 }
