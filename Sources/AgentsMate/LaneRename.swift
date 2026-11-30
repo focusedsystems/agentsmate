@@ -62,8 +62,6 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     case inputNotEmpty
     /// The input line could not be read with confidence.
     case inputUnknown
-    /// The agent's tmux pane could not be confirmed as the one in front, ready and idle.
-    case notConfirmed
 
     /// A short line for the lane's row, or nil when nothing needs saying.
     public var notice: String? {
@@ -75,7 +73,6 @@ public enum AgentRenameOutcome: Equatable, Sendable {
         case .askingPermission: "Agent rename waits: it is asking permission"
         case .inputNotEmpty: "Agent rename waits: its input has text"
         case .inputUnknown: "Agent rename waits: input line unclear"
-        case .notConfirmed: "Agent rename waits: its tmux pane isn’t confirmed idle"
         }
     }
 
@@ -84,14 +81,12 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     /// `runsWhileBusy` is for an agent that runs a slash command at once
     /// while a turn is under way, as Claude Code does.
     static func decide(command: String?, enabled: Bool, attached: Bool, agentInForeground: Bool,
-                       state: LaneState?, runsWhileBusy: Bool = false, stateMustBeKnown: Bool = false,
-                       notInFront: AgentRenameOutcome = .agentNotInForeground,
+                       state: LaneState?, runsWhileBusy: Bool = false,
                        input: () -> AgentPromptLine.Reading) -> AgentRenameOutcome {
         guard command != nil else { return .notSupported }
         guard enabled else { return .disabled }
         guard attached else { return .notAttached }
-        guard agentInForeground else { return notInFront }
-        if stateMustBeKnown, state == nil { return .notConfirmed }
+        guard agentInForeground else { return .agentNotInForeground }
         if state == .running, !runsWhileBusy { return .busy }
         if state == .permissionRequested { return .askingPermission }
         switch input() {

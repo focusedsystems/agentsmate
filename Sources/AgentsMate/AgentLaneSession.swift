@@ -250,7 +250,6 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// cursor's row is then not the one on show.
     func readInputLine() -> AgentPromptLine.Reading {
         guard isAttached else { return .unknown }
-        if let inputReader { return inputReader() }
         if view.canScroll, view.scrollPosition < 1 { return .unknown }
         return AgentPromptLine.read(view.getTerminal())
     }
@@ -288,7 +287,6 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Type `command` into the agent, then Return in a write of its own a
     /// moment later, since a remote pane drops a Return sent with the text.
     func typeCommand(_ command: String) {
-        if let commandSink { commandSink(command); return }
         let target = ObjectIdentifier(view)
         view.send(txt: command)
         DispatchQueue.main.asyncAfter(deadline: .now() + LaneRename.returnDelay) { [weak self] in
@@ -305,16 +303,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     }
 
     /// Whether text typed in now reaches a program that takes a paste.
-    var acceptsText: Bool { programIsForeground && acceptsPaste }
-
-    /// Whether the terminal has asked for bracketed paste, which a program in front
-    /// of it (or tmux for the pane in front) turns on.
-    var acceptsPaste: Bool { pasteModeReader?() ?? view.acceptsBracketedPaste }
-
-    /// Replace what the terminal says, for tests.
-    var pasteModeReader: (() -> Bool)?
-    var inputReader: (() -> AgentPromptLine.Reading)?
-    var commandSink: ((String) -> Void)?
+    var acceptsText: Bool { programIsForeground && view.acceptsBracketedPaste }
 
     public var status: LaneDisplayStatus {
         if let record, record.state != .ended {
