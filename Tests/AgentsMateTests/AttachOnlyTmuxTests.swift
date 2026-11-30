@@ -1,13 +1,13 @@
 import XCTest
 @testable import AgentsMate
 
-/// The attach line run against a real tmux, on a socket of its own that the
-/// test creates and removes. Skipped where tmux is not installed.
 /// Thrown where tmux is required (the workflow sets `AGENTSMATE_REQUIRE_TMUX=1`) and not found: the test fails, it does not skip.
 struct TmuxRequiredButMissing: Error, CustomStringConvertible {
     var description: String { "tmux is required here (AGENTSMATE_REQUIRE_TMUX=1) and was not found" }
 }
 
+/// The attach line run against a real tmux, on a socket of its own that the
+/// test creates and removes. Skipped where tmux is not installed.
 final class AttachOnlyTmuxTests: XCTestCase {
     private var socket = ""
     private var tmux = ""

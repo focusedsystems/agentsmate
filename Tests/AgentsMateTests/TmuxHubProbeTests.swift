@@ -67,7 +67,10 @@ final class TmuxHubProbeTests: XCTestCase {
     }
 
     func testARealQueryOnAThrowawaySocketReturnsBothHalves() async throws {
-        guard let tmux = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: FileManager.default.isExecutableFile) else { throw XCTSkip("no tmux") }
+        guard let tmux = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: FileManager.default.isExecutableFile) else {
+            if ProcessInfo.processInfo.environment["AGENTSMATE_REQUIRE_TMUX"] == "1" { throw TmuxRequiredButMissing() }
+            throw XCTSkip("no tmux")
+        }
         let socket = "agentsmate-probe-\(getpid())-\(UInt32.random(in: 0..<1_000_000))"
         func run(_ a: [String]) { let p = Process(); p.executableURL = URL(fileURLWithPath: tmux); p.arguments = ["-f", "/dev/null", "-L", socket] + a
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; try? p.run(); p.waitUntilExit() }
@@ -100,7 +103,10 @@ final class TmuxHubProbeTests: XCTestCase {
     func testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath() async throws {
         let guiPath = "/usr/bin:/bin:/usr/sbin:/sbin"
         XCTAssertTrue(TmuxBinary.local.hasPrefix("/"))
-        guard FileManager.default.isExecutableFile(atPath: TmuxBinary.local) else { throw XCTSkip("no tmux") }
+        guard FileManager.default.isExecutableFile(atPath: TmuxBinary.local) else {
+            if ProcessInfo.processInfo.environment["AGENTSMATE_REQUIRE_TMUX"] == "1" { throw TmuxRequiredButMissing() }
+            throw XCTSkip("no tmux")
+        }
         // A name looked up in that PATH finds nothing here.
         let lookup = Process(); lookup.executableURL = URL(fileURLWithPath: "/usr/bin/env"); lookup.arguments = ["tmux", "-V"]
         lookup.environment = ["PATH": guiPath]; lookup.standardOutput = FileHandle.nullDevice; lookup.standardError = FileHandle.nullDevice
