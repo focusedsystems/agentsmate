@@ -395,12 +395,35 @@ public final class AgentLaneStore: ObservableObject {
     /// Whether an app's preparation of a lane changed what it attaches: another
     /// agent, another Mac, or another session than one the row already had. A
     /// name or id the row did not have yet is the row finding out, not a switch.
+    /// For a row that never had a session, ``rowHasHadSession`` says it is not one.
     func sessionChange(from old: AgentLane, to new: AgentLane) -> Bool {
         if old.backendID != new.backendID { return true }
         if old.host != new.host, !samePlace(old, new) { return true }
         if let a = old.agentSessionID, let b = new.agentSessionID, a != b { return true }
         if let a = old.sessionName, let b = new.sessionName, a != b { return true }
         return false
+    }
+
+    /// Whether a row has had a session before, as far as what it carries shows: this
+    /// session object was started before (and may have exited or been detached since),
+    /// a record or a title was read from one, or the row holds a session id, a
+    /// conversation id, a session name or a binding to one, here or from a restart.
+    /// Nothing of this is not proof that it never did, but the app's preparation of
+    /// a row's very first start can change its agent and host without that being a
+    /// switch to another session, so only that is told apart here.
+    func rowHasHadSession(_ session: AgentLaneSession, lane: AgentLane) -> Bool {
+        func namesSession(_ match: LaneStatusMatch?) -> Bool {
+            switch match {
+            case .session: return true
+            case .firstOf(let matches): return matches.contains { namesSession($0) }
+            default: return false
+            }
+        }
+        if session.isStarted || session.hasExited { return true }
+        if session.record != nil || session.polledRecord != nil || session.titleSync.acknowledged != nil { return true }
+        if lane.agentSessionID != nil || lane.agentConversationID != nil || lane.sessionName != nil { return true }
+        if namesSession(lane.statusMatch) { return true }
+        return mergedSessions[lane.id] != nil || ledgerSessions[lane.id] != nil || ownedSession(for: lane) != nil
     }
 
     /// Where a lane's session really runs, as its backend runs it: a Claude
@@ -458,7 +481,7 @@ public final class AgentLaneStore: ObservableObject {
                 lanes[index] = prepared
                 session.update(lane: prepared)
                 if let backend = backends[prepared.backendID] { session.update(backend: backend) }
-                if sessionChange(from: was, to: prepared) { rowSessionChanged(session.id) }
+                if sessionChange(from: was, to: prepared), rowHasHadSession(session, lane: was) { rowSessionChanged(session.id) }
             }
         }
         if !session.isAttached, session.attachOnlyLaunch == nil, let launch = boundSessionLaunch(for: session) {
