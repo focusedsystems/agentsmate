@@ -106,7 +106,7 @@ enum CodexHolders {
 
     /// The read-only script a Mac runs to describe its Codex locks. `tmux` is
     /// quoted by the caller's choice of binary.
-    static func script(tmux: String, marks: Marks) -> String {
+    static func script(tmux: String, marks: Marks, light: Bool = false) -> String {
         let q = ShellQuote.quote
         let lockDir = "\"${CODEX_HOME:-$HOME/.codex}/thread-writer-locks\""
         let state = "\"${CODEX_HOME:-$HOME/.codex}/state_5.sqlite\""
@@ -120,10 +120,10 @@ enum CodexHolders {
             "echo; echo \(q(marks.mark("tmux")))",
             "\(q(tmux)) list-panes -a -F \"$(printf '#{session_name}\\037#{pane_pid}\\037#{pane_current_command}')\" 2>/dev/null",
             "echo; echo \(q(marks.mark("threads")))",
-            "ids=$(/usr/sbin/lsof -F n +D \(lockDir) 2>/dev/null | sed -n 's|^n.*/\\([0-9a-fA-F-]\\{36\\}\\)\\.lock$|\\1|p' | sort -u | sed \"s/.*/'&'/\" | paste -sd, -)",
-            "[ -n \"$ids\" ] && /usr/bin/sqlite3 -readonly -separator \(sep) \(state) \"select id, replace(replace(cwd,char(10),' '),char(31),' '), replace(replace(replace(title,char(10),' '),char(13),' '),char(31),' ') from threads where id in ($ids)\" 2>/dev/null",
+            light ? "ids=" : "ids=$(/usr/sbin/lsof -F n +D \(lockDir) 2>/dev/null | sed -n 's|^n.*/\\([0-9a-fA-F-]\\{36\\}\\)\\.lock$|\\1|p' | sort -u | sed \"s/.*/'&'/\" | paste -sd, -)",
+            light ? ":" : "[ -n \"$ids\" ] && /usr/bin/sqlite3 -readonly -separator \(sep) \(state) \"select id, replace(replace(cwd,char(10),' '),char(31),' '), replace(replace(replace(title,char(10),' '),char(13),' '),char(31),' ') from threads where id in ($ids)\" 2>/dev/null",
             "echo; echo \(q(marks.mark("logs")))",
-            "/usr/bin/sqlite3 -readonly \(logs) \"select process_uuid, max(ts) from logs where ts > strftime('%s','now') - 900 group by process_uuid\" 2>/dev/null; l=$?",
+            light ? "l=1" : "/usr/bin/sqlite3 -readonly \(logs) \"select process_uuid, max(ts) from logs where ts > strftime('%s','now') - 900 group by process_uuid\" 2>/dev/null; l=$?",
             "echo; echo \(q(marks.mark("now"))) $(date +%s) $l",
             "echo \(q(marks.mark("end")))",
         ]
@@ -205,9 +205,9 @@ enum CodexHolders {
 
     /// Ask a Mac, here when `host` is nil, else over ssh in batch mode. Runs
     /// off the main thread; nil means the Mac did not answer.
-    static func fetch(host: String?, tmux: String, timeout: TimeInterval = 20) async -> CodexHostSnapshot? {
+    static func fetch(host: String?, tmux: String, timeout: TimeInterval = 20, light: Bool = false) async -> CodexHostSnapshot? {
         let marks = Marks()
-        guard let command = AgentSessionStop.command(script: script(tmux: tmux, marks: marks), host: host) else { return nil }
+        guard let command = AgentSessionStop.command(script: script(tmux: tmux, marks: marks, light: light), host: host) else { return nil }
         return await Task.detached(priority: .userInitiated) { () -> CodexHostSnapshot? in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: command.executable)
@@ -271,6 +271,27 @@ enum CodexHolders {
         guard let program = words.first, (program as NSString).lastPathComponent == "codex" else { return false }
         let serving: Set<String> = ["app-server", "exec", "e", "mcp", "mcp-server", "exec-server", "remote-control", "review"]
         return !words.dropFirst().contains(where: serving.contains)
+    }
+
+    /// The one conversation each named tmux session has open, from what the kernel shows: a thread
+    /// counts for a session when its lock is held by exactly one process, a Codex of its own (not an
+    /// app or a server), below a pane of exactly that session. A session whose panes hold no thread,
+    /// or more than one, or a thread that two sessions claim, gets nothing.
+    static func threads(ofSessions names: Set<String>, in snapshot: CodexHostSnapshot) -> [String: String] {
+        var found: [String: String] = [:]
+        for name in names {
+            var held: Set<String> = []
+            for (thread, pids) in snapshot.holders {
+                guard pids.count == 1, let process = snapshot.processes[pids[0]], isInteractiveCodex(process.command),
+                      appName(for: process.command) == nil,
+                      let pane = pane(containing: process.pid, in: snapshot), pane.session == name else { continue }
+                held.insert(thread)
+            }
+            if held.count == 1, let thread = held.first { found[name] = thread }
+        }
+        var claims: [String: Int] = [:]
+        for thread in found.values { claims[thread, default: 0] += 1 }
+        return found.filter { claims[$0.value] == 1 }
     }
 
     /// Who holds `thread` in `snapshot`, or nil when nothing does.

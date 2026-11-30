@@ -4566,7 +4566,7 @@ public final class AgentLaneStore: ObservableObject {
     // MARK: Transcripts
 
     private var transcriptTimer: CadenceTimer?
-    private var transcripts = LaneTranscriptCache()
+    var transcripts = LaneTranscriptCache()
     private var readingTranscripts = false
 
     private func startTranscripts() {
@@ -4581,6 +4581,7 @@ public final class AgentLaneStore: ObservableObject {
     func refreshTranscripts() {
         adoptRemoteTitles()
         flushPendingRenames()
+        let tmuxRows = startCodexThreadBinding()
         guard !readingTranscripts else { return }
         var wanted: [AgentLane.ID: LaneTranscriptCache.Source] = [:]
         var records: [AgentLane.ID: LaneStatus] = [:]
@@ -4590,7 +4591,13 @@ public final class AgentLaneStore: ObservableObject {
         for (id, session) in sessions {
             if let source = LaneTranscriptCache.Source(session.record) { wanted[id] = source; records[id] = session.record }
         }
-        guard !wanted.isEmpty else { return }
+        // A Codex row in a tmux session with no thread id from its own status takes the thread
+        // the kernel shows that session holding (``startCodexThreadBinding()``): only its name.
+        var bound: [AgentLane.ID: String] = [:]
+        for id in tmuxRows where records[id]?.sessionID.map({ !$0.isEmpty }) != true {
+            if let thread = codexBindings[id]?.thread { bound[id] = thread }
+        }
+        guard !wanted.isEmpty || !bound.isEmpty else { return }
         readingTranscripts = true
         let cache = transcripts
         Task.detached(priority: .background) {
@@ -4598,6 +4605,7 @@ public final class AgentLaneStore: ObservableObject {
             let changed = cache.read(Set(wanted.values))
             var titles: [AgentLane.ID: String?] = [:]
             for (id, source) in wanted where !remote.contains(id) { titles[id] = cache.title(source: source, record: records[id]) }
+            for (id, thread) in bound { titles[id] = cache.codexTitle(thread: thread) }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.readingTranscripts = false
@@ -4606,7 +4614,11 @@ public final class AgentLaneStore: ObservableObject {
                 // A session's own file gives its title; one with no file here (a
                 // background session, or one on another Mac) gives the name the
                 // daemon lists it under, which is the same title.
-                for (id, title) in titles { self.adopt(sessionTitle: title ?? self.sessions[id]?.polledName, for: id) }
+                for (id, title) in titles {
+                    // A binding that was dropped or changed while this read ran is not used.
+                    if let thread = bound[id], self.codexBindings[id]?.thread != thread { continue }
+                    self.adopt(sessionTitle: title ?? self.sessions[id]?.polledName, for: id)
+                }
                 self.adoptRemoteTitles()
                 self.flushPendingRenames()
                 for (id, source) in wanted {
@@ -4621,6 +4633,74 @@ public final class AgentLaneStore: ObservableObject {
                 self.summaries?.tick()
             }
         }
+    }
+
+    // MARK: Codex threads of tmux rows
+
+    /// The thread a Codex row in a tmux session of this Mac holds, and the session name it was
+    /// found for. Only the row's name takes anything from it.
+    struct CodexBinding: Equatable { var session: String; var thread: String }
+    var codexBindings: [AgentLane.ID: CodexBinding] = [:]
+    private var codexBindingAt: Date?
+    private var findingCodexThreads = false
+    /// The fewest seconds between two looks at what this Mac's tmux panes hold open.
+    static let codexBindingInterval: TimeInterval = 60
+    /// Reads this Mac's holders. Tests replace it.
+    var codexHolderReader: @Sendable (String) async -> CodexHostSnapshot? = { await CodexHolders.fetch(host: nil, tmux: $0, light: true) }
+
+    /// Rows whose Codex session is a tmux session of this Mac that no other row also names, with
+    /// that session's name: nothing else, by folder or by title, ever binds a thread to a row.
+    func codexTmuxRows() -> [AgentLane.ID: (session: String, tmux: String)] {
+        var rows: [AgentLane.ID: (session: String, tmux: String)] = [:]
+        var count: [String: Int] = [:]
+        for (_, session) in sessions {
+            if let name = session.lane.sessionName { count[session.lane.backendID + "\u{1}" + (session.lane.host ?? "") + "\u{1}" + name, default: 0] += 1 }
+        }
+        for (id, session) in sessions {
+            guard session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
+                  session.record == nil || session.record?.agent == "codex",
+                  let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
+                  let name = session.lane.sessionName,
+                  count[session.lane.backendID + "\u{1}" + "" + "\u{1}" + name] == 1 else { continue }
+            rows[id] = (name, tmux.tmux)
+        }
+        return rows
+    }
+
+    /// Looks, at most once a minute and off the main thread, at which conversation each such
+    /// row's tmux session holds open. Returns the rows asked about. A session whose panes hold
+    /// none or several, or one that two rows would both take, binds nothing; a binding the look
+    /// no longer finds is dropped, and a look for a row that has changed meanwhile is ignored.
+    @discardableResult
+    func startCodexThreadBinding(now: Date = Date()) -> Set<AgentLane.ID> {
+        let rows = codexTmuxRows()
+        for id in codexBindings.keys where rows[id]?.session != codexBindings[id]?.session { codexBindings[id] = nil }
+        guard !rows.isEmpty else { return [] }
+        guard !findingCodexThreads, now.timeIntervalSince(codexBindingAt ?? .distantPast) >= Self.codexBindingInterval else {
+            return Set(rows.keys)
+        }
+        findingCodexThreads = true
+        codexBindingAt = now
+        let reader = codexHolderReader
+        let tmux = rows.values.first?.tmux ?? "tmux"
+        Task { [weak self] in
+            let snapshot = await reader(tmux)
+            self?.finishCodexThreadBinding(asked: rows.mapValues(\.session), snapshot: snapshot)
+        }
+        return Set(rows.keys)
+    }
+
+    func finishCodexThreadBinding(asked: [AgentLane.ID: String], snapshot: CodexHostSnapshot?) {
+        findingCodexThreads = false
+        // A look that failed says nothing: what was bound stays until the next look.
+        guard let snapshot else { return }
+        let current = codexTmuxRows()
+        let found = CodexHolders.threads(ofSessions: Set(asked.values), in: snapshot)
+        for (id, name) in asked {
+            guard current[id]?.session == name else { continue }
+            codexBindings[id] = found[name].map { CodexBinding(session: name, thread: $0) }
+        }
+        refreshTranscripts()
     }
 
     // MARK: Summaries
