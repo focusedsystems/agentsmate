@@ -1508,7 +1508,7 @@ public final class AgentLaneStore: ObservableObject {
         // A rename of this Mac that is typed, or that a background run is sending now, may
         // still be reported by the agent: it is not a newer change than the one just taken.
         let sending = headlessRuns[entry.id].flatMap { run in
-            run.active && run.runKey == session.runKey && run.binding == session.renameBinding ? run.name : nil
+            run.active && run.runKey == session.runKey && run.binding == session.renameBinding ? (name: run.name, run: run.token) : nil
         }
         session.titleSync.nameSetElsewhere(sessionTitle: session.sessionTitle, newName: entry.title, sending: sending)
         session.showRenameNotice(nil)
@@ -3165,7 +3165,9 @@ public final class AgentLaneStore: ObservableObject {
                     let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
                     // Only the run that was sending a name ends the wait to see it reported late,
                     // and only for the session it was started for.
-                    if sameSession { self.sessions[id]?.titleSync.sendEnded(name: current.name) }
+                    // The limit starts when the run that sent the name ends, for the row object it
+                    // ran for, even if the row's short id changed meanwhile: that is all this does.
+                    if self.sessions[id]?.runKey == current.runKey { self.sessions[id]?.titleSync.sendEnded(run: token) }
                     if renamed || !sameSession {
                         self.headlessRuns[id] = nil
                     } else {
@@ -3224,7 +3226,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Take a session title read from the agent: the row follows it when it
     /// is a change the row has not already made or sent.
-    func adopt(sessionTitle title: String?, for id: AgentLane.ID) {
+    func adopt(sessionTitle title: String?, for id: AgentLane.ID, now: Date = Date()) {
         guard let session = sessions[id] else { return }
         session.update(sessionTitle: title)
         guard renamesAgentSession else { return }
@@ -3232,9 +3234,17 @@ public final class AgentLaneStore: ObservableObject {
         // Rows on one session cannot each take its title: it would paint
         // them all alike, so each keeps its own name.
         if sharesBackendSession(id) { return }
-        if let name = session.titleSync.observe(title: title, rowName: session.customTitle) { setName(id, to: name) }
+        if let name = session.titleSync.observe(title: title, rowName: session.customTitle, now: now) { setName(id, to: name) }
         if session.titleSync != before { saveTitleSync(id) }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
+    }
+
+    /// After a row's rename state was put back from a copy: a remembered late name that has no
+    /// end must have the run now going for this row object to end it, or it gets its full limit now.
+    func limitLateTitlesWithoutARun(_ id: AgentLane.ID, now: Date = Date()) {
+        guard let session = sessions[id] else { return }
+        let run = headlessRuns[id].flatMap { $0.active && $0.runKey == session.runKey ? $0.token : nil }
+        session.titleSync.limitEntriesWithoutARun(active: run, now: now)
     }
 
     func saveTitleSync(_ id: AgentLane.ID) {
