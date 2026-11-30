@@ -273,6 +273,226 @@ enum CodexHolders {
         return !words.dropFirst().contains(where: serving.contains)
     }
 
+    /// The one conversation each named tmux session has open, from what the kernel shows: a thread
+    /// counts for a session when its lock is held by exactly one process, a Codex of its own (not an
+    /// app or a server), below a pane of exactly that session. A pane that more than one session lists
+    /// (grouped sessions share their panes) is never used. A session whose panes hold no thread, or more
+    /// than one, or a thread that two sessions would both take, gets nothing.
+    static func threads(ofSessions names: Set<String>, in snapshot: CodexHostSnapshot) -> [String: String] {
+        var sessionsOfPane: [Int32: Set<String>] = [:]
+        for pane in snapshot.panes { sessionsOfPane[pane.pid, default: []].insert(pane.session) }
+        let shared = Set(sessionsOfPane.filter { $0.value.count > 1 }.keys)
+        var found: [String: String] = [:]
+        for name in names where isPlainSessionName(name) {
+            var held: Set<String> = []
+            for (thread, pids) in snapshot.holders {
+                guard pids.count == 1, let process = snapshot.processes[pids[0]], isInteractiveCodex(process.command),
+                      appName(for: process.command) == nil else { continue }
+                // The nearest pane above the process, and no other, decides which session holds it.
+                let chain = ancestry(of: process.pid, in: snapshot)
+                guard let pane = chain.lazy.compactMap({ pid in snapshot.panes.first { $0.pid == pid } }).first,
+                      !shared.contains(pane.pid), pane.session == name else { continue }
+                held.insert(thread)
+            }
+            if held.count == 1, let thread = held.first { found[name] = thread }
+        }
+        var claims: [String: Int] = [:]
+        for thread in found.values { claims[thread, default: 0] += 1 }
+        return found.filter { claims[$0.value] == 1 }
+    }
+
+    /// A session name compared only by its exact characters: not empty, no control characters, so
+    /// nothing in a listing can run two names together or be read as another.
+    static func isPlainSessionName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 200
+            && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || $0.value == 0x1F }
+    }
+
+    // MARK: A light look
+
+    struct LightCommand: Equatable, Sendable {
+        var executable: String
+        var arguments: [String]
+    }
+
+    /// A command's whole output and how it ended.
+    struct LightResult: Equatable, Sendable {
+        var data: Data
+        var status: Int32
+        var stderr: Data = Data()
+    }
+
+    /// The tmux pane list the light look asks for: tab-separated, and with `-u`, because an app started
+    /// from the Dock has no UTF-8 locale and tmux then prints separators as underscores.
+    static let lightPaneFormat = "#{session_name}\t#{pane_pid}\t#{pane_current_command}"
+
+    /// What the light look runs, with no shell: the lock files Codex holds open, the processes, and
+    /// the tmux panes (`tmux list-panes`, which only reads a server that already runs).
+    static func lightCommands(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> [LightCommand] {
+        let locks = lockFolder(environment: environment)
+        let list = ["-u", "list-panes", "-a", "-F", lightPaneFormat]
+        let panes = tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: list)
+            : LightCommand(executable: "/usr/bin/env", arguments: [tmux] + list)
+        return [LightCommand(executable: "/usr/sbin/lsof", arguments: ["-F", "pn", "+D", locks]),
+                LightCommand(executable: "/bin/ps", arguments: ["-axww", "-o", "pid=,ppid=,tty=,lstart=,command="]),
+                panes]
+    }
+
+    /// The most a light look may take in all, the most each command may print, and the most of what
+    /// it may print as errors.
+    static let lightTimeout: TimeInterval = 15
+    static let lightOutputLimit = 2 << 20
+    static let lightErrorLimit = 64 * 1024
+
+    /// The folder Codex keeps its thread locks in.
+    static func lockFolder(environment: [String: String]) -> String {
+        let home = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+            ?? (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".codex")
+        return (home as NSString).appendingPathComponent("thread-writer-locks")
+    }
+
+    /// Whether the folder is a real folder (not a link), that can be listed. `lsof` is not asked about anything else.
+    static func lockFolderIsUsable(_ path: String) -> Bool {
+        let fm = FileManager.default
+        guard let type = (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType, type == .typeDirectory else { return false }
+        return access(path, R_OK | X_OK) == 0
+    }
+
+    /// What `lsof -F pn +D <folder>` prints, read strictly: process sets `p<pid>`, each with one or
+    /// more files, each file an `f<descriptor>` line then its `n<path>` line (`lsof` always adds the
+    /// descriptor). Any other line, a file with no process, a descriptor with no path, a process with no
+    /// file, or a bad pid makes it unreadable (nil). Only a file directly in `folder` named by a thread
+    /// id counts as a lock; any other path is read and ignored.
+    static func parseLsof(_ output: String, folder: String) -> [String: [Int32]]? {
+        var holders: [String: [Int32]] = [:]
+        var lines = output.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        enum Expect { case process, fileOrProcess, path }
+        var expect = Expect.process
+        var pid: Int32?
+        var openedFiles = 0
+        let resolved = realPath(folder)
+        for line in lines {
+            guard let kind = line.first else { return nil }
+            let value = String(line.dropFirst())
+            switch kind {
+            case "p":
+                guard expect == .process || (expect == .fileOrProcess && openedFiles > 0), let id = Int32(value), id > 0 else { return nil }
+                pid = id
+                openedFiles = 0
+                expect = .fileOrProcess
+            case "f":
+                guard expect == .fileOrProcess, !value.isEmpty, value.count <= 20,
+                      !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+                expect = .path
+            case "n":
+                guard expect == .path, let pid, !value.isEmpty else { return nil }
+                openedFiles += 1
+                expect = .fileOrProcess
+                if (value as NSString).deletingLastPathComponent == resolved, let thread = lockThread(inPath: value) {
+                    var list = holders[thread, default: []]
+                    if !list.contains(pid) { list.append(pid) }
+                    holders[thread] = list
+                }
+            default:
+                return nil
+            }
+        }
+        guard expect != .path, pid == nil || openedFiles > 0 else { return nil }
+        return holders
+    }
+
+    /// The folder as the kernel names it (`/private/var/...` for `/var/...`), which is how `lsof` prints a path.
+    /// `URL.resolvingSymlinksInPath` turns `/private/var` back into `/var`, so it is not used.
+    static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// The one rule for `lsof`: its exit status is 1 whenever it cannot list everything it was asked
+    /// to check, which includes a normal run that lists every lock but is also what an error looks
+    /// like, so 0 and 1 both count, and only with nothing on stderr and a strictly readable answer.
+    /// A clean answer still does not show `lsof` saw every holder: a lock it could not list is simply absent.
+    static func lsofHolders(_ result: LightResult, folder: String) -> [String: [Int32]]? {
+        guard result.status == 0 || result.status == 1, result.stderr.isEmpty else { return nil }
+        return parseLsof(String(decoding: result.data, as: UTF8.self), folder: folder)
+    }
+
+    /// Run the light commands one after another within ``lightTimeout`` in all, never through a
+    /// shell, and read them as a snapshot. Nil, a failed look, unless the lock folder is a usable
+    /// folder, `lsof` follows ``lsofHolders(_:folder:)``, `ps` and tmux exit 0 after running to the
+    /// end (tmux exits 1 both for no server and for an error, so either is a failure and a match
+    /// then simply expires), the process list is not empty, and every non-blank pane line reads as
+    /// exactly three fields. `run` returns nil for a command that could not be run, printed too much
+    /// (on either stream), was ended by a signal, or ran out of time. Off the main thread.
+    static func lightSnapshot(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                              run: (LightCommand, TimeInterval) -> LightResult?) -> CodexHostSnapshot? {
+        let folder = lockFolder(environment: environment)
+        guard lockFolderIsUsable(folder) else { return nil }
+        let deadline = Date().addingTimeInterval(lightTimeout)
+        var results: [LightResult] = []
+        for command in lightCommands(tmux: tmux, environment: environment) {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0, let result = run(command, left) else { return nil }
+            results.append(result)
+        }
+        guard let holders = lsofHolders(results[0], folder: folder),
+              results[1].status == 0, results[2].status == 0 else { return nil }
+        var snapshot = CodexHostSnapshot()
+        snapshot.logsKnown = false
+        snapshot.holders = holders
+        for line in String(decoding: results[1].data, as: UTF8.self).components(separatedBy: "\n") {
+            if let process = parseProcess(String(line.prefix(600))) { snapshot.processes[process.pid] = process }
+        }
+        guard !snapshot.processes.isEmpty else { return nil }
+        for line in String(decoding: results[2].data, as: UTF8.self).components(separatedBy: "\n")
+        where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            let fields = line.components(separatedBy: "\t")
+            guard fields.count == 3, isPlainSessionName(fields[0]), let pid = Int32(fields[1]), pid > 0 else { return nil }
+            snapshot.panes.append(CodexTmuxPane(session: fields[0], pid: pid, command: fields[2]))
+        }
+        return snapshot
+    }
+
+    private final class ErrorText: @unchecked Sendable {
+        var data = Data()
+        var exceeded = false
+    }
+
+    /// Run one light command with its output and its errors both read at once and both bounded, so
+    /// neither can fill its pipe and stop it. Nil when it could not be started, printed too much on
+    /// either stream, ended by a signal (the time limit included), or did not finish.
+    static func runLight(_ command: LightCommand, timeout: TimeInterval, outputLimit: Int = lightOutputLimit,
+                         errorLimit: Int = lightErrorLimit) -> LightResult? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: command.executable)
+        process.arguments = command.arguments
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let text = ErrorText()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            text.data = BoundedProcessOutput.drain(err.fileHandleForReading, limit: errorLimit) { text.exceeded = true }
+            group.leave()
+        }
+        let data = BoundedProcessOutput.read(process, from: out, limit: outputLimit, timeout: timeout)
+        guard group.wait(timeout: .now() + 2) == .success else { return nil }
+        guard let data, !text.exceeded, process.terminationReason == .exit else { return nil }
+        return LightResult(data: data, status: process.terminationStatus, stderr: text.data)
+    }
+
+    /// The light look on this Mac.
+    static func fetchLight(tmux: String) async -> CodexHostSnapshot? {
+        await Task.detached(priority: .utility) {
+            lightSnapshot(tmux: tmux) { command, timeout in runLight(command, timeout: timeout) }
+        }.value
+    }
+
     /// Who holds `thread` in `snapshot`, or nil when nothing does.
     static func holder(of thread: String, in snapshot: CodexHostSnapshot) -> CodexThreadHolder? {
         guard let pids = snapshot.holders[thread], !pids.isEmpty else { return nil }
