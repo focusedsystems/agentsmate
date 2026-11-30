@@ -15,6 +15,7 @@ Usage: check_attach_tests.py LOG --required FILE --exit-file FILE [--bundles N]
 Exit status 0 only when every check holds.
 """
 import argparse
+import os
 import re
 import sys
 
@@ -146,6 +147,24 @@ def check_facts(log_text, forbid=()):
     return problems
 
 
+def check_fresh(paths, marker):
+    """Every result file must exist and have been written after the marker made at the start of this run."""
+    try:
+        started = os.stat(marker).st_mtime
+    except OSError:
+        return ["the marker made at the start of this run is missing, so no result file can be trusted"]
+    problems = []
+    for path in paths:
+        try:
+            modified = os.stat(path).st_mtime
+        except OSError:
+            problems.append(f"result file {os.path.basename(path)} does not exist")
+            continue
+        if modified < started:
+            problems.append(f"result file {os.path.basename(path)} is older than this run")
+    return problems
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("log")
@@ -155,6 +174,7 @@ def main(argv):
     parser.add_argument("--minimum", type=int, default=12)
     parser.add_argument("--labels", default="AttachOnlyTmuxTests,TmuxHubProbeTests,RunnerFactsTests")
     parser.add_argument("--no-facts", action="store_true")
+    parser.add_argument("--after", default=None)
     parser.add_argument("--forbid", action="append", default=[])
     args = parser.parse_args(argv)
     try:
@@ -170,7 +190,8 @@ def main(argv):
         exit_text = open(args.exit_file).read()
     except OSError:
         exit_text = ""
-    problems = check(log, required, exit_text, args.bundles, args.minimum, tuple(args.labels.split(",")), not args.no_facts, tuple(args.forbid))
+    problems = check_fresh([args.log, args.exit_file], args.after) if args.after else []
+    problems += check(log, required, exit_text, args.bundles, args.minimum, tuple(args.labels.split(",")), not args.no_facts, tuple(args.forbid))
     if problems:
         print(f"The real tmux tests did not all run and pass ({len(problems)} problem(s)):")
         for problem in problems:

@@ -112,6 +112,21 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(checker.check(prefixed, self.required, "0\n", 2), [])
 
 
+class FreshnessTests(unittest.TestCase):
+    def test_files_older_than_the_marker_or_missing_fail(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            old = os.path.join(d, "old.log"); open(old, "w").write("x")
+            time.sleep(0.05)
+            marker = os.path.join(d, "started"); open(marker, "w").write("")
+            time.sleep(0.05)
+            new = os.path.join(d, "new.log"); open(new, "w").write("x")
+            self.assertEqual(checker.check_fresh([new], marker), [])
+            self.assertTrue(any("older than this run" in p for p in checker.check_fresh([old], marker)))
+            self.assertTrue(any("does not exist" in p for p in checker.check_fresh([os.path.join(d, "none")], marker)))
+            self.assertTrue(any("marker" in p for p in checker.check_fresh([new], os.path.join(d, "no-marker"))))
+
+
 class ValidatedVersionTests(unittest.TestCase):
     def test_the_real_source_names_exactly_one_version(self):
         with open(os.path.join(ROOT, "Sources", "AgentsMate", "OpenSync", "AttachOnly.swift")) as handle:

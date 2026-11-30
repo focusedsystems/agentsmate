@@ -84,6 +84,16 @@ jobs:
           swift build -c release
           swift build -c release --product agentsmate-status
 
+      - name: Start a results folder that did not exist before this run
+        run: |
+          set -euo pipefail
+          # Result files live in a folder made now, so no file from an earlier job or a cached workspace can be read as this run's.
+          # The checker also requires every result file to be newer than the marker made here.
+          RESULTS="$(mktemp -d "$RUNNER_TEMP/results.XXXXXX")"
+          touch "$RESULTS/started"
+          sleep 1
+          echo "RESULTS=$RESULTS" >> "$GITHUB_ENV"
+
       - name: Test
         id: test
         timeout-minutes: 40
@@ -93,9 +103,9 @@ jobs:
         run: |
           # No pipe may hide swift test's own exit status: it is kept in a file the checker reads.
           set +e
-          swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+          swift test 2>&1 | tee "$RESULTS/swift-test.log"
           status="${PIPESTATUS[0]}"
-          echo "$status" > "$RUNNER_TEMP/swift-test.exit"
+          echo "$status" > "$RESULTS/swift-test.exit"
           exit "$status"
 
       - name: Run the hub probe tests on their own
@@ -104,15 +114,15 @@ jobs:
           TERM: xterm-256color
         run: |
           set +e
-          swift test --filter 'TmuxHubProbeTests' 2>&1 | tee "$RUNNER_TEMP/probe-test.log"
+          swift test --filter 'TmuxHubProbeTests' 2>&1 | tee "$RESULTS/probe-test.log"
           status="${PIPESTATUS[0]}"
-          echo "$status" > "$RUNNER_TEMP/probe-test.exit"
+          echo "$status" > "$RESULTS/probe-test.exit"
           exit "$status"
 
       - name: Show the facts the test run recorded about itself
         if: ${{ always() }}
         run: |
-          grep -a 'FACTS runner:' "$RUNNER_TEMP/swift-test.log" || echo "the facts test printed no FACTS line"
+          grep -a 'FACTS runner:' "$RESULTS/swift-test.log" || echo "the facts test printed no FACTS line"
           exit 0
 
       - name: Check that the real tmux tests ran, by name, and passed
@@ -120,14 +130,14 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
-          python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/swift-test.log" \
-            --required .github/scripts/required-tmux-tests.txt --exit-file "$RUNNER_TEMP/swift-test.exit" --bundles 3
+          python3 .github/scripts/check_attach_tests.py "$RESULTS/swift-test.log" \
+            --required .github/scripts/required-tmux-tests.txt --exit-file "$RESULTS/swift-test.exit" --bundles 3 --after "$RESULTS/started"
 
       - name: Check the hub probe tests of the separate run
         if: ${{ always() }}
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
-          grep -E 'TmuxHubProbeTests' .github/scripts/required-tmux-tests.txt > "$RUNNER_TEMP/probe-required.txt"
-          python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/probe-test.log" \
-            --required "$RUNNER_TEMP/probe-required.txt" --exit-file "$RUNNER_TEMP/probe-test.exit" --bundles 1 --minimum 2 --labels TmuxHubProbeTests --no-facts
+          grep -E 'TmuxHubProbeTests' .github/scripts/required-tmux-tests.txt > "$RESULTS/probe-required.txt"
+          python3 .github/scripts/check_attach_tests.py "$RESULTS/probe-test.log" \
+            --required "$RESULTS/probe-required.txt" --exit-file "$RESULTS/probe-test.exit" --bundles 1 --minimum 2 --labels TmuxHubProbeTests --no-facts --after "$RESULTS/started"
