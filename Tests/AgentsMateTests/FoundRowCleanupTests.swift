@@ -98,7 +98,7 @@ final class FoundRowCleanupTests: XCTestCase {
         let defaults = defaults ?? UserDefaults(suiteName: "agentsmate-cleanup-\(UUID().uuidString)")!
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil)
         config.sessionLedger = ledgerOn ? SessionLedgerSource(folderPatterns: [ledger.path], jobsFolder: jobs) : nil
-        let wrapper = CommandLaneBackend.tmuxLane(id: "area.claude", displayName: "Area", command: "wrapper", statusAgent: "claude",
+        let wrapper = CommandLaneBackend.tmuxLane(id: "area.claude", displayName: "Area", command: "claude-remote", statusAgent: "claude",
                                                   variantFlag: "-n",
                                                   tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "area-2" }))
         let box = FoundBox()

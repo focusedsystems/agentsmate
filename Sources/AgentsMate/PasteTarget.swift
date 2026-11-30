@@ -145,7 +145,7 @@ enum PasteTargets {
         }
     }
 
-    private static func target(_ route: PasteRoute, _ environment: [String: String], _ command: String, _ registry: AgentHosts) -> PasteTarget {
+    static func target(_ route: PasteRoute, _ environment: [String: String], _ command: String, _ registry: AgentHosts) -> PasteTarget {
         switch route {
         case .local:
             return .thisMac

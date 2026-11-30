@@ -147,7 +147,7 @@ final class RunPlaceTests: XCTestCase {
     private func store(selfName: String, hub: String = "hub-mac", registry: Bool = true) -> AgentLaneStore {
         let wrapper = CommandLaneBackend(id: "wrap", displayName: "Wrapper", command: "claude-remote", passesDirectory: true, statusAgent: "claude")
         let bg = ClaudeBackgroundLaneBackend()
-        let shell = CommandLaneBackend(id: "sh", displayName: "Shell", command: "true", statusAgent: "claude")
+        let shell = CommandLaneBackend(id: "sh", displayName: "Shell", command: "", statusAgent: "claude")
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
                                                         liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil),
                                    backends: [wrapper, bg, shell], statusFeed: nil,
@@ -381,7 +381,7 @@ final class UndoAndFoldSafetyTests: XCTestCase {
         XCTAssertNil(again.titleSync.pending)
     }
 
-    func testARowFoldedInCarriesItsQueuedNameOnlyWhenBothRanTheSameSessionInAPlaceThatIsKnown() throws {
+    func testARowFoldedInNeverCarriesItsQueuedNameWhateverItsPlace() throws {
         for known in [true, false] {
             let store = store(hub: known)
             var viewer = AgentLane(id: "viewer", title: "viewer", directory: URL(fileURLWithPath: "/w/v"), backendID: "codex", isClosable: true)
@@ -391,8 +391,277 @@ final class UndoAndFoldSafetyTests: XCTestCase {
             XCTAssertEqual(store.sessions["b"]?.titleSync.pending, "Folded name")
             store.bringSession.undo = try XCTUnwrap(store.attachRow("viewer", toTmuxSession: "cx-two", host: nil))
             let row = try XCTUnwrap(store.sessions["viewer"])
-            XCTAssertEqual(row.titleSync.pending, known ? "Folded name" : nil, "known place \(known)")
-            if !known { XCTAssertNotNil(row.renameNotice, "dropped, and said") }
+            XCTAssertNil(row.titleSync.pending, "known place \(known): not carried")
+            XCTAssertNotNil(row.renameNotice, "dropped, and said")
         }
+    }
+}
+
+/// A wrapper without a lane host runs where its own rules put it, not always on the hub.
+@MainActor
+final class WrapperHostTests: XCTestCase {
+    private func store(selfName: String, registry: Bool = true, appEnvironment: [String: String] = [:]) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.environment = appEnvironment
+        let claude = CommandLaneBackend(id: "claude-wrap", displayName: "Claude", command: "claude-remote", passesDirectory: true, statusAgent: "claude")
+        let codex = CommandLaneBackend(id: "codex-wrap", displayName: "Codex", command: "codex-remote", passesDirectory: true, statusAgent: "codex")
+        let store = AgentLaneStore(configuration: config, backends: [claude, codex], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "wrapperhost-\(UUID().uuidString)")!)
+        if registry {
+            store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"),
+                                                             .init(name: "laptop", role: .client, platform: "mac")], selfName: selfName))
+            store.liveSelfNameOverride = selfName
+        }
+        return store
+    }
+
+    private func lane(_ backend: String, host: String? = nil, environment: [String: String] = [:]) -> AgentLane {
+        var lane = AgentLane(id: "r", title: "R", directory: URL(fileURLWithPath: "/w/r"), backendID: backend, isClosable: true)
+        lane.host = host
+        lane.environment = environment
+        return lane
+    }
+
+    func testNoOverrideMeansTheHubAndAMatchingOverrideTheSame() {
+        for backend in ["claude-wrap", "codex-wrap"] {
+            let key = backend == "claude-wrap" ? "CLAUDE_REMOTE_HOST" : "CODEX_REMOTE_HOST"
+            let onHub = store(selfName: "hub-mac")
+            XCTAssertEqual(onHub.runPlace(of: lane(backend)), .thisMac, backend)
+            XCTAssertEqual(onHub.runPlace(of: lane(backend, environment: [key: "hub-mac"])), .thisMac, backend)
+            let onLaptop = store(selfName: "laptop")
+            XCTAssertEqual(onLaptop.runPlace(of: lane(backend)), .host("hub-mac"), "\(backend): the hub is another Mac here")
+            XCTAssertEqual(onLaptop.runPlace(of: lane(backend, environment: [key: "laptop"])), .thisMac, "\(backend): an override to this Mac")
+        }
+    }
+
+    func testAnOverrideToTheOtherMacAndOneWithAnUnknownName() {
+        let onHub = store(selfName: "hub-mac")
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", environment: ["CLAUDE_REMOTE_HOST": "laptop"])), .host("laptop"))
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", environment: ["CLAUDE_REMOTE_HOST": "ghost"])), .unknown,
+                       "a name the registry does not have cannot be confirmed")
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", environment: ["AGENT_HOSTS_DIR": "/elsewhere"])), .unknown,
+                       "the wrapper would read another registry")
+    }
+
+    func testEachWrapperReadsItsOwnVariablesInItsOwnOrder() {
+        let onHub = store(selfName: "hub-mac")
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", environment: ["CODEX_REMOTE_HOST": "laptop"])), .thisMac,
+                       "the Claude wrapper ignores the Codex variable")
+        XCTAssertEqual(onHub.runPlace(of: lane("codex-wrap", environment: ["CLAUDE_REMOTE_HOST": "laptop"])), .host("laptop"),
+                       "the Codex wrapper falls back to the Claude variable")
+        XCTAssertEqual(onHub.runPlace(of: lane("codex-wrap", environment: ["CODEX_REMOTE_HOST": "hub-mac", "CLAUDE_REMOTE_HOST": "laptop"])),
+                       .thisMac, "and prefers its own")
+    }
+
+    func testALaneHostAndAnOverrideThatDisagreeFollowTheOrderTheAppSetsThem() {
+        let onHub = store(selfName: "hub-mac")
+        // The lane's host is set first, the lane's own environment after it, so the environment wins.
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", host: "laptop", environment: ["CLAUDE_REMOTE_HOST": "hub-mac"])), .thisMac)
+        XCTAssertEqual(onHub.runPlace(of: lane("claude-wrap", host: "laptop")), .host("laptop"))
+    }
+
+    func testTheAppsEnvironmentAndTheProcessEnvironmentBothCount() {
+        setenv("CLAUDE_REMOTE_HOST", "laptop", 1)
+        defer { unsetenv("CLAUDE_REMOTE_HOST") }
+        let inherited = store(selfName: "hub-mac")
+        XCTAssertEqual(inherited.runPlace(of: lane("claude-wrap")), .host("laptop"), "inherited by the terminal")
+        let configured = store(selfName: "hub-mac", appEnvironment: ["CLAUDE_REMOTE_HOST": "hub-mac"])
+        XCTAssertEqual(configured.runPlace(of: lane("claude-wrap")), .thisMac, "the app's own setting is added after it")
+    }
+
+    func testAMissingHubOrRegistryCannotConfirmAnything() {
+        XCTAssertEqual(store(selfName: "hub-mac", registry: false).runPlace(of: lane("claude-wrap")), .unknown)
+        let noHub = store(selfName: "laptop")
+        noHub.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop"))
+        XCTAssertEqual(noHub.runPlace(of: lane("claude-wrap")), .unknown)
+    }
+
+    func testMovingFromAnOverriddenHostToAnExplicitOneIsASwitchOnlyWhenThePlaceChanges() throws {
+        let store = store(selfName: "hub-mac")
+        var l = lane("claude-wrap", environment: ["CLAUDE_REMOTE_HOST": "hub-mac"])
+        l.id = "r"
+        store.add(l, focus: false, open: false, origin: .system)
+        store.rename("r", to: "Mine")
+        let session = try XCTUnwrap(store.sessions["r"])
+        XCTAssertEqual(session.titleSync.pending, "Mine")
+        store.setHost("r", to: "hub-mac", reattach: false)
+        XCTAssertEqual(session.titleSync.pending, "Mine", "an explicit name for the Mac it already ran on")
+        session.update(lane: store.lanes[0])
+        XCTAssertEqual(session.titleSync.pending, "Mine", "and a refresh")
+        store.setHost("r", to: "laptop", reattach: false)
+        XCTAssertEqual(session.titleSync.pending, "Mine", "the lane's own environment still names the hub, which wins as it does when it starts")
+        if let at = store.lanes.firstIndex(where: { $0.id == "r" }) {
+            store.lanes[at].environment = [:]
+            session.update(lane: store.lanes[at])
+        }
+        store.setHost("r", to: "hub-mac", reattach: false)
+        store.setHost("r", to: "laptop", reattach: false)
+        XCTAssertNil(session.titleSync.pending, "with no override, the explicit host is where it runs")
+    }
+
+    func testARecordOfAWrapperRowIsOnlyThisMacWhenItsHostIsConfirmedAsThis() {
+        let onLaptop = store(selfName: "laptop")
+        let row = AgentLaneSession(lane: lane("claude-wrap"), backend: CommandLaneBackend.shell)
+        XCTAssertEqual(onLaptop.recordMac(of: row), .unknown)
+        let overridden = AgentLaneSession(lane: lane("claude-wrap", environment: ["CLAUDE_REMOTE_HOST": "laptop"]),
+                                          backend: CommandLaneBackend.shell)
+        XCTAssertEqual(onLaptop.recordMac(of: overridden), .thisMac)
+    }
+}
+
+/// Rows folded into a tmux session carry a queued name only when they really held that tmux session.
+@MainActor
+final class FoldedTmuxSessionTests: XCTestCase {
+    private func store(socket: String = "tmux") -> (AgentLaneStore, String) {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.defaultsPrefix = "foldedtmux.\(UUID().uuidString)."
+        func tmuxBackend(_ id: String, tmux: String) -> CommandLaneBackend {
+            var sessions = TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-"))
+            sessions.tmux = tmux
+            return CommandLaneBackend.tmuxLane(id: id, displayName: id, command: "true", statusAgent: "claude", tmuxSessions: sessions)
+        }
+        let store = AgentLaneStore(configuration: config,
+                                   backends: [tmuxBackend("same", tmux: "tmux"), tmuxBackend("other-socket", tmux: socket),
+                                              ClaudeBackgroundLaneBackend()],
+                                   statusFeed: nil, defaults: UserDefaults(suiteName: "foldedtmux-\(UUID().uuidString)")!)
+        store.bringSession.startsTerminals = false
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac"))
+        store.liveSelfNameOverride = "hub-mac"
+        return (store, ClaudeBackgroundLaneBackend().id)
+    }
+
+    private func attach(_ store: AgentLaneStore, foldedBackend: String, bg: String) throws -> AgentLaneSession {
+        var viewer = AgentLane(id: "viewer", title: "v", directory: URL(fileURLWithPath: "/w/v"), backendID: "same", isClosable: true)
+        viewer.sessionName = "cx-view"
+        store.add(viewer, focus: false, open: false, origin: .system)
+        var folded = AgentLane(id: "folded", title: "f", directory: URL(fileURLWithPath: "/w/two"), backendID: foldedBackend, isClosable: true)
+        folded.sessionName = "cx-two"
+        store.add(folded, focus: false, open: false, origin: .system)
+        store.rename("folded", to: "Queued on the folded row")
+        XCTAssertEqual(store.sessions["folded"]?.titleSync.pending, "Queued on the folded row")
+        store.bringSession.undo = try XCTUnwrap(store.attachRow("viewer", toTmuxSession: "cx-two", host: nil))
+        return try XCTUnwrap(store.sessions["viewer"])
+    }
+
+    func testNoMatchOfNamesCarriesAQueuedRenameNotEvenOnTheSameTmuxProgram() throws {
+        let (real, bg) = store()
+        let same = try attach(real, foldedBackend: "same", bg: bg)
+        XCTAssertNil(same.titleSync.pending, "the same name and tmux program are not proof of one server")
+        XCTAssertNotNil(same.renameNotice)
+
+        let (socket, bg2) = store(socket: "tmux -L another")
+        let sockets = try attach(socket, foldedBackend: "other-socket", bg: bg2)
+        XCTAssertNil(sockets.titleSync.pending)
+        XCTAssertNotNil(sockets.renameNotice)
+
+        let (mixed, bg3) = store()
+        var folded = AgentLane(id: "folded", title: "f", directory: URL(fileURLWithPath: "/w/two"), backendID: bg3, isClosable: true)
+        folded.sessionName = "cx-two"
+        var viewer = AgentLane(id: "viewer", title: "v", directory: URL(fileURLWithPath: "/w/v"), backendID: "same", isClosable: true)
+        viewer.sessionName = "cx-view"
+        mixed.add(viewer, focus: false, open: false, origin: .system)
+        mixed.add(folded, focus: false, open: false, origin: .system)
+        mixed.rename("folded", to: "Queued on a Claude background row")
+        _ = try XCTUnwrap(mixed.attachRow("viewer", toTmuxSession: "cx-two", host: nil))
+        XCTAssertNil(mixed.sessions["viewer"]?.titleSync.pending)
+    }
+}
+
+/// A rename that was typed before the move and is still waiting for its confirmation.
+@MainActor
+final class RestoredAwaitingTests: XCTestCase {
+    func testUndoDoesNotLetAnExpiredWaitRetryBeforeTheOldSessionsTitleIsReadAgain() throws {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.defaultsPrefix = "awaiting.\(UUID().uuidString)."
+        let codex = CommandLaneBackend.tmuxLane(
+            id: "codex", displayName: "Codex", command: "codex-remote", statusAgent: "codex",
+            tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
+        let store = AgentLaneStore(configuration: config, backends: [codex], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "awaiting-\(UUID().uuidString)")!)
+        store.bringSession.startsTerminals = false
+        for (id, name) in [("a", "cx-one"), ("b", "cx-two")] {
+            var lane = AgentLane(id: id, title: id, directory: URL(fileURLWithPath: "/w/" + id), backendID: "codex", isClosable: true)
+            lane.sessionName = name
+            store.add(lane, focus: false, open: false, origin: .system)
+        }
+        let session = try XCTUnwrap(store.sessions["a"])
+        store.adopt(sessionTitle: "Old", for: "a")
+        store.rename("a", to: "Mine")
+        session.titleSync.typed(now: Date().addingTimeInterval(-3_600))   // typed long ago, never confirmed
+        store.bringSession.undo = try XCTUnwrap(store.attachRow("a", toTmuxSession: "cx-two", host: nil))
+        store.undoBringHere()
+        XCTAssertFalse(session.titleSync.hasPending)
+        store.adopt(sessionTitle: "Old", for: "a")
+        XCTAssertFalse(session.titleSync.hasPending, "the wait starts again from the undo; no retry is queued by this first read")
+        XCTAssertEqual(session.titleSync.pending, nil)
+    }
+}
+
+
+/// Rows whose program is not a recognised wrapper or agent have no confirmed place.
+@MainActor
+final class UnconfirmedPlaceTests: XCTestCase {
+    private func store(_ commands: [String: String]) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil)
+        config.defaultsPrefix = "unconfirmed.\(UUID().uuidString)."
+        let backends = commands.map { CommandLaneBackend(id: $0.key, displayName: $0.key, command: $0.value, statusAgent: "claude") }
+        let store = AgentLaneStore(configuration: config, backends: backends, statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "unconfirmed-\(UUID().uuidString)")!)
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac"))
+        store.liveSelfNameOverride = "hub-mac"
+        return store
+    }
+
+    private func lane(_ backend: String) -> AgentLane {
+        AgentLane(id: "r", title: "R", directory: URL(fileURLWithPath: "/w/r"), backendID: backend, isClosable: true)
+    }
+
+    func testWhichProgramsHaveAPlaceAndWhichDoNot() {
+        let store = store(["plain": "claude", "path": "/opt/tools/claude --model fast", "agent2": "codex",
+                           "chain": "claude && echo hi", "other": "aider", "custom": "my-wrapper", "empty": ""])
+        XCTAssertEqual(store.runPlace(of: lane("plain")), .thisMac)
+        XCTAssertEqual(store.runPlace(of: lane("path")), .thisMac, "a full path and plain arguments are still the program")
+        XCTAssertEqual(store.runPlace(of: lane("agent2")), .thisMac)
+        XCTAssertEqual(store.runPlace(of: lane("empty")), .thisMac, "a shell")
+        for unknown in ["chain", "other", "custom"] {
+            XCTAssertEqual(store.runPlace(of: lane(unknown)), .unknown, unknown)
+        }
+    }
+
+    func testTwoUnknownPlacesAreNeverTheSamePlace() {
+        let store = store(["custom": "my-wrapper"])
+        XCTAssertFalse(store.samePlace(lane("custom"), lane("custom")))
+    }
+
+    func testAnOrdinaryRefreshOrRestartOfAnUnconfirmedRowKeepsItsQueuedRename() throws {
+        let store = store(["custom": "my-wrapper"])
+        store.add(lane("custom"), focus: false, open: false, origin: .system)
+        store.rename("r", to: "Mine")
+        let session = try XCTUnwrap(store.sessions["r"])
+        XCTAssertEqual(session.titleSync.pending, "Mine")
+        session.update(lane: store.lanes[0])
+        store.sync(lanes: store.lanes)
+        store.willStartLane = { lane in var lane = lane; lane.environment = ["APP_NOTE": "x"]; return lane }
+        store.open("r", focus: false, origin: .system)
+        XCTAssertEqual(session.titleSync.pending, "Mine", "nothing about where it runs changed, so nothing is dropped")
+        store.setHost("r", to: "other-mac", reattach: false)
+        XCTAssertNil(session.titleSync.pending, "an explicit move of a row whose place cannot be confirmed is treated as a switch")
+    }
+}
+
+/// What a restored rename does when no title had been read before it was queued: the same as main.
+final class NoBaselineRestoredRenameTests: XCTestCase {
+    func testWithNoSavedBaselineTheRestoredRenameIsNotHeldBackAndCanReplaceANewerName_thisIsNotASafetyGuarantee() {
+        var sync = LaneTitleSync(acknowledged: nil, pending: "Mine", baseline: nil)
+        XCTAssertFalse(sync.isWeighingSessionTitle, "nothing waits for a title: it is typed as soon as the row can take it, as on main")
+        // A different title read now does not stop it either: with no baseline the title is not
+        // known to have changed after the rename.
+        XCTAssertNil(sync.observe(title: "Newer name set elsewhere", rowName: "Mine", now: Date(timeIntervalSince1970: 7_000_000)))
+        XCTAssertNil(sync.observe(title: "Newer name set elsewhere", rowName: "Mine", now: Date(timeIntervalSince1970: 7_000_000)))
+        XCTAssertTrue(sync.hasPending, "so it is still queued, and typing it replaces that title")
     }
 }

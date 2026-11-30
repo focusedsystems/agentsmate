@@ -144,7 +144,7 @@ final class SwitchSiteTests: XCTestCase {
         XCTAssertNil(session.titleSync.pending, "another session than the row had")
     }
 
-    func testFoldingARowCarriesItsQueuedNameOrSaysItWasDropped() throws {
+    func testFoldingARowNeverCarriesItsQueuedNameAndSaysItWasDropped() throws {
         let store = store()
         store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac"))
         store.liveSelfNameOverride = "hub-mac"
@@ -156,9 +156,9 @@ final class SwitchSiteTests: XCTestCase {
         let undo = try XCTUnwrap(store.attachRow("viewer", toTmuxSession: "cx-owner", host: nil))
         store.bringSession.undo = undo
         let viewer = try XCTUnwrap(store.sessions["viewer"])
-        XCTAssertEqual(viewer.customTitle, store.layout.names["viewer"])
-        XCTAssertEqual(viewer.titleSync.pending, viewer.customTitle, "the first folded row's queued name goes with its name")
-        XCTAssertNotNil(viewer.renameNotice, "the other folded row's queued name is said to be dropped")
+        XCTAssertEqual(viewer.customTitle, store.layout.names["viewer"], "the name is taken as before")
+        XCTAssertNil(viewer.titleSync.pending, "but a queued rename is not carried: the same name is not proof of the same session")
+        XCTAssertNotNil(viewer.renameNotice, "and it is said to be dropped")
     }
 
     func testRenamingStraightAfterASwitchIsQueuedForTheNewSessionAndNotReplacedByItsOldTitle() throws {

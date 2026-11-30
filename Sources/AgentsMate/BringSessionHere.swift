@@ -444,20 +444,11 @@ extension AgentLaneStore {
         lanes[index] = lane
         session.update(lane: lane)
         rowSessionChanged(id)
-        // A name a folded row had queued goes with its name; one left behind is said so.
-        var dropped = false
-        for entry in folded {
-            guard let queued = queuedOn[entry.lane.id] else { continue }
-            // Only a row that really ran this very session, in the same place, passes
-            // its queued name on; any other is said to be dropped.
-            if samePlace(entry.lane, lane), entry.lane.id == folded.first?.lane.id, entry.name == queued, layout.names[id] == queued {
-                session.titleSync.rowRenamed(to: queued)
-                saveTitleSync(id)
-            } else {
-                dropped = true
-            }
-        }
-        if dropped { session.showRenameNotice("A rename queued on a row that was folded in was not kept") }
+        // A rename queued on a row folded in is not carried to this one: that the same name
+        // and tmux program are the same session cannot be proved (another socket directory,
+        // another user, a restarted server), so it is said to be dropped, as it always was
+        // silently when the row closed.
+        if !queuedOn.isEmpty { session.showRenameNotice("A rename queued on a row that was folded in was not kept") }
         // Rows folded into the one brought here are not the person closing them.
         for entry in folded { close(entry.lane.id, origin: .system) }
         // The row is now on that session, so closing the other rows must not leave it hidden.
@@ -526,6 +517,7 @@ extension AgentLaneStore {
                 row.showRenameNotice("Undo kept the name; its rename was not restored while this row shows the session brought here")
             } else {
                 row.titleSync = state
+                row.titleSync.resumedAfterUndo()
                 saveTitleSync(undo.rowID)
             }
         }

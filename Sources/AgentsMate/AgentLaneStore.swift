@@ -413,19 +413,33 @@ public final class AgentLaneStore: ObservableObject {
     func runPlace(of lane: AgentLane) -> RunPlace {
         guard let backend = backends[lane.backendID] else { return .unknown }
         func place(_ name: String) -> RunPlace { isThisMac(name) ? .thisMac : .host(name) }
-        if let command = backend as? CommandLaneBackend {
-            if let host = command.tmuxSessions?.host { return place(host) }
-            if command.passesDirectory {
-                guard let chosen = lane.host ?? (agentHosts ?? listingHosts)?.hub?.name, !chosen.isEmpty else { return .unknown }
-                return place(chosen)
-            }
-            return .thisMac
-        }
         if backend is ClaudeBackgroundLaneBackend {
             guard let host = lane.host, !host.isEmpty else { return .thisMac }
             return place(host)
         }
-        return .thisMac
+        guard let command = backend as? CommandLaneBackend else { return .thisMac }
+        // The place a launch is configured to go to, by the same rules the app uses
+        // for pasting an image: the wrapper's own order of CLAUDE_REMOTE_HOST and
+        // CODEX_REMOTE_HOST, a lane host (which the app turns into both), the
+        // workspace-name marker and the registry's hub, over the environment the
+        // terminal really gets. Anything the rules cannot confirm is unknown.
+        let launch = command.launch(for: lane, shell: AgentLaneSession.loginShell)
+        var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
+        for (key, value) in configuration.environment { environment[key] = value }
+        for (key, value) in launch.environment { environment[key] = value }
+        for (key, value) in AgentLaneSession.hostEnvironment(for: lane) { environment[key] = value }
+        for (key, value) in lane.environment { environment[key] = value }
+        switch launch.route {
+        case .local: return .thisMac
+        case .uncertain: return .unknown
+        case .ssh, .hostWrapper:
+            guard let registry = agentHosts ?? listingHosts else { return .unknown }
+            switch PasteTargets.target(launch.route, environment, launch.command, registry) {
+            case .thisMac: return .thisMac
+            case .registryMac(let name): return place(name)
+            case .uncertain: return .unknown
+            }
+        }
     }
 
     /// Whether two lanes (or one before and after a change) really run in the
@@ -2873,9 +2887,22 @@ public final class AgentLaneStore: ObservableObject {
     /// lane that is busy, asking permission, has text typed, or whose agent
     /// is not in front keeps the rename queued for the next sweep; one that
     /// cannot rename at all drops it.
-    func flushPendingRename(_ id: AgentLane.ID) {
-        guard let session = sessions[id], let name = session.titleSync.pending,
-              !session.titleSync.isWeighingSessionTitle else { return }
+    func flushPendingRename(_ id: AgentLane.ID, now: Date = Date()) {
+        guard let session = sessions[id], let name = session.titleSync.pending else { return }
+        if session.titleSync.isWeighingSessionTitle {
+            // Nothing is typed while a title is being read against the one the rename was
+            // measured against, and if no title comes the rename stays queued and says so.
+            if session.weighingSince == nil { session.weighingSince = now }
+            if let since = session.weighingSince, now.timeIntervalSince(since) >= Self.weighingNoticeDelay {
+                session.showRenameNotice(session.titleSync.isWaitingForFirstTitle
+                                         ? "Agent rename waits: reading the session’s title first"
+                                         : "Agent rename waits: the session’s title changed, reading it again",
+                                         for: nil, kind: .weighing)
+            }
+            return
+        }
+        session.weighingSince = nil
+        session.clearRenameNotice(kind: .weighing)
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
         let outcome = AgentRenameOutcome.decide(command: command, enabled: renamesAgentSession,
                                                 attached: session.isAttached, agentInForeground: session.acceptsText,
@@ -2912,6 +2939,10 @@ public final class AgentLaneStore: ObservableObject {
         if let command = session.backend as? CommandLaneBackend, command.statusAgent?.lowercased() == "claude" { return true }
         return session.record?.agent == "claude"
     }
+
+    /// How long a queued rename waits for a title before the row says so: more than
+    /// a couple of ordinary reads, so a normal wait shows nothing.
+    static let weighingNoticeDelay: TimeInterval = 60
 
     /// How long a lane waits to try a rename through its own attach again
     /// after one failed.
@@ -2969,6 +3000,7 @@ public final class AgentLaneStore: ObservableObject {
     func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another) {
         guard let session = sessions[id] else { return }
         session.renameBinding += 1
+        session.weighingSince = nil
         headlessRuns[id] = nil
         if change == .another {
             session.titleSync.sessionChanged()
@@ -3021,8 +3053,8 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// Retry every queued rename.
-    func flushPendingRenames() {
-        for (id, session) in sessions where session.titleSync.hasPending { flushPendingRename(id) }
+    func flushPendingRenames(now: Date = Date()) {
+        for (id, session) in sessions where session.titleSync.hasPending { flushPendingRename(id, now: now) }
     }
 
     /// A lane with no conversation file to read here (a background session,
@@ -3052,6 +3084,10 @@ public final class AgentLaneStore: ObservableObject {
             session.clearRenameNotice(kind: .gaveUp)
         }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
+        if !session.titleSync.isWeighingSessionTitle {
+            session.weighingSince = nil
+            session.clearRenameNotice(kind: .weighing)
+        }
     }
 
     func saveTitleSync(_ id: AgentLane.ID) {

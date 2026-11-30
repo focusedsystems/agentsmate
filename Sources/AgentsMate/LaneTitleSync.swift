@@ -46,6 +46,15 @@ struct LaneTitleSync: Equatable {
     /// nothing is typed until a second read settles it.
     var isWeighingSessionTitle: Bool { pending != nil && (rival != nil || unverified) }
 
+    /// Whether the wait is for the first title read since a relaunch, as against a
+    /// second read of a different one.
+    var isWaitingForFirstTitle: Bool { pending != nil && unverified }
+
+    /// A rename queued with no title read before it has no baseline: after a relaunch (or when
+    /// an older version queued it) nothing is held back, exactly as before this, and it can
+    /// replace a newer name, including on a session someone else has renamed. The baseline
+    /// protects only a rename that had one.
+    ///
     /// What is saved with a queued rename, so a relaunch can still tell a
     /// session renamed meanwhile from the title the row was measured against.
     var savedBaseline: String? { pending != nil ? baseline : nil }
@@ -124,6 +133,18 @@ struct LaneTitleSync: Equatable {
         attempts = 0
         gaveUp = false
         acknowledged = sessionTitle.flatMap { LaneRename.cleanName($0).isEmpty ? nil : LaneRename.cleanName($0) }
+    }
+
+    /// This state comes back after an Undo, for the session it was about: a rename that
+    /// was typed and is still waiting for its confirmation starts a fresh window, so a
+    /// wait that ran out long ago cannot queue a retry on the first read, and a queued
+    /// one waits for a title to be read against what it was measured against.
+    mutating func resumedAfterUndo(now: Date = Date()) {
+        if let waiting = awaiting {
+            awaiting = (waiting.name, now.addingTimeInterval(Self.awaitingWindow), waiting.before)
+        }
+        unverified = pending != nil && baseline != nil
+        rival = nil
     }
 
     /// The rename was typed into the agent.
