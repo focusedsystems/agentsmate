@@ -1,0 +1,8 @@
+Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
+Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
+PROCESS-ID label=AttachOnlyTmuxTests pid=4242 start=1700000000
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
+Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomati
