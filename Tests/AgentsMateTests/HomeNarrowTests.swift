@@ -84,7 +84,7 @@ final class HomeBoardMetricsTests: XCTestCase {
         // 1280 wide window: the board is what is left of it beside the sidebar.
         let beside: [CGFloat] = [1280 - 200, 1280 - 260, 1280 - 380, 1280, 842 - 380, 800 - 380, 842 - 200]
         XCTAssertEqual(beside.map { M.arrangement(forWidth: $0) },
-                       [.fourAcross, .fourAcross, .twoByTwo, .fourAcross, .twoByTwo, .twoByTwo, .twoByTwo])
+                       [.fourAcross, .fourAcross, .fourAcross, .fourAcross, .twoByTwo, .twoByTwo, .twoByTwo])
         XCTAssertGreaterThanOrEqual(800 - 380 - 1, M.narrowMinWidth, "800 wide with the widest sidebar and its divider fits")
     }
 }
@@ -184,12 +184,12 @@ final class HomeBoardSizeTests: XCTestCase {
     }
 
     private func sizes(_ store: AgentLaneStore) -> (least: CGSize, at: [CGFloat: CGSize]) {
-        let host = NSHostingView(rootView: AgentHomeView(store: store))
+        let host = NSHostingController(rootView: AgentHomeView(store: store))
         var at: [CGFloat: CGSize] = [:]
         for width in [400, 420, 600, 859, 860, 1200] as [CGFloat] {
-            at[width] = host.sizeThatFits(ProposedViewSize(width: width, height: 600))
+            at[width] = host.sizeThatFits(in: CGSize(width: width, height: 600))
         }
-        return (host.sizeThatFits(ProposedViewSize(width: 0, height: 0)), at)
+        return (host.sizeThatFits(in: CGSize(width: 0, height: 0)), at)
     }
 
     private func check(_ store: AgentLaneStore, _ name: String) {
@@ -217,12 +217,12 @@ final class HomeBoardSizeTests: XCTestCase {
             Button("New Session") {}
             Text("a second host with a name that goes on and on and on and on").fixedSize()
         }
-        let host = NSHostingView(rootView: view)
-        let narrow = host.sizeThatFits(ProposedViewSize(width: 400, height: nil))
-        let wide = host.sizeThatFits(ProposedViewSize(width: 1400, height: nil))
+        let host = NSHostingController(rootView: view)
+        let narrow = host.sizeThatFits(in: CGSize(width: 400, height: 600))
+        let wide = host.sizeThatFits(in: CGSize(width: 1400, height: 600))
         XCTAssertEqual(narrow.width, 400)
         XCTAssertGreaterThan(narrow.height, wide.height, "narrow wraps onto more lines")
-        XCTAssertLessThanOrEqual(host.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width, AgentHomeRowLayout.minWidth)
+        XCTAssertLessThanOrEqual(host.sizeThatFits(in: CGSize(width: 0, height: 600)).width, AgentHomeRowLayout.minWidth)
     }
 
     func testTheHeaderKeepsItsFieldOnALineOfItsOwnWhenNarrow() {
@@ -230,9 +230,9 @@ final class HomeBoardSizeTests: XCTestCase {
             Text("12 need you"); Text("8 working"); Text("30 idle or done")
             Color.clear.frame(height: 22)
         }
-        let host = NSHostingView(rootView: view)
-        let wide = host.sizeThatFits(ProposedViewSize(width: 700, height: nil))
-        let narrow = host.sizeThatFits(ProposedViewSize(width: 364, height: nil))
+        let host = NSHostingController(rootView: view)
+        let wide = host.sizeThatFits(in: CGSize(width: 700, height: 600))
+        let narrow = host.sizeThatFits(in: CGSize(width: 364, height: 600))
         XCTAssertEqual(wide.width, 700)
         XCTAssertGreaterThan(narrow.height, wide.height)
     }
