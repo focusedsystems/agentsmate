@@ -253,8 +253,10 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
         XCTAssertEqual(plain.arguments.last, "exec claude --resume '\(full)'")
         XCTAssertEqual(plain.directory, "/w/create")
         let here = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: true)
-        XCTAssertEqual(here.arguments.last, "claude stop '7c4cc4bb'; exec claude --resume '\(full)'",
-                       "stop finishes before the resume starts")
+        let hereLine = here.arguments.last ?? ""
+        XCTAssertTrue(hereLine.hasPrefix("claude stop '7c4cc4bb' || { printf '%s\\n' "), hereLine)
+        XCTAssertTrue(hereLine.hasSuffix("exit 1; }; exec claude --resume '\(full)'"),
+                      "the resume follows only a successful stop: \(hereLine)")
         lane.agentConversationID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
         XCTAssertEqual(backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: false).arguments.last,
                        "exec claude --resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'", "the row's own record wins")

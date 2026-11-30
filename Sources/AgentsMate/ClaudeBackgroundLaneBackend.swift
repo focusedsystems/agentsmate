@@ -195,7 +195,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
 
     /// Continue the row's own conversation in its own pane with
     /// `claude --resume <full session id>`; with `stoppingBackground`, after
-    /// `claude stop <id>` has finished. Never a new session: when the row has
+    /// `claude stop <id>` has succeeded, and not at all if it did not. Never a new session: when the row has
     /// no id or its full session id is unknown, the pane says so instead.
     public func resumeLaunch(for lane: AgentLane, shell: String, stoppingBackground: Bool) -> TerminalLaunch {
         let claude = claude.isEmpty ? "claude" : claude
@@ -205,7 +205,12 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             line = Self.refusal("“\(name)” runs on another host, so it cannot be resumed here.")
         } else if let id = lane.agentSessionID, HostSessions.isValidAgentID(id) {
             if let full = conversationID(for: lane) {
-                let stop = stoppingBackground ? "\(claude) stop \(ShellQuote.quote(id)); " : ""
+                // The conversation is resumed only if `claude stop` exits 0. A failed or missing stop, or one
+                // ended by a signal, prints why and exits 1 without resuming: it cannot be told apart from a
+                // session that was already stopped, so neither is guessed at.
+                let failed = ShellQuote.quote("\u{201C}\(name)\u{201D} was not resumed: `claude stop` did not succeed, so it is not known that the background session has stopped.")
+                let stop = stoppingBackground
+                    ? "\(claude) stop \(ShellQuote.quote(id)) || { printf '%s\\n' \(failed); exit 1; }; " : ""
                 line = stop + "exec \(claude) --resume \(ShellQuote.quote(full))"
             } else {
                 line = Self.refusal("The conversation id of “\(name)” is not known, so it was not resumed.")
