@@ -388,7 +388,9 @@ public struct CommandLaneBackend: LaneBackend {
     public func attachLaunch(for lane: AgentLane, sessionName name: String, shell: String) -> TerminalLaunch? {
         guard keepsRunningWhenDetached, let tmux = tmuxSessions, tmux.host == nil,
               sessionName(for: lane) == name, TmuxLaneSessions.isValidSessionName(name) else { return nil }
-        let line = tmux.localAttachLine(session: name, fallback: nil)
+        // This opens a lane by itself at launch and must create nothing: with no server
+        // running, the server the attach would start reads no configuration.
+        let line = tmux.localAttachLine(session: name, fallback: nil, readsConfiguration: false)
         return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path, route: .local(.exactAttach))
     }
 
