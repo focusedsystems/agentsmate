@@ -261,9 +261,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// Which standing notice the row shows, so that ending one never hides
     /// a newer one.
-    enum RenameNoticeKind { case waiting, gaveUp, weighing }
-    /// When a queued rename first had to wait for a title to be read.
-    var weighingSince: Date?
+    enum RenameNoticeKind { case waiting }
     private(set) var renameNoticeKind: RenameNoticeKind?
 
     /// End the standing notice of `kind`, and no other.

@@ -5,103 +5,8 @@ import AgentsMateStatus
 private let t0 = Date(timeIntervalSince1970: 3_000_000)
 private func later(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
 
-/// The rename that cannot be sent: the row keeps the person's name, says so, and is not put back.
-final class GaveUpTests: XCTestCase {
-    private func gaveUp(acknowledged: String?) -> (LaneTitleSync, Date) {
-        var sync = LaneTitleSync(acknowledged: acknowledged)
-        sync.rowRenamed(to: "New")
-        var now = t0
-        _ = sync.observe(title: "Old", rowName: "New", now: now)
-        for _ in 1...LaneTitleSync.maxAttempts {
-            sync.typed(now: now)
-            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-            _ = sync.observe(title: "Old", rowName: "New", now: now)
-        }
-        return (sync, now)
-    }
-
-    func testTheOldTitleNeverReplacesTheNameAfterTheLastAttemptEvenWithNothingSettledBefore() {
-        for settled in [nil, "Old"] as [String?] {
-            var (sync, now) = gaveUp(acknowledged: settled)
-            XCTAssertTrue(sync.gaveUp)
-            for read in 1...6 {
-                now = now.addingTimeInterval(5)
-                XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now), "read \(read), settled \(settled ?? "nothing")")
-            }
-            XCTAssertTrue(sync.gaveUp, "still not delivered")
-        }
-    }
-
-    func testAfterARelaunchTheSavedValuesDoNotBringTheOldTitleBack() {
-        var (sync, now) = gaveUp(acknowledged: nil)
-        // What the store saves: the settled title and the queued name (none).
-        var relaunched = LaneTitleSync(acknowledged: sync.acknowledged, pending: sync.pending)
-        for _ in 1...4 {
-            now = now.addingTimeInterval(5)
-            XCTAssertNil(relaunched.observe(title: "Old", rowName: "New", now: now))
-        }
-        sync = relaunched
-    }
-
-    func testTheNoticeEndsWhenTheSessionShowsTheRowsNameOrSomeoneRenamesItThere() {
-        var (sync, now) = gaveUp(acknowledged: nil)
-        XCTAssertNil(sync.observe(title: nil, rowName: "New", now: now))
-        XCTAssertTrue(sync.gaveUp, "an unreadable title keeps it")
-        XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now))
-        XCTAssertTrue(sync.gaveUp, "the old title keeps it")
-        now = now.addingTimeInterval(5)
-        XCTAssertNil(sync.observe(title: "Passing", rowName: "New", now: now))
-        XCTAssertTrue(sync.gaveUp, "a title read once is not yet someone's rename")
-        XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now))
-        XCTAssertNil(sync.observe(title: "Passing", rowName: "New", now: now))
-        XCTAssertEqual(sync.observe(title: "Passing", rowName: "New", now: now), "Passing")
-        XCTAssertFalse(sync.gaveUp, "taken as someone's own rename")
-
-        var (matching, later) = gaveUp(acknowledged: "Old")
-        later = later.addingTimeInterval(5)
-        XCTAssertNil(matching.observe(title: "New", rowName: "New", now: later))
-        XCTAssertFalse(matching.gaveUp, "the session now shows the row's name")
-        XCTAssertEqual(matching.acknowledged, "New")
-    }
-
-    func testRenamingTheRowAgainOrResettingItClearsItAndANewNameIsTriedOnItsOwn() {
-        var (again, now) = gaveUp(acknowledged: nil)
-        again.rowRenamed(to: "Different")
-        XCTAssertFalse(again.gaveUp)
-        XCTAssertTrue(again.hasPending)
-        again.typed(now: now)
-        now = now.addingTimeInterval(1)
-        XCTAssertNil(again.observe(title: "Different", rowName: "Different", now: now))
-        XCTAssertEqual(again.acknowledged, "Different")
-        var (reset, _) = gaveUp(acknowledged: nil)
-        reset.rowReset(sessionTitle: "Old")
-        XCTAssertFalse(reset.gaveUp)
-    }
-}
-
-/// Which title wins when the session's changed around the row's rename.
+/// A waiting name is not replaced by a title that is not the one wanted.
 final class TitleOrderTests: XCTestCase {
-    func testATitleReadAfterTheLastSettledOneIsWhatTheRenameIsMeasuredAgainst() {
-        var sync = LaneTitleSync(acknowledged: "Settled")
-        XCTAssertNil(sync.observe(title: "Newer", rowName: "Row", now: t0), "read once, not yet taken")
-        sync.rowRenamed(to: "Mine")
-        sync.typed(now: t0)
-        // The typed command did not land: the title read just before is still showing.
-        let expired = t0.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-        XCTAssertNil(sync.observe(title: "Newer", rowName: "Mine", now: expired))
-        XCTAssertTrue(sync.hasPending, "it is typed again, not taken as someone's rename")
-    }
-
-    func testASessionRenamedAfterTheRowIsRenamedKeepsItsNameAndTheQueuedNameIsDropped() {
-        var sync = LaneTitleSync(acknowledged: "Old")
-        sync.rowRenamed(to: "Mine")
-        XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: t0))
-        XCTAssertNil(sync.observe(title: "Theirs", rowName: "Mine", now: t0))
-        XCTAssertTrue(sync.hasPending, "one read is not enough")
-        XCTAssertEqual(sync.observe(title: "Theirs", rowName: "Mine", now: t0), "Theirs")
-        XCTAssertFalse(sync.hasPending, "not typed over it")
-    }
-
     func testATitleNeverReadBeforeTheRenameIsNotTakenOverTheRow() {
         var sync = LaneTitleSync()
         sync.rowRenamed(to: "Mine")
@@ -345,60 +250,14 @@ final class RenameNoticeTests: XCTestCase {
         XCTAssertEqual(session.titleSync.pending, "Same", "the old attach's success is not the new session's")
     }
 
-    func testTheNoticeEndsWhenTheRenameIsConfirmedAndANewerOneIsNotHiddenByEndingAnOlderKind() throws {
+    func testTheNoticeEndsWhenTheRenameIsConfirmed() throws {
         let store = store()
         let session = try XCTUnwrap(store.sessions["b"])
         store.rename("b", to: "Mine")
         XCTAssertNotNil(session.renameNotice, "waiting, with nothing open here")
         XCTAssertEqual(session.renameNoticeKind, .waiting)
-        session.clearRenameNotice(kind: .gaveUp)
-        XCTAssertNotNil(session.renameNotice, "ending the other kind leaves it")
         store.adopt(sessionTitle: "Mine", for: "b")
         XCTAssertNil(session.renameNotice, "the session now shows the name, so nothing is waiting")
-    }
-
-    func testTheGaveUpNoticeStaysUntilTheSessionShowsTheName() throws {
-        let store = store()
-        let session = try XCTUnwrap(store.sessions["b"])
-        store.rename("b", to: "Mine")
-        var now = Date()
-        store.adopt(sessionTitle: "Old", for: "b")
-        for _ in 1...LaneTitleSync.maxAttempts {
-            session.titleSync.typed(now: now)
-            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-            _ = session.titleSync.observe(title: "Old", rowName: "Mine", now: now)
-        }
-        XCTAssertTrue(session.titleSync.gaveUp)
-        store.adopt(sessionTitle: "Old", for: "b")
-        XCTAssertEqual(session.renameNoticeKind, .gaveUp)
-        store.adopt(sessionTitle: "Old", for: "b")
-        XCTAssertEqual(session.renameNoticeKind, .gaveUp, "read again, still there")
-        store.adopt(sessionTitle: "Mine", for: "b")
-        XCTAssertNil(session.renameNotice)
-        XCTAssertFalse(session.titleSync.gaveUp)
-    }
-
-    func testGivingUpIsRememberedAcrossARelaunchAndNeverBringsTheOldTitleBack() throws {
-        let defaults = UserDefaults(suiteName: "relaunch-\(UUID().uuidString)")!
-        let first = store(defaults: defaults)
-        let session = try XCTUnwrap(first.sessions["b"])
-        first.rename("b", to: "Mine")
-        var now = Date()
-        _ = session.titleSync.observe(title: "Old", rowName: "Mine", now: now)
-        for _ in 1...LaneTitleSync.maxAttempts {
-            session.titleSync.typed(now: now)
-            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-            _ = session.titleSync.observe(title: "Old", rowName: "Mine", now: now)
-        }
-        first.saveTitleSync("b")
-        first.adopt(sessionTitle: "Old", for: "b")
-        let second = store(defaults: defaults)
-        let again = try XCTUnwrap(second.sessions["b"])
-        XCTAssertTrue(again.titleSync.gaveUp)
-        XCTAssertFalse(again.titleSync.hasPending)
-        for _ in 1...4 { second.adopt(sessionTitle: "Old", for: "b") }
-        XCTAssertEqual(again.customTitle, "Mine")
-        XCTAssertEqual(again.renameNoticeKind, .gaveUp)
     }
 
     func testNoStandingNoticeShowsWhileABackgroundRenameStartsAtOnce() throws {

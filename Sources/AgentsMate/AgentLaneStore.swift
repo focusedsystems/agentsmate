@@ -2854,12 +2854,6 @@ public final class AgentLaneStore: ObservableObject {
     func setName(_ id: AgentLane.ID, to name: String?) {
         let name = name?.trimmingCharacters(in: .whitespaces)
         let value = name?.isEmpty == false ? name : nil
-        if let session = sessions[id], session.customTitle != value, session.titleSync.gaveUp {
-            // The "didn't take" was about the name that was there.
-            session.titleSync.nameReplaced()
-            session.clearRenameNotice(kind: .gaveUp)
-            saveTitleSync(id)
-        }
         sessions[id]?.customTitle = value
         if let value { layout.names[id] = value } else { layout.names.removeValue(forKey: id) }
     }
@@ -2887,22 +2881,8 @@ public final class AgentLaneStore: ObservableObject {
     /// lane that is busy, asking permission, has text typed, or whose agent
     /// is not in front keeps the rename queued for the next sweep; one that
     /// cannot rename at all drops it.
-    func flushPendingRename(_ id: AgentLane.ID, now: Date = Date()) {
+    func flushPendingRename(_ id: AgentLane.ID) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
-        if session.titleSync.isWeighingSessionTitle {
-            // Nothing is typed while a title is being read against the one the rename was
-            // measured against, and if no title comes the rename stays queued and says so.
-            if session.weighingSince == nil { session.weighingSince = now }
-            if let since = session.weighingSince, now.timeIntervalSince(since) >= Self.weighingNoticeDelay {
-                session.showRenameNotice(session.titleSync.isWaitingForFirstTitle
-                                         ? "Agent rename waits: reading the session’s title first"
-                                         : "Agent rename waits: the session’s title changed, reading it again",
-                                         for: nil, kind: .weighing)
-            }
-            return
-        }
-        session.weighingSince = nil
-        session.clearRenameNotice(kind: .weighing)
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
         let outcome = AgentRenameOutcome.decide(command: command, enabled: renamesAgentSession,
                                                 attached: session.isAttached, agentInForeground: session.acceptsText,
@@ -2940,10 +2920,6 @@ public final class AgentLaneStore: ObservableObject {
         return session.record?.agent == "claude"
     }
 
-    /// How long a queued rename waits for a title before the row says so: more than
-    /// a couple of ordinary reads, so a normal wait shows nothing.
-    static let weighingNoticeDelay: TimeInterval = 60
-
     /// How long a lane waits to try a rename through its own attach again
     /// after one failed.
     static let headlessRetryDelay: TimeInterval = 60
@@ -2964,11 +2940,16 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// One background attach in flight or waiting to be tried again, by row.
-    /// `token` is its own, `runKey` the session object it was started for.
+    /// `token` is its own, `runKey` the session object and `binding` the rename
+    /// binding it was started for. While `active` it blocks every other run for the row, whatever happens
+    /// to the row's session; once it has ended without renaming, `until` only
+    /// delays another run for the same session object.
     struct HeadlessRun {
         var token: UUID
         var runKey: UUID
+        var binding: Int
         var until: Date
+        var active: Bool
     }
     var headlessRuns: [AgentLane.ID: HeadlessRun] = [:]
 
@@ -3000,8 +2981,6 @@ public final class AgentLaneStore: ObservableObject {
     func rowSessionChanged(_ id: AgentLane.ID, _ change: SessionChange = .another) {
         guard let session = sessions[id] else { return }
         session.renameBinding += 1
-        session.weighingSince = nil
-        headlessRuns[id] = nil
         if change == .another {
             session.titleSync.sessionChanged()
             session.showRenameNotice(nil)
@@ -3014,9 +2993,10 @@ public final class AgentLaneStore: ObservableObject {
     /// until the agent's title shows it, so a failed one is tried again.
     private func startHeadlessRename(_ id: AgentLane.ID, command: String, name: String) -> Bool {
         guard let session = sessions[id], let launch = headlessRenameLaunch(for: session) else { return false }
-        if let run = headlessRuns[id], run.runKey == session.runKey, run.until > Date() { return true }
+        if let run = headlessRuns[id], run.active || (run.runKey == session.runKey && run.until > Date()) { return true }
         let token = UUID()
-        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, until: .distantFuture)
+        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding,
+                                           until: .distantFuture, active: true)
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "AGENTSMATE_LANE")
         let generation = session.renameBinding
@@ -3025,23 +3005,25 @@ public final class AgentLaneStore: ObservableObject {
             let renamed = await run(launch, command, environment)
             await MainActor.run {
                 guard let self else { return }
-                // A result only ever settles its own run: it clears or delays
-                // that entry and no other, and only changes the row when the
-                // same session object, the same binding and the same run are
-                // still the ones it was started for.
+                // A result only ever settles its own run: it ends that entry and
+                // no other, and only changes the row when the same session
+                // object, the same binding and the same run are still the ones
+                // it was started for. A run that ends for a row whose session
+                // has changed leaves nothing behind, so the row can send again.
                 let own = self.headlessRuns[id]?.token == token
-                if own {
-                    if renamed {
+                if own, let current = self.headlessRuns[id] {
+                    let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
+                    if renamed || !sameSession {
                         self.headlessRuns[id] = nil
-                    } else if let current = self.headlessRuns[id] {
-                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey,
-                                                            until: Date().addingTimeInterval(Self.headlessRetryDelay))
+                    } else {
+                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding,
+                                                            until: Date().addingTimeInterval(Self.headlessRetryDelay), active: false)
                     }
                 }
                 guard own, let session = self.sessions[id], session.renameBinding == generation,
                       session.titleSync.pending == name else { return }
                 guard renamed else {
-                    session.showRenameNotice("Agent rename waits: the session didn’t take it, trying again", for: nil, kind: .waiting)
+                    session.showRenameNotice("Agent rename waits: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
                     return
                 }
                 session.titleSync.typed()
@@ -3053,8 +3035,8 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// Retry every queued rename.
-    func flushPendingRenames(now: Date = Date()) {
-        for (id, session) in sessions where session.titleSync.hasPending { flushPendingRename(id, now: now) }
+    func flushPendingRenames() {
+        for (id, session) in sessions where session.titleSync.hasPending { flushPendingRename(id) }
     }
 
     /// A lane with no conversation file to read here (a background session,
@@ -3078,16 +3060,7 @@ public final class AgentLaneStore: ObservableObject {
         if sharesBackendSession(id) { return }
         if let name = session.titleSync.observe(title: title, rowName: session.customTitle) { setName(id, to: name) }
         if session.titleSync != before { saveTitleSync(id) }
-        if session.titleSync.gaveUp {
-            session.showRenameNotice("Agent rename didn’t take: rename it in the session", for: nil, kind: .gaveUp)
-        } else if before.gaveUp {
-            session.clearRenameNotice(kind: .gaveUp)
-        }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
-        if !session.titleSync.isWeighingSessionTitle {
-            session.weighingSince = nil
-            session.clearRenameNotice(kind: .weighing)
-        }
     }
 
     func saveTitleSync(_ id: AgentLane.ID) {
@@ -3099,12 +3072,6 @@ public final class AgentLaneStore: ObservableObject {
         var waiting = defaults.dictionary(forKey: keys.titlePending) as? [String: String] ?? [:]
         waiting[id] = sessions[id]?.titleSync.pending
         defaults.set(waiting, forKey: keys.titlePending)
-        var gaveUp = defaults.dictionary(forKey: keys.titleGaveUp) as? [String: String] ?? [:]
-        gaveUp[id] = sessions[id]?.titleSync.gaveUp == true ? sessions[id]?.customTitle : nil
-        defaults.set(gaveUp, forKey: keys.titleGaveUp)
-        var baselines = defaults.dictionary(forKey: keys.titleBaseline) as? [String: String] ?? [:]
-        baselines[id] = sessions[id]?.titleSync.savedBaseline
-        defaults.set(baselines, forKey: keys.titleBaseline)
     }
 
     /// The person's switch for renaming the agent's session with its lane,
@@ -3631,10 +3598,7 @@ public final class AgentLaneStore: ObservableObject {
                                           pending: session.customTitle.flatMap { name in
                                               (defaults.dictionary(forKey: keys.titlePending) as? [String: String])?[id]
                                                   .flatMap { $0 == name ? $0 : nil }
-                                          },
-                                          gaveUp: session.customTitle != nil
-                                              && (defaults.dictionary(forKey: keys.titleGaveUp) as? [String: String])?[id] == session.customTitle,
-                                          baseline: (defaults.dictionary(forKey: keys.titleBaseline) as? [String: String])?[id])
+                                          })
         session.onShortcut = { [weak self] shortcut in self?.handle(shortcut, from: id) ?? false }
         session.shortcutResolver = { [weak self] event in self?.shortcuts.terminalShortcut(for: event) }
         session.onOpenLink = { [weak self] url in self?.onOpenLink?(url, id) ?? false }
@@ -4628,10 +4592,6 @@ public struct AgentsModeKeys: Sendable {
     public var retiredNames: String { prefix + "retiredNames" }
     /// Row names the agent's session has not been told yet.
     public var titlePending: String { prefix + "titlePending" }
-    /// Row names the agent's session never took, by lane.
-    public var titleGaveUp: String { prefix + "titleGaveUp" }
-    /// The title a queued rename was measured against, by lane.
-    public var titleBaseline: String { prefix + "titleBaseline" }
     /// Sessions the person closed while they kept running: found rows and
     /// the rows of saved lanes, by short id or found key. They stay hidden
     /// until the person opens one again.

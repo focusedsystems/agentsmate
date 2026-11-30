@@ -4,7 +4,7 @@ import AgentsMateStatus
 
 private let t0 = Date(timeIntervalSince1970: 4_000_000)
 
-/// The session's own rename takes the row only after two matching reads in a row.
+/// A title that is not the wanted one never drops a waiting name or replaces the row's name, however often it is read.
 final class TwoReadTests: XCTestCase {
     private func queued() -> LaneTitleSync {
         var sync = LaneTitleSync(acknowledged: "Old")
@@ -23,32 +23,30 @@ final class TwoReadTests: XCTestCase {
         XCTAssertTrue(sync.hasPending, "the two reads start again")
     }
 
-    func testOldNewNewDropsItAndTheRowTakesTheSessionsName() {
+    func testOldNewNewKeepsTheRenameQueuedAndTheRowsName() {
         var sync = queued()
-        XCTAssertNil(sync.observe(title: "New", rowName: "Mine", now: t0))
-        XCTAssertEqual(sync.observe(title: "New", rowName: "Mine", now: t0), "New")
-        XCTAssertFalse(sync.hasPending)
-        XCTAssertEqual(sync.acknowledged, "New")
+        for _ in 1...3 { XCTAssertNil(sync.observe(title: "New", rowName: "Mine", now: t0)) }
+        XCTAssertTrue(sync.hasPending)
+        XCTAssertEqual(sync.acknowledged, "Old")
     }
 
-    func testTwoDifferentNewTitlesDoNotCountAsTwoReads() {
+    func testDifferentNewTitlesNeverChangeTheQueuedRename() {
         var sync = queued()
         XCTAssertNil(sync.observe(title: "New one", rowName: "Mine", now: t0))
         XCTAssertNil(sync.observe(title: "New two", rowName: "Mine", now: t0))
+        XCTAssertNil(sync.observe(title: "New two", rowName: "Mine", now: t0))
         XCTAssertTrue(sync.hasPending)
-        XCTAssertEqual(sync.observe(title: "New two", rowName: "Mine", now: t0), "New two")
     }
 
-    func testAnUnreadableTitleBetweenIsNeitherReadAndDoesNotBlockForever() {
+    func testAnUnreadableTitleBetweenChangesNothing() {
         var sync = queued()
         XCTAssertNil(sync.observe(title: "New", rowName: "Mine", now: t0))
         XCTAssertNil(sync.observe(title: nil, rowName: "Mine", now: t0))
         XCTAssertNil(sync.observe(title: "New", rowName: "Mine", now: t0))
-        XCTAssertTrue(sync.hasPending, "not in a row")
-        XCTAssertEqual(sync.observe(title: "New", rowName: "Mine", now: t0), "New")
+        XCTAssertTrue(sync.hasPending)
     }
 
-    func testTheOldBaselineIsClearedWhenARenameSettlesOrTheRowResets() {
+    func testARenameThatSettlesOrAResetLeavesNothingBehindForTheNextRename() {
         var settled = queued()
         settled.typed(now: t0)
         XCTAssertNil(settled.observe(title: "Mine", rowName: "Mine", now: t0))
@@ -306,54 +304,28 @@ final class RunTokenTests: XCTestCase {
         XCTAssertEqual(gates.started, runs)
     }
 
-    func testARowClosedAndBroughtBackBeforeTheOldRunEndsCanStartItsRenameAgain() async throws {
-        for sameName in [true, false] {
+    func testTwoRunsForOneRowNeverOverlapWhateverHappensToItsSession() async throws {
+        for firstEndsAsFalse in [false, true] {
             let store = store()
             let gates = Gates()
-            store.headlessRun = { _, _, _ in await gates.wait(); return true }
-            try XCTUnwrap(store.sessions["b"]).update(record: listed, polled: listed)
-            store.rename("b", to: "Mine")
-            try await waitFor(gates, runs: 1)
-            let backendID = try XCTUnwrap(store.sessions["b"]).lane.backendID
-            store.sync(lanes: [])
-            XCTAssertNil(store.sessions["b"])
-            store.sync(lanes: [AgentLane(id: "b", title: "B", backendID: backendID)])
-            let again = try XCTUnwrap(store.sessions["b"])
-            again.update(record: listed, polled: listed)
-            if sameName {
-                // The same name queued for the restored row.
-                again.titleSync.rowRenamed(to: "Mine")
-                store.saveTitleSync("b")
-            } else {
-                store.rename("b", to: "Different")
-            }
-            store.flushPendingRenames()
-            try await waitFor(gates, runs: 2)   // the old row's run is still going, and does not hold the new row back
-            gates.release(0)
-            try await settle()
-            XCTAssertEqual(again.titleSync.pending, sameName ? "Mine" : "Different", "the old run's result did not type or clear anything")
-            gates.release(1)
-        }
-    }
-
-    func testTwoRunsFinishingInEitherOrderNeverClearOrDelayTheOther() async throws {
-        for firstEndsFirst in [true, false] {
-            let store = store()
-            let gates = Gates()
-            store.headlessRun = { _, _, _ in await gates.wait(); return true }
+            store.headlessRun = { _, _, _ in await gates.wait(); return !firstEndsAsFalse }
             let session = try XCTUnwrap(store.sessions["b"])
             session.update(record: listed, polled: listed)
             store.rename("b", to: "Mine")
             try await waitFor(gates, runs: 1)
             store.rowSessionChanged("b")
             store.rename("b", to: "Second")
-            try await waitFor(gates, runs: 2)
-            gates.release(firstEndsFirst ? 0 : 1)
-            try await settle()
             store.flushPendingRenames()
             try await settle()
-            XCTAssertEqual(gates.started, 2, "the run still going is still counted, so no third one starts")
-            gates.release(firstEndsFirst ? 1 : 0)
+            XCTAssertEqual(gates.started, 1, "the run still going is still counted, so no second one starts")
+            gates.release(0)
+            try await settle()
+            XCTAssertNil(store.headlessRuns["b"] ?? nil, "its end clears its entry")
+            XCTAssertEqual(session.titleSync.pending, "Second")
+            session.update(record: listed, polled: listed)   // the store's own polling has nothing to say in a test
+            store.flushPendingRenames()
+            try await waitFor(gates, runs: 2)
+            gates.release(1)
             try await settle()
         }
     }
@@ -420,32 +392,6 @@ final class SharedHostTests: XCTestCase {
     }
 }
 
-/// A "didn't take" message belongs to the name it was about.
-@MainActor
-final class GaveUpOwnershipTests: XCTestCase {
-    func testAnotherNameFromTheSharedListOrUndoOrRestoreClearsIt() throws {
-        let backend = ClaudeBackgroundLaneBackend()
-        let store = AgentLaneStore(configuration: .init(termProgram: "test", sessionFileDirectory: nil, summaryCacheFile: nil,
-                                                        pullRequestLedgerFile: nil, pullRequestSeedFile: nil),
-                                   backends: [backend], statusFeed: nil, defaults: UserDefaults(suiteName: "own-\(UUID().uuidString)")!)
-        store.sync(lanes: [AgentLane(id: "b", title: "B", backendID: backend.id)])
-        let session = try XCTUnwrap(store.sessions["b"])
-        store.rename("b", to: "Mine")
-        var now = Date()
-        store.adopt(sessionTitle: "Old", for: "b")
-        for _ in 1...LaneTitleSync.maxAttempts {
-            session.titleSync.typed(now: now)
-            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-            _ = session.titleSync.observe(title: "Old", rowName: "Mine", now: now)
-        }
-        store.adopt(sessionTitle: "Old", for: "b")
-        XCTAssertEqual(session.renameNoticeKind, .gaveUp)
-        store.setName("b", to: "Arrived from another Mac")
-        XCTAssertFalse(session.titleSync.gaveUp)
-        XCTAssertNil(session.renameNotice)
-    }
-}
-
 /// A real /rename before the part of a long file that was read.
 final class PartlyReadTitleTests: XCTestCase {
     func testALaterFullerReadFixesARealRenameThatWasLeftOut() throws {
@@ -480,35 +426,28 @@ final class QueuedRenameRelaunchTests: XCTestCase {
         return store
     }
 
-    func testAQueuedRenameKeepsTheTitleItWasMeasuredAgainstAcrossARelaunch() throws {
-        let defaults = UserDefaults(suiteName: "relaunch-baseline-\(UUID().uuidString)")!
+    func testAQueuedRenameStaysQueuedAcrossARelaunchWhateverTitleIsReadAfterIt() throws {
+        let defaults = UserDefaults(suiteName: "relaunch-queued-\(UUID().uuidString)")!
         let first = store(defaults)
         first.adopt(sessionTitle: "Old", for: "b")
         first.rename("b", to: "Mine")
         let second = store(defaults)
         let session = try XCTUnwrap(second.sessions["b"])
         XCTAssertEqual(session.titleSync.pending, "Mine")
-        XCTAssertTrue(session.titleSync.isWeighingSessionTitle, "no title has been read since: nothing is typed")
-        second.adopt(sessionTitle: "Renamed meanwhile", for: "b")
-        XCTAssertEqual(session.titleSync.pending, "Mine", "one read")
-        second.adopt(sessionTitle: "Renamed meanwhile", for: "b")
-        XCTAssertNil(session.titleSync.pending, "the session was renamed after the row, and wins")
-        XCTAssertEqual(session.customTitle, "Renamed meanwhile")
+        for _ in 1...3 { second.adopt(sessionTitle: "Renamed meanwhile", for: "b") }
+        XCTAssertEqual(session.titleSync.pending, "Mine", "a different title read again and again does not drop it")
+        XCTAssertEqual(session.customTitle, "Mine")
     }
 
-    func testNothingIsTypedBetweenTheTwoReads() throws {
-        let store = store(UserDefaults(suiteName: "weighing-\(UUID().uuidString)")!)
+    func testAQueuedRenameWithNoTitleReadYetIsFlushedLikeAnyOther() throws {
+        let store = store(UserDefaults(suiteName: "no-title-\(UUID().uuidString)")!)
         let session = try XCTUnwrap(store.sessions["b"])
-        store.adopt(sessionTitle: "Old", for: "b")
         store.rename("b", to: "Mine")
+        XCTAssertEqual(session.renameNoticeKind, .waiting, "nothing open here, so it waits and says so at once")
         store.adopt(sessionTitle: "Old", for: "b")
         store.adopt(sessionTitle: "Other", for: "b")
-        XCTAssertTrue(session.titleSync.isWeighingSessionTitle)
-        session.showRenameNotice(nil)
-        store.flushPendingRenames()
-        XCTAssertNil(session.renameNotice, "flushing does nothing at all between the reads, so it says nothing either")
-        store.adopt(sessionTitle: "Old", for: "b")
-        XCTAssertFalse(session.titleSync.isWeighingSessionTitle)
+        store.adopt(sessionTitle: "Other", for: "b")
         XCTAssertEqual(session.titleSync.pending, "Mine")
+        XCTAssertEqual(session.renameNoticeKind, .waiting, "and the notice stays until the session shows the name")
     }
 }

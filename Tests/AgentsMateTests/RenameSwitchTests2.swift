@@ -232,67 +232,6 @@ final class RunPlaceTests: XCTestCase {
     }
 }
 
-/// A retry is measured against the title just read, here and after a relaunch.
-final class RetryBaselineTests: XCTestCase {
-    func testASessionRenamedAfterAFailedAttemptWinsOnTheSecondReadAtEveryAttempt() {
-        for attempt in 1...LaneTitleSync.maxAttempts {
-            var sync = LaneTitleSync(acknowledged: "Old")
-            sync.rowRenamed(to: "Mine")
-            XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: t0))
-            var now = t0
-            for _ in 1..<attempt {
-                sync.typed(now: now)
-                now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-                XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: now))
-            }
-            sync.typed(now: now)
-            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-            XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: now))
-            if attempt == LaneTitleSync.maxAttempts { XCTAssertTrue(sync.gaveUp); continue }
-            XCTAssertTrue(sync.hasPending, "attempt \(attempt): queued again")
-            XCTAssertNil(sync.observe(title: "Theirs", rowName: "Mine", now: now))
-            XCTAssertTrue(sync.isWeighingSessionTitle, "attempt \(attempt): nothing is typed between the reads")
-            XCTAssertEqual(sync.observe(title: "Theirs", rowName: "Mine", now: now), "Theirs", "attempt \(attempt)")
-            XCTAssertFalse(sync.hasPending)
-        }
-    }
-
-    func testASingleWrongTitleAfterARetryChangesNothing() {
-        var sync = LaneTitleSync(acknowledged: "Old")
-        sync.rowRenamed(to: "Mine")
-        _ = sync.observe(title: "Old", rowName: "Mine", now: t0)
-        sync.typed(now: t0)
-        let later = t0.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
-        _ = sync.observe(title: "Old", rowName: "Mine", now: later)
-        XCTAssertNil(sync.observe(title: "Passing", rowName: "Mine", now: later))
-        XCTAssertNil(sync.observe(title: "Old", rowName: "Mine", now: later))
-        XCTAssertTrue(sync.hasPending)
-        XCTAssertFalse(sync.isWeighingSessionTitle)
-    }
-
-    func testARelaunchBetweenTheRetryAndTheNextReadCannotTypeOverANewerName() {
-        var sync = LaneTitleSync(acknowledged: "Old")
-        sync.rowRenamed(to: "Mine")
-        _ = sync.observe(title: "Old", rowName: "Mine", now: t0)
-        sync.typed(now: t0)
-        _ = sync.observe(title: "Old", rowName: "Mine", now: t0.addingTimeInterval(LaneTitleSync.awaitingWindow + 1))
-        var restored = LaneTitleSync(acknowledged: "Old", pending: sync.pending, baseline: sync.savedBaseline)
-        XCTAssertEqual(sync.savedBaseline, "Old")
-        XCTAssertTrue(restored.isWeighingSessionTitle, "no title has been read since: nothing is typed yet")
-        XCTAssertNil(restored.observe(title: "Newer", rowName: "Mine", now: t0))
-        XCTAssertTrue(restored.isWeighingSessionTitle)
-        XCTAssertEqual(restored.observe(title: "Newer", rowName: "Mine", now: t0), "Newer")
-        var again = LaneTitleSync(acknowledged: "Old", pending: "Mine", baseline: "Old")
-        XCTAssertNil(again.observe(title: "Old", rowName: "Mine", now: t0))
-        XCTAssertFalse(again.isWeighingSessionTitle, "the baseline is read again, so typing may go on")
-    }
-
-    func testARenameWithNoSavedBaselineIsNotBlockedWhenTitlesCannotBeRead() {
-        let sync = LaneTitleSync(acknowledged: nil, pending: "Mine", baseline: nil)
-        XCTAssertFalse(sync.isWeighingSessionTitle)
-    }
-}
-
 /// Only a conversation the row is proved to hold keeps a queued name through a merge.
 @MainActor
 final class ConversationProofTests: XCTestCase {
@@ -595,7 +534,7 @@ final class RestoredAwaitingTests: XCTestCase {
         store.undoBringHere()
         XCTAssertFalse(session.titleSync.hasPending)
         store.adopt(sessionTitle: "Old", for: "a")
-        XCTAssertFalse(session.titleSync.hasPending, "the wait starts again from the undo; no retry is queued by this first read")
+        XCTAssertFalse(session.titleSync.hasPending, "no retry is queued by this first read")
         XCTAssertEqual(session.titleSync.pending, nil)
     }
 }
@@ -653,15 +592,13 @@ final class UnconfirmedPlaceTests: XCTestCase {
     }
 }
 
-/// What a restored rename does when no title had been read before it was queued: the same as main.
-final class NoBaselineRestoredRenameTests: XCTestCase {
-    func testWithNoSavedBaselineTheRestoredRenameIsNotHeldBackAndCanReplaceANewerName_thisIsNotASafetyGuarantee() {
-        var sync = LaneTitleSync(acknowledged: nil, pending: "Mine", baseline: nil)
-        XCTAssertFalse(sync.isWeighingSessionTitle, "nothing waits for a title: it is typed as soon as the row can take it, as on main")
-        // A different title read now does not stop it either: with no baseline the title is not
-        // known to have changed after the rename.
-        XCTAssertNil(sync.observe(title: "Newer name set elsewhere", rowName: "Mine", now: Date(timeIntervalSince1970: 7_000_000)))
-        XCTAssertNil(sync.observe(title: "Newer name set elsewhere", rowName: "Mine", now: Date(timeIntervalSince1970: 7_000_000)))
-        XCTAssertTrue(sync.hasPending, "so it is still queued, and typing it replaces that title")
+/// What a restored rename does: the same as main, whatever title is read.
+final class RestoredRenameTests: XCTestCase {
+    func testARestoredRenameIsNotHeldBackAndNoTitleReadReplacesIt() {
+        var sync = LaneTitleSync(acknowledged: nil, pending: "Mine")
+        for _ in 1...3 {
+            XCTAssertNil(sync.observe(title: "Newer name set elsewhere", rowName: "Mine", now: Date(timeIntervalSince1970: 7_000_000)))
+        }
+        XCTAssertTrue(sync.hasPending, "it is still queued; this is main's behaviour and not a guarantee about what typing it replaces")
     }
 }
