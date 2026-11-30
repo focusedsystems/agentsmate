@@ -1,4 +1,5 @@
 import AppKit
+import os
 import UserNotifications
 import Combine
 import AgentsMateStatus
@@ -456,6 +457,15 @@ public final class AgentLaneStore: ObservableObject {
 
     private var backends: [String: any LaneBackend] = [:]
     let defaults: UserDefaults
+    /// Where the number in a separate wrapper session's name comes from: random
+    /// and large, so a session no list shows is no more likely to have it than
+    /// the lists are to be incomplete. Replaceable so a test can name the numbers.
+    var variantNumberSource: () -> Int = { Int.random(in: 1_000_000...999_999_999) }
+    /// How many times the names in use have been gathered, for a test to show that drawing a menu gathers none.
+    var takenNameScans = 0
+    /// How a failed start of a separate session is shown. The default is an alert on the key window, which
+    /// needs no particular view on screen; a test replaces it.
+    var presentStartFailure: (String) -> Void = AgentLaneStore.showStartFailureAlert
     private var feedSubscription: AnyCancellable?
     private var presenceSubscription: AnyCancellable?
     private var notesSubscription: AnyCancellable?
@@ -874,6 +884,9 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Every registered backend id, the accessory lanes' included.
     var registeredBackendIDs: [String] { Array(backends.keys) }
+
+    /// Every registered backend, the accessory lanes' included.
+    var registeredBackends: [any LaneBackend] { Array(backends.values) }
 
     /// The lanes the list shows: every lane but the accessory lanes.
     public var listedLanes: [AgentLane] { lanes.filter { $0.accessory == nil } }
@@ -1554,7 +1567,7 @@ public final class AgentLaneStore: ObservableObject {
     @Published private(set) var sweepingSessions = false
     /// Everything the last sweep found, kept so rows added later can claim
     /// their sessions without asking the backends again.
-    private var discovered: [DetachedSessions.Found] = []
+    private(set) var discovered: [DetachedSessions.Found] = []
     /// The agent session ids each row holds, as of the last status update,
     /// so a session a row attaches leaves Detached whatever it is named.
     private var heldSessionIDs: [AgentLane.ID: [String]] = [:]
@@ -2912,19 +2925,33 @@ public final class AgentLaneStore: ObservableObject {
     /// Settings says a new lane runs. `backendID` is the app's default for
     /// a new session: the person's New Sessions agent and the usage switch
     /// win over it (``newSessionPlan(preferring:switchingOnUsage:usages:)``)
-    /// unless `followsAgentChoice` is false.
+    /// unless `followsAgentChoice` is false. `separate` makes it a session of
+    /// its own with a name or variant nothing else has; it is off by default,
+    /// so an automatic open keeps the folder's own name.
     @discardableResult
     public func openNewLane(in directory: URL? = nil, backendID: String? = nil, focus: Bool = true,
                             open shouldOpen: Bool = true, section: String? = nil,
-                            followsAgentChoice: Bool = true, origin: LaneChangeOrigin) -> AgentLaneSession? {
+                            followsAgentChoice: Bool = true, separate: Bool = false, origin: LaneChangeOrigin) -> AgentLaneSession? {
         let directory = directory.map(Self.canonicalFolder)
         let id = followsAgentChoice ? newSessionPlan(preferring: backendID, in: directory).backendID
             : backendID ?? configuredNewLaneBackendID
         if backends[id] == nil, id == CommandLaneBackend.shell.id { register(CommandLaneBackend.shell) }
         let name = backends[id]?.displayName ?? "Lane"
-        let lane = AgentLane(id: UUID().uuidString, title: directory.map { "\(name) · \($0.lastPathComponent)" } ?? name,
+        var lane = AgentLane(id: UUID().uuidString, title: directory.map { "\(name) · \($0.lastPathComponent)" } ?? name,
                              directory: directory, backendID: id, isClosable: true, section: section)
-        return add(lane, focus: focus, open: shouldOpen, origin: origin)
+        // `separate` is for a lane the person starts as new: a session of its own, never
+        // the folder's plain name. Off, as it is for the automatic opens at launch and
+        // for an empty list, the lane is the folder's own and reaches its own session.
+        var keepsVariant = false
+        if separate {
+            let outcome = makeSeparateSession(&lane, host: .unset)
+            guard outcome == .separate else {
+                reportStartFailure(outcome, folder: lane.path, origin: origin)
+                return nil
+            }
+            keepsVariant = true
+        }
+        return add(lane, focus: focus, open: shouldOpen, after: nil, keepingVariant: keepsVariant, origin: origin)
     }
 
     /// What happens at launch, as Settings says: reopen the lanes open at
@@ -2956,7 +2983,8 @@ public final class AgentLaneStore: ObservableObject {
     /// The copy starts a session of its own, the way a brand-new lane does,
     /// and never attaches one that is already running.
     @discardableResult
-    public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true) -> AgentLaneSession? {
+    public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true,
+                          origin: LaneChangeOrigin) -> AgentLaneSession? {
         guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else { return nil }
         guard canDuplicate(id, backendID: backendID) else { return nil }
         var lane = source
@@ -2970,22 +2998,21 @@ public final class AgentLaneStore: ObservableObject {
         if backends[lane.backendID] is ClaudeBackgroundLaneBackend { lane.host = nil }
         lane.section = layout.section(of: source)
         lane.statusMatch = nil
-        // The copy is a lane of its own, not another view of the same session.
-        lane.sessionName = nil
-        lane.agentSessionID = nil
-        // A persistent lane in the same folder would attach the same session,
-        // so the copy asks for a lane of its own: the next free number.
-        lane.variant = nil
-        lane.variant = freeVariant(for: lane)
-        if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
-        let name = session.title.nextCopyName(taken: copyNamesTaken(in: lane.path))
-        // A Claude background copy starts a session of its own, named after
-        // itself, and binds only the id that start prints.
-        if backends[lane.backendID] is ClaudeBackgroundLaneBackend {
-            lane.sessionName = name
-            lane.startsNewSession = true
+        // The copy is a lane of its own, not another view of the same session:
+        // the one naming rule gives it a name or variant nothing else has.
+        let base = SessionNameKeys.cleanBase(session.title, fallback: source.title)
+        // The host is settled by now (a Claude background copy starts here, a wrapper copy stays where its
+        // source runs), so the names are gathered once, for the Mac the session will run on, and the row's name
+        // and the session's name come from the same set.
+        let taken = takenSessionNames(host: lane.host)
+        let name = taken.firstFree(base: base)
+        let outcome = makeSeparateSession(&lane, base: base, host: .keep, taken: taken)
+        guard outcome == .separate else {
+            reportStartFailure(outcome, folder: lane.path, origin: origin)
+            return nil
         }
-        let added = add(lane, focus: focus, after: id, origin: .person)
+        if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
+        let added = add(lane, focus: focus, open: true, after: id, keepingVariant: true, origin: origin)
         setName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
         return added
@@ -3008,24 +3035,9 @@ public final class AgentLaneStore: ObservableObject {
     public func canDuplicate(_ id: AgentLane.ID, backendID: String? = nil) -> Bool {
         guard let source = lanes.first(where: { $0.id == id }) else { return false }
         let target = backendID ?? duplicateBackendID(for: source, in: source.directory)
+        guard canStartSeparately(backendID: target, folder: source.directory) else { return false }
         guard backends[target] is ClaudeBackgroundLaneBackend else { return true }
         return isThisMac(source.host)
-    }
-
-    /// Names a copy must not take: every row's title and session name, and
-    /// the sessions running in `folder` (found by the sweep, or in this
-    /// Mac's Claude list).
-    func copyNamesTaken(in folder: String) -> Set<String> {
-        var taken = Set(sessions.values.map(\.title))
-        taken.formUnion(lanes.compactMap(\.sessionName))
-        let path = normalizedPath(folder)
-        taken.formUnion(discovered.filter { $0.session.directory.map(normalizedPath) == path }.map(\.session.name))
-        for backend in backends.values {
-            guard let claude = backend as? ClaudeBackgroundLaneBackend,
-                  let data = try? Data(contentsOf: claude.agentsListCache) else { continue }
-            taken.formUnion(ClaudeAgentsList.parse(data).filter { $0.directory.map(normalizedPath) == path }.compactMap(\.lane))
-        }
-        return taken
     }
 
     /// What a "Same Agent" duplicate of `source` runs. A lane on an agent
@@ -3081,8 +3093,47 @@ public final class AgentLaneStore: ObservableObject {
         return fallback
     }
 
+    /// The variant for a separate new session on a wrapper: a large random number, never the
+    /// next small one, because a wrapper attaches whatever session already has the name and
+    /// the lists can miss one. It skips every number used in the folder by a row on any
+    /// backend, every number a closed row on any backend had there, and every number whose
+    /// session name (or "<folder> <number>" display name) is in `taken`. Only a few numbers
+    /// reach the app's occupancy check, which can run a shell or ssh on the main thread.
+    /// Nil, so that nothing starts, when the check says each one is taken, or when the
+    /// backend's session name for a number cannot be worked out and so cannot be checked.
+    func separateVariant(for lane: AgentLane, taken: SessionNameKeys) -> String? {
+        guard let backend = backends[lane.backendID], backend.keepsRunningWhenDetached else { return nil }
+        let path = normalizedPath(lane.path)
+        let folderName = (lane.path as NSString).lastPathComponent
+        var used = Set(lanes.filter { normalizedPath($0.path) == path }.map { $0.variant ?? "1" })
+        for id in registeredBackendIDs { used.formUnion(retiredVariants(backendID: id, path: path)) }
+        func name(_ variant: String) -> String? {
+            var candidate = lane
+            candidate.variant = variant
+            return backend.sessionName(for: candidate)
+        }
+        guard let first = name("2"), let second = name("3"), first != second else { return nil }
+        let running = Set(discovered.map(\.session.name))
+        var outsideChecks = 0
+        for _ in 0..<1000 {
+            let candidate = String(variantNumberSource())
+            if used.contains(candidate) || taken.contains("\(folderName) \(candidate)") { continue }
+            guard let session = name(candidate) else { return nil }
+            if taken.contains(session) || running.contains(session) { continue }
+            guard let occupied = configuration.variantOccupied else { return candidate }
+            outsideChecks += 1
+            if !occupied(lane.backendID, session, lane.host) { return candidate }
+            if outsideChecks >= Self.separateOutsideChecks { break }
+        }
+        return nil
+    }
+
     /// The highest number ``freeVariant(for:)`` tries in order.
     static let maximumVariant = 500
+
+    /// How many numbers a separate session may put to the app's occupancy check,
+    /// which can run a shell or ssh with a timeout on the main thread.
+    static let separateOutsideChecks = 3
 
     // MARK: Variants of closed lanes
 
@@ -3150,11 +3201,13 @@ public final class AgentLaneStore: ObservableObject {
     /// folder another lane of that backend already uses gets a session of
     /// its own (``AgentLane/variant``).
     @discardableResult
-    public func newLane(in group: LaneGroup, backendID: String, focus: Bool = true) async -> AgentLaneSession? {
-        await newLane(in: group, backendID: backendID, focus: focus, folder: nil)
+    public func newLane(in group: LaneGroup, backendID: String, focus: Bool = true,
+                        origin: LaneChangeOrigin) async -> AgentLaneSession? {
+        await newLane(in: group, backendID: backendID, focus: focus, folder: nil, origin: origin)
     }
 
-    private func newLane(in group: LaneGroup, backendID: String, focus: Bool, folder chosen: URL?) async -> AgentLaneSession? {
+    private func newLane(in group: LaneGroup, backendID: String, focus: Bool, folder chosen: URL?,
+                         origin: LaneChangeOrigin) async -> AgentLaneSession? {
         guard canAddLane(to: group), backends[backendID] != nil else { return nil }
         var picked = chosen
         if picked == nil { picked = await configuration.chooseFolder(startingFolder(for: group)) }
@@ -3163,29 +3216,68 @@ public final class AgentLaneStore: ObservableObject {
         let name = backends[backendID]?.displayName ?? "Lane"
         var lane = AgentLane(id: UUID().uuidString, title: "\(name) · \(folder.lastPathComponent)",
                              directory: folder, backendID: backendID, isClosable: true, section: section)
-        lane.variant = freeVariant(for: lane)
-        if let variant = lane.variant { lane.title += " \(variant)" }
-        lane.startsNewSession = backends[backendID]?.keepsRunningWhenDetached == true
+        // A wrapper that cannot name a second session would attach the folder's own: not offered.
+        let outcome = makeSeparateSession(&lane, host: .unset)
+        guard outcome == .separate else {
+            reportStartFailure(outcome, folder: lane.path, origin: origin)
+            return nil
+        }
         // A person's move wins over a lane's own section, so record this
         // one as theirs: the lane stays where its + was pressed.
         layout.move(lane.id, to: section)
         if group.isPinned { layout.setPinned(lane.id, true) }
-        let added = add(lane, focus: focus, origin: .person)
+        let added = add(lane, focus: focus, open: true, after: nil, keepingVariant: true, origin: origin)
         if let added { claimOwnership(of: added, created: true) }
         return added
+    }
+
+    /// Say why a separate session was not started, in the window's own alert.
+    ///
+    /// Only the person's own action is told. A start that anything automatic reaches (`.system`, which is also what
+    /// the deprecated calls without an origin count as) fails quietly: an automatic failure never shows an alert.
+    func reportStartFailure(_ outcome: SeparateOutcome, folder: String, origin: LaneChangeOrigin) {
+        guard origin == .person, let text = outcome.failureText(folder: (folder as NSString).lastPathComponent) else { return }
+        presentStartFailure(text)
+    }
+
+    /// An alert on the key window (or its own, with none), shown the moment the person's action fails, whichever
+    /// view is on screen, and never kept to appear later.
+    nonisolated static func showStartFailureAlert(_ text: String) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+            // Only a running app shows an alert: a modal one would block a process that has no window to answer it.
+            guard NSApp?.isRunning == true else { return }
+            let alert = NSAlert()
+            alert.messageText = "Can't Start a Session"
+            alert.informativeText = text
+            alert.addButton(withTitle: "OK")
+            // A sheet on a window, never a modal alert of its own: with no window to answer it, it would block.
+            // Any window of the app will do, even one that is not key (a command from the Dock or a menu can come with
+            // none key). No window is opened and focus is not taken. With no window at all there is nowhere to
+            // show it: the app beeps and logs a line with no folder, session or path in it.
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible)
+                ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+                alert.beginSheetModal(for: window) { _ in }
+            } else {
+                NSSound.beep()
+                Logger(subsystem: "AgentsMate", category: "NewSession").notice("A new session was not started, and no window was open to say why.")
+            }
+            }
+        }
     }
 
     /// Ask for a folder, then open a lane in `group` there on the agent a
     /// new session starts on for that folder
     /// (``newSessionPlan(preferring:in:switchingOnUsage:usages:)``).
     @discardableResult
-    public func newSessionLane(in group: LaneGroup, focus: Bool = true) async -> AgentLaneSession? {
+    public func newSessionLane(in group: LaneGroup, focus: Bool = true,
+                               origin: LaneChangeOrigin) async -> AgentLaneSession? {
         guard canAddLane(to: group) else { return nil }
         guard let chosen = await configuration.chooseFolder(startingFolder(for: group)) else { return nil }
         // One resolved folder for the check, the plan and the lane itself.
         let folder = Self.canonicalFolder(chosen)
         return await newLane(in: group, backendID: newSessionPlan(in: folder).backendID, focus: focus,
-                             folder: folder)
+                             folder: folder, origin: origin)
     }
 
     /// Run a lane the person opened on another backend, keeping its name,
@@ -3726,6 +3818,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         let closed = lanes[index]
         retireVariant(of: closed)
+        retireNames(of: closed, sessionTitle: sessions[id]?.title)
         hideSessions(of: closed, backend: backends[closed.backendID])
         restoredPending.remove(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
@@ -4260,6 +4353,8 @@ public struct AgentsModeKeys: Sendable {
     /// The agent session title each row has already settled with, by lane.
     public var titleSync: String { prefix + "titleSync" }
     public var retiredVariants: String { prefix + "retiredVariants" }
+    /// The names of rows closed earlier, so a new session never takes one.
+    public var retiredNames: String { prefix + "retiredNames" }
     /// Row names the agent's session has not been told yet.
     public var titlePending: String { prefix + "titlePending" }
     /// Sessions the person closed while they kept running: found rows and

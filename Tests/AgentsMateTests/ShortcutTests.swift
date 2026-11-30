@@ -76,29 +76,32 @@ final class DuplicateVariantTests: XCTestCase {
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil),
                                    backends: [wrapper], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-var-\(UUID().uuidString)")!)
+        store.variantNumberSource = countingVariants()
         store.sync(lanes: [AgentLane(id: "a", title: "Area", directory: URL(fileURLWithPath: "/w/area"), backendID: "w")])
         let copy = store.duplicate("a", focus: false)!
-        XCTAssertEqual(copy.lane.variant, "2")
-        XCTAssertEqual(wrapper.launch(for: copy.lane, shell: "/bin/zsh").arguments.last, "lane-wrapper -n '2' '/w/area'")
-        XCTAssertEqual(wrapper.statusMatch(for: copy.lane), .lane("area-2"))
-        XCTAssertEqual(store.duplicate("a", focus: false)?.lane.variant, "3")
+        XCTAssertEqual(copy.lane.variant, "1000002")
+        XCTAssertEqual(wrapper.launch(for: copy.lane, shell: "/bin/zsh").arguments.last, "lane-wrapper -n '1000002' '/w/area'")
+        XCTAssertEqual(wrapper.statusMatch(for: copy.lane), .lane("area-1000002"))
+        XCTAssertEqual(store.duplicate("a", focus: false)?.lane.variant, "1000003")
         store.detachAll()
     }
 
-    func testDuplicateOfABackgroundLaneStartsANewLaneTheWayANewLaneDoes() {
+    func testDuplicateOfABackgroundLaneStartsANewLaneTheWayANewLaneDoes() throws {
         let wrapper = CommandLaneBackend.tmuxLane(id: "w", displayName: "W", command: "lane-wrapper", statusAgent: "claude",
-                                                   variantFlag: "-n")
+                                                   variantFlag: "-n",
+                                                   tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
         let background = ClaudeBackgroundLaneBackend(id: "bg")
         let defaults = UserDefaults(suiteName: "agentsmate-var-\(UUID().uuidString)")!
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil),
                                    backends: [wrapper, background], statusFeed: nil, defaults: defaults)
         defaults.set("w", forKey: store.keys.newLaneBackend)
+        store.variantNumberSource = countingVariants()
         var source = AgentLane(id: "a", title: "Create", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg",
                                section: "Areas", icon: .symbol("paintbrush"))
         source.sessionName = "create"
         source.agentSessionID = "7c4cc4bb"
         store.sync(lanes: [source])
-        let copy = store.duplicate("a", focus: false)!
+        let copy = try XCTUnwrap(store.duplicate("a", focus: false))
         XCTAssertEqual(copy.title, "Create 2")
         XCTAssertEqual(copy.lane.backendID, "w", "the app's new-lane start command, not the background backend")
         XCTAssertEqual(copy.lane.icon, .symbol("paintbrush"))
@@ -106,7 +109,7 @@ final class DuplicateVariantTests: XCTestCase {
         XCTAssertNil(copy.lane.sessionName)
         XCTAssertNil(copy.lane.agentSessionID)
         let line = wrapper.launch(for: copy.lane, shell: "/bin/zsh").arguments.last ?? ""
-        XCTAssertEqual(line, "lane-wrapper '/w/create'", "a new lane, never an attach of the source's session")
+        XCTAssertEqual(line, "lane-wrapper -n '1000002' '/w/create'", "a new session of its own, never an attach of the source's session or the plain name")
         store.detachAll()
     }
 

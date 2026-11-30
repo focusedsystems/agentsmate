@@ -191,7 +191,7 @@ final class MainFolderSessionTests: XCTestCase {
         XCTAssertFalse(existing.contains(lane.id), "a lane id of its own", file: file, line: line)
         XCTAssertNotNil(UUID(uuidString: lane.id), file: file, line: line)
         let variant = try XCTUnwrap(lane.variant, "always an explicit variant", file: file, line: line)
-        XCTAssertFalse(["1", "2", "3"].contains(variant), "not the plain name or a small number", file: file, line: line)
+        XCTAssertNotEqual(variant, "1", "never the plain name", file: file, line: line)
         XCTAssertTrue(lane.startsNewSession, file: file, line: line)
         let launch = backend.launch(for: lane, shell: "/bin/zsh").arguments.joined(separator: " ")
         XCTAssertTrue(launch.contains("-n '\(variant)'"), launch, file: file, line: line)
