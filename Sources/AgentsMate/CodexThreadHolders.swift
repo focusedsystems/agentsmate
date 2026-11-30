@@ -319,6 +319,7 @@ enum CodexHolders {
     struct LightResult: Equatable, Sendable {
         var data: Data
         var status: Int32
+        var stderr: Data = Data()
     }
 
     /// The tmux pane list the light look asks for: tab-separated, and with `-u`, because an app started
@@ -328,9 +329,7 @@ enum CodexHolders {
     /// What the light look runs, with no shell: the lock files Codex holds open, the processes, and
     /// the tmux panes (`tmux list-panes`, which only reads a server that already runs).
     static func lightCommands(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> [LightCommand] {
-        let codexHome = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
-            ?? (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".codex")
-        let locks = (codexHome as NSString).appendingPathComponent("thread-writer-locks")
+        let locks = lockFolder(environment: environment)
         let list = ["-u", "list-panes", "-a", "-F", lightPaneFormat]
         let panes = tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: list)
             : LightCommand(executable: "/usr/bin/env", arguments: [tmux] + list)
@@ -339,42 +338,116 @@ enum CodexHolders {
                 panes]
     }
 
-    /// The most a light look may take in all, and the most each command may print.
+    /// The most a light look may take in all, the most each command may print, and the most of what
+    /// it may print as errors.
     static let lightTimeout: TimeInterval = 15
     static let lightOutputLimit = 2 << 20
+    static let lightErrorLimit = 64 * 1024
 
-    /// Run the light commands one after another within ``lightTimeout`` in all, never through a
-    /// shell, and read them as a snapshot. Nil, a failed look, unless all three commands ran to the
-    /// end and exited 0 (`lsof` exits 1 both for nothing open and for an error, which cannot be told
-    /// apart here, and tmux exits 1 both for no server and for an error, so each counts as a failure and
-    /// a match then simply expires), the process list is not empty, and every non-blank pane line
-    /// reads as exactly three fields. `run` returns nil for a command that could not be run, printed too
-    /// much, or ran out of time. Off the main thread.
-    static func lightSnapshot(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment,
-                              run: (LightCommand, TimeInterval) -> LightResult?) -> CodexHostSnapshot? {
-        let deadline = Date().addingTimeInterval(lightTimeout)
-        var outputs: [String] = []
-        for command in lightCommands(tmux: tmux, environment: environment) {
-            let left = deadline.timeIntervalSinceNow
-            guard left > 0, let result = run(command, left), result.status == 0 else { return nil }
-            outputs.append(String(decoding: result.data, as: UTF8.self))
-        }
-        var snapshot = CodexHostSnapshot()
-        snapshot.logsKnown = false
+    /// The folder Codex keeps its thread locks in.
+    static func lockFolder(environment: [String: String]) -> String {
+        let home = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+            ?? (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".codex")
+        return (home as NSString).appendingPathComponent("thread-writer-locks")
+    }
+
+    /// Whether the folder is a real folder (not a link), that can be listed. `lsof` is not asked about anything else.
+    static func lockFolderIsUsable(_ path: String) -> Bool {
+        let fm = FileManager.default
+        guard let type = (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType, type == .typeDirectory else { return false }
+        return access(path, R_OK | X_OK) == 0
+    }
+
+    /// What `lsof -F pn +D <folder>` prints, read strictly: process sets `p<pid>`, each with one or
+    /// more files, each file an `f<descriptor>` line then its `n<path>` line (`lsof` always adds the
+    /// descriptor). Any other line, a file with no process, a descriptor with no path, a process with no
+    /// file, or a bad pid makes it unreadable (nil). Only a file directly in `folder` named by a thread
+    /// id counts as a lock; any other path is read and ignored.
+    static func parseLsof(_ output: String, folder: String) -> [String: [Int32]]? {
+        var holders: [String: [Int32]] = [:]
+        var lines = output.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        enum Expect { case process, fileOrProcess, path }
+        var expect = Expect.process
         var pid: Int32?
-        for line in outputs[0].components(separatedBy: "\n") {
-            if line.hasPrefix("p"), let value = Int32(line.dropFirst()) { pid = value }
-            else if line.hasPrefix("n"), let pid, let id = lockThread(inPath: String(line.dropFirst())) {
-                var list = snapshot.holders[id, default: []]
-                if !list.contains(pid) { list.append(pid) }
-                snapshot.holders[id] = list
+        var openedFiles = 0
+        let resolved = realPath(folder)
+        for line in lines {
+            guard let kind = line.first else { return nil }
+            let value = String(line.dropFirst())
+            switch kind {
+            case "p":
+                guard expect == .process || (expect == .fileOrProcess && openedFiles > 0), let id = Int32(value), id > 0 else { return nil }
+                pid = id
+                openedFiles = 0
+                expect = .fileOrProcess
+            case "f":
+                guard expect == .fileOrProcess, !value.isEmpty, value.count <= 20,
+                      !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+                expect = .path
+            case "n":
+                guard expect == .path, let pid, !value.isEmpty else { return nil }
+                openedFiles += 1
+                expect = .fileOrProcess
+                if (value as NSString).deletingLastPathComponent == resolved, let thread = lockThread(inPath: value) {
+                    var list = holders[thread, default: []]
+                    if !list.contains(pid) { list.append(pid) }
+                    holders[thread] = list
+                }
+            default:
+                return nil
             }
         }
-        for line in outputs[1].components(separatedBy: "\n") {
+        guard expect != .path, pid == nil || openedFiles > 0 else { return nil }
+        return holders
+    }
+
+    /// The folder as the kernel names it (`/private/var/...` for `/var/...`), which is how `lsof` prints a path.
+    /// `URL.resolvingSymlinksInPath` turns `/private/var` back into `/var`, so it is not used.
+    static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// The one rule for `lsof`: its exit status is 1 whenever it cannot list everything it was asked
+    /// to check, which includes a normal run that lists every lock but is also what an error looks
+    /// like, so 0 and 1 both count, and only with nothing on stderr and a strictly readable answer.
+    /// A clean answer still does not show `lsof` saw every holder: a lock it could not list is simply absent.
+    static func lsofHolders(_ result: LightResult, folder: String) -> [String: [Int32]]? {
+        guard result.status == 0 || result.status == 1, result.stderr.isEmpty else { return nil }
+        return parseLsof(String(decoding: result.data, as: UTF8.self), folder: folder)
+    }
+
+    /// Run the light commands one after another within ``lightTimeout`` in all, never through a
+    /// shell, and read them as a snapshot. Nil, a failed look, unless the lock folder is a usable
+    /// folder, `lsof` follows ``lsofHolders(_:folder:)``, `ps` and tmux exit 0 after running to the
+    /// end (tmux exits 1 both for no server and for an error, so either is a failure and a match
+    /// then simply expires), the process list is not empty, and every non-blank pane line reads as
+    /// exactly three fields. `run` returns nil for a command that could not be run, printed too much
+    /// (on either stream), was ended by a signal, or ran out of time. Off the main thread.
+    static func lightSnapshot(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                              run: (LightCommand, TimeInterval) -> LightResult?) -> CodexHostSnapshot? {
+        let folder = lockFolder(environment: environment)
+        guard lockFolderIsUsable(folder) else { return nil }
+        let deadline = Date().addingTimeInterval(lightTimeout)
+        var results: [LightResult] = []
+        for command in lightCommands(tmux: tmux, environment: environment) {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0, let result = run(command, left) else { return nil }
+            results.append(result)
+        }
+        guard let holders = lsofHolders(results[0], folder: folder),
+              results[1].status == 0, results[2].status == 0 else { return nil }
+        var snapshot = CodexHostSnapshot()
+        snapshot.logsKnown = false
+        snapshot.holders = holders
+        for line in String(decoding: results[1].data, as: UTF8.self).components(separatedBy: "\n") {
             if let process = parseProcess(String(line.prefix(600))) { snapshot.processes[process.pid] = process }
         }
         guard !snapshot.processes.isEmpty else { return nil }
-        for line in outputs[2].components(separatedBy: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+        for line in String(decoding: results[2].data, as: UTF8.self).components(separatedBy: "\n")
+        where !line.trimmingCharacters(in: .whitespaces).isEmpty {
             let fields = line.components(separatedBy: "\t")
             guard fields.count == 3, isPlainSessionName(fields[0]), let pid = Int32(fields[1]), pid > 0 else { return nil }
             snapshot.panes.append(CodexTmuxPane(session: fields[0], pid: pid, command: fields[2]))
@@ -382,23 +455,41 @@ enum CodexHolders {
         return snapshot
     }
 
+    private final class ErrorText: @unchecked Sendable {
+        var data = Data()
+        var exceeded = false
+    }
+
+    /// Run one light command with its output and its errors both read at once and both bounded, so
+    /// neither can fill its pipe and stop it. Nil when it could not be started, printed too much on
+    /// either stream, ended by a signal (the time limit included), or did not finish.
+    static func runLight(_ command: LightCommand, timeout: TimeInterval, outputLimit: Int = lightOutputLimit,
+                         errorLimit: Int = lightErrorLimit) -> LightResult? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: command.executable)
+        process.arguments = command.arguments
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let text = ErrorText()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            text.data = BoundedProcessOutput.drain(err.fileHandleForReading, limit: errorLimit) { text.exceeded = true }
+            group.leave()
+        }
+        let data = BoundedProcessOutput.read(process, from: out, limit: outputLimit, timeout: timeout)
+        guard group.wait(timeout: .now() + 2) == .success else { return nil }
+        guard let data, !text.exceeded, process.terminationReason == .exit else { return nil }
+        return LightResult(data: data, status: process.terminationStatus, stderr: text.data)
+    }
+
     /// The light look on this Mac.
     static func fetchLight(tmux: String) async -> CodexHostSnapshot? {
         await Task.detached(priority: .utility) {
-            lightSnapshot(tmux: tmux) { command, timeout in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: command.executable)
-                process.arguments = command.arguments
-                let out = Pipe()
-                process.standardOutput = out
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
-                guard (try? process.run()) != nil else { return nil }
-                let data = BoundedProcessOutput.read(process, from: out, limit: lightOutputLimit, timeout: timeout)
-                // One ended by the time limit printed only part of its answer.
-                guard let data, process.terminationReason == .exit else { return nil }
-                return LightResult(data: data, status: process.terminationStatus)
-            }
+            lightSnapshot(tmux: tmux) { command, timeout in runLight(command, timeout: timeout) }
         }.value
     }
 

@@ -14,6 +14,14 @@ private func held(_ thread: String, session: String, pane: Int32) -> CodexHostSn
     return snap
 }
 
+final class CodexNameHub: SharedLaneTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+    func read() throws -> Data? { lock.withLock { data } }
+    func write(_ data: Data) throws { lock.withLock { self.data = data } }
+    var list: SharedLaneList? { lock.withLock { try? data.map(SharedLaneList.decode) } }
+}
+
 final class RulesBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _snapshot: CodexHostSnapshot?
@@ -263,21 +271,30 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
     // MARK: The light look
 
     private let ps = "   100     1 ttys001 Mon Nov 30 10:00:00 2026 -zsh\n   101   100 ttys001 Mon Nov 30 10:00:01 2026 /bin/codex\n"
-    private var locks: String { "p101\nn/tmp/h/thread-writer-locks/\(a1).lock\n" }
-    private let environment = ["CODEX_HOME": "/tmp/h"]
+    private var lockPath: String { CodexHolders.realPath(home.appendingPathComponent("codex/thread-writer-locks").path) }
+    private var environment: [String: String] { ["CODEX_HOME": home.appendingPathComponent("codex").path] }
+    private func lsofText(_ threads: [String]) -> String {
+        "p101\n" + threads.map { "f3\nn\(lockPath)/\($0).lock\n" }.joined()
+    }
 
-    private func look(_ results: [CodexHolders.LightResult?], tmux: String = "/opt/x/tmux") -> (CodexHostSnapshot?, Int) {
+    private func makeLockFolder() throws {
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("codex/thread-writer-locks"), withIntermediateDirectories: true)
+    }
+
+    private func look(_ results: [CodexHolders.LightResult?], tmux: String = "/opt/x/tmux") -> CodexHostSnapshot? {
         var ran = 0
-        let snapshot = CodexHolders.lightSnapshot(tmux: tmux, environment: environment) { _, _ in
+        return CodexHolders.lightSnapshot(tmux: tmux, environment: environment) { _, _ in
             defer { ran += 1 }
             return results[ran]
         }
-        return (snapshot, ran)
     }
 
-    private func ok(_ text: String) -> CodexHolders.LightResult { .init(data: Data(text.utf8), status: 0) }
+    private func ok(_ text: String, status: Int32 = 0, stderr: String = "") -> CodexHolders.LightResult {
+        .init(data: Data(text.utf8), status: status, stderr: Data(stderr.utf8))
+    }
 
     func testTheLightLookRunsThreeProgramsWithNoShellAndTmuxWithUnicodeOn() throws {
+        try makeLockFolder()
         let commands = CodexHolders.lightCommands(tmux: "/opt/x/tmux", environment: environment)
         XCTAssertEqual(commands.count, 3, "lsof, ps and tmux: three processes a look")
         for command in commands {
@@ -286,41 +303,113 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         }
         XCTAssertEqual(commands[2], .init(executable: "/opt/x/tmux", arguments: ["-u", "list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_current_command}"]))
         XCTAssertEqual(CodexHolders.lightCommands(tmux: "tmux", environment: environment)[2].arguments.prefix(2), ["tmux", "-u"])
-        XCTAssertTrue(commands[0].arguments.contains("/tmp/h/thread-writer-locks"))
-        var budgets: [TimeInterval] = []
-        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: environment) { command, left in
-            budgets.append(left)
-            return self.ok([self.locks, self.ps, "cx-one\t100\tcodex\n"][budgets.count - 1])
+        XCTAssertEqual(commands[0].arguments, ["-F", "pn", "+D", home.appendingPathComponent("codex/thread-writer-locks").path])
+        var ran = 0
+        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: environment) { _, left in
+            XCTAssertLessThanOrEqual(left, CodexHolders.lightTimeout)
+            defer { ran += 1 }
+            return [self.ok(self.lsofText([a1]), status: 1), self.ok(self.ps), self.ok("cx-one\t100\tcodex\n")][ran]
         }
-        XCTAssertEqual(budgets.count, 3)
-        XCTAssertTrue(budgets.allSatisfy { $0 <= CodexHolders.lightTimeout })
+        XCTAssertEqual(ran, 3)
         XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: try XCTUnwrap(snapshot)), ["cx-one": a1])
         XCTAssertEqual(CodexHolders.lightOutputLimit, 2 << 20)
     }
 
-    func testAFailedOrCutOffCommandIsAFailedLookWhateverItPrinted() {
-        let good: [CodexHolders.LightResult?] = [ok(locks), ok(ps), ok("cx-one\t100\tcodex\n")]
-        XCTAssertNotNil(look(good).0)
-        for index in 0..<3 {
+    func testLsofExitingOneWithSeveralLocksAndNoErrorsIsASuccessfulLook() throws {
+        try makeLockFolder()
+        let good = lsofText([a1, a2])
+        for status: Int32 in [0, 1] {
+            let snapshot = try XCTUnwrap(look([ok(good, status: status), ok(ps), ok("cx-one\t100\tcodex\n")]), "exit \(status)")
+            XCTAssertEqual(Set(snapshot.holders.keys), [a1, a2])
+        }
+        let empty = try XCTUnwrap(look([ok("", status: 1), ok(ps), ok("")]))
+        XCTAssertEqual(empty.holders, [:], "exit 1 and nothing printed: nothing open")
+    }
+
+    func testAnythingElseFromLsofIsAFailedLook() throws {
+        try makeLockFolder()
+        let panes = ok("cx-one\t100\tcodex\n")
+        let good = lsofText([a1])
+        var bad: [(String, CodexHolders.LightResult?)] = [
+            ("exit 2", ok(good, status: 2)), ("exit 127", ok(good, status: 127)),
+            ("stderr with valid output", ok(good, status: 1, stderr: "lsof: WARNING: can't stat() fs\n")),
+            ("stderr and exit 0", ok(good, status: 0, stderr: "x")),
+            ("cut off or signalled or too much", nil),
+            ("no process", ok("f3\nn\(lockPath)/\(a1).lock\n", status: 1)),
+            ("process with no file", ok("p101\n", status: 1)),
+            ("file with no path", ok("p101\nf3\n", status: 1)),
+            ("path with no descriptor", ok("p101\nn\(lockPath)/\(a1).lock\n", status: 1)),
+            ("unknown field", ok("p101\nf3\na\nn\(lockPath)/\(a1).lock\n", status: 1)),
+            ("bad pid", ok("pxyz\nf3\nn\(lockPath)/\(a1).lock\n", status: 1)),
+            ("zero pid", ok("p0\nf3\nn\(lockPath)/\(a1).lock\n", status: 1)),
+            ("partial last record", ok(good + "p102\nf4\n", status: 1)),
+            ("blank line in the middle", ok("p101\n\nf3\nn\(lockPath)/\(a1).lock\n", status: 1)),
+        ]
+        bad.append(("a record of garbage after good ones", ok(good + "garbage\n", status: 1)))
+        for (name, result) in bad {
+            XCTAssertNil(look([result, ok(ps), panes]), name)
+        }
+    }
+
+    func testOnlyAnExactLockNameDirectlyInTheFolderCanMatch() throws {
+        try makeLockFolder()
+        let text = "p101\nf3\nn\(lockPath)\nf4\nn\(lockPath)/\(a1).lock.bak\nf5\nn\(lockPath)/sub/\(a2).lock\nf6\nn\(lockPath)/not-an-id.lock\n"
+        let snapshot = try XCTUnwrap(look([ok(text, status: 1), ok(ps), ok("")]))
+        XCTAssertEqual(snapshot.holders, [:], "normal paths are read and never match")
+    }
+
+    func testAMissingLinkedOrUnreadableLockFolderIsAFailedLookBeforeAnythingRuns() throws {
+        var ran = 0
+        let results = [ok(lsofText([a1]), status: 1), ok(ps), ok("")]
+        func attempt() -> CodexHostSnapshot? {
+            ran = 0
+            return CodexHolders.lightSnapshot(tmux: "tmux", environment: environment) { _, _ in defer { ran += 1 }; return results[ran] }
+        }
+        XCTAssertNil(attempt(), "missing")
+        XCTAssertEqual(ran, 0, "lsof is not even run")
+        let target = home.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("codex"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("codex/thread-writer-locks"), withDestinationURL: target)
+        XCTAssertNil(attempt(), "a link")
+        try FileManager.default.removeItem(at: home.appendingPathComponent("codex/thread-writer-locks"))
+        try makeLockFolder()
+        XCTAssertNotNil(attempt())
+        let folder = home.appendingPathComponent("codex/thread-writer-locks").path
+        chmod(folder, 0o000)
+        defer { chmod(folder, 0o755) }
+        XCTAssertNil(attempt(), "not readable")
+        XCTAssertEqual(ran, 0)
+    }
+
+    func testAFailedPsOrTmuxOrCutOffCommandIsAFailedLookWhateverItPrinted() throws {
+        try makeLockFolder()
+        let good: [CodexHolders.LightResult?] = [ok(lsofText([a1]), status: 1), ok(ps), ok("cx-one\t100\tcodex\n")]
+        XCTAssertNotNil(look(good))
+        for index in 1..<3 {
             var nonzero = good
-            nonzero[index] = .init(data: good[index]!.data, status: 1)
-            XCTAssertNil(look(nonzero).0, "command \(index) exited 1 with its partial output")
+            nonzero[index] = ok(String(decoding: good[index]!.data, as: UTF8.self), status: 1)
+            XCTAssertNil(look(nonzero), "command \(index) exited 1 with its partial output")
+        }
+        for index in 0..<3 {
             var cut = good
             cut[index] = nil
-            XCTAssertNil(look(cut).0, "command \(index) ran out of time")
+            XCTAssertNil(look(cut), "command \(index) ran out of time")
         }
-        XCTAssertNil(look([ok(locks), ok(""), ok("")]).0, "an empty process list is not an answer")
+        XCTAssertNil(look([good[0], ok(""), good[2]]), "an empty process list is not an answer")
     }
 
     func testAValidEmptyPaneListIsASuccessfulLookThatFoundNothing() throws {
-        let snapshot = try XCTUnwrap(look([ok(locks), ok(ps), ok("")]).0)
+        try makeLockFolder()
+        let snapshot = try XCTUnwrap(look([ok(lsofText([a1]), status: 1), ok(ps), ok("")]))
         XCTAssertEqual(snapshot.panes, [])
         XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), [:])
     }
 
-    func testOneBadPaneLineAmongGoodOnesFailsTheWholeLook() {
+    func testOneBadPaneLineAmongGoodOnesFailsTheWholeLook() throws {
+        try makeLockFolder()
         for bad in ["cx-two\t101", "cx-two\tx\tcodex", "cx-two\t0\tcodex", "cx_two\u{1F}101\tcodex", "\t101\tcodex", "cx\ttwo\t101\tcodex", "cx-two\t101\tco\tdex"] {
-            XCTAssertNil(look([ok(locks), ok(ps), ok("cx-one\t100\tcodex\n" + bad + "\n")]).0, bad)
+            XCTAssertNil(look([ok(lsofText([a1]), status: 1), ok(ps), ok("cx-one\t100\tcodex\n" + bad + "\n")]), bad)
         }
     }
 
@@ -341,9 +430,10 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
     }
 
     func testWithNoLocaleTheRealCommandReadsTheExactPaneBecauseOfDashU() throws {
+        try makeLockFolder()
         let tmux = try standInTmux()
         func runCommand(_ command: CodexHolders.LightCommand, _ left: TimeInterval) -> CodexHolders.LightResult? {
-            guard command.executable == tmux else { return ok(command.arguments.first == "-F" ? self.locks : self.ps) }
+            guard command.executable == tmux else { return ok(command.executable.hasSuffix("lsof") ? self.lsofText([a1]) : self.ps, status: command.executable.hasSuffix("lsof") ? 1 : 0) }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: command.executable)
             process.arguments = command.arguments
@@ -357,10 +447,48 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         }
         let snapshot = try XCTUnwrap(CodexHolders.lightSnapshot(tmux: tmux, environment: environment, run: runCommand))
         XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), ["cx-one": a1])
-        // Without -u the same stand-in prints underscores: that is what the app saw before.
         let without = CodexHolders.LightCommand(executable: tmux, arguments: ["list-panes", "-a", "-F", CodexHolders.lightPaneFormat])
-        let text = String(decoding: runCommand(without, 1)?.data ?? Data(), as: UTF8.self)
-        XCTAssertEqual(text, "cx-one_100_codex\n")
+        XCTAssertEqual(String(decoding: runCommand(without, 1)?.data ?? Data(), as: UTF8.self), "cx-one_100_codex\n",
+                       "without -u the stand-in prints underscores, which is what the app saw before")
+    }
+
+    func testTheRunnerReadsBothStreamsAndBoundsThem() {
+        let both = CodexHolders.runLight(.init(executable: "/bin/sh", arguments: ["-c", "echo out; echo err >&2; exit 3"]), timeout: 5)
+        XCTAssertEqual(both, .init(data: Data("out\n".utf8), status: 3, stderr: Data("err\n".utf8)))
+        XCTAssertNil(CodexHolders.runLight(.init(executable: "/usr/bin/yes", arguments: []), timeout: 5, outputLimit: 1000), "too much output")
+        XCTAssertNil(CodexHolders.runLight(.init(executable: "/bin/sh", arguments: ["-c", "yes >&2"]), timeout: 1, errorLimit: 1000), "too much on stderr")
+        XCTAssertNil(CodexHolders.runLight(.init(executable: "/bin/sleep", arguments: ["5"]), timeout: 0.3), "ran out of time")
+        XCTAssertNil(CodexHolders.runLight(.init(executable: "/bin/sh", arguments: ["-c", "kill -9 $$"]), timeout: 5), "ended by a signal")
+        XCTAssertNil(CodexHolders.runLight(.init(executable: "/nonexistent/program", arguments: []), timeout: 5))
+    }
+
+    /// The real `lsof`, on a temporary folder of made-up locks, with a process of this test holding some open
+    /// and others closed. It shows only what this Mac's `lsof` did with such a folder: nothing about Codex or tmux.
+    func testTheRealLsofOnATemporaryFolderOfMadeUpLocks() throws {
+        try makeLockFolder()
+        let folder = home.appendingPathComponent("codex/thread-writer-locks")
+        let ids = [a1, a2, "33333333-3333-4333-8333-333333333333"]
+        for id in ids { FileManager.default.createFile(atPath: folder.appendingPathComponent("\(id).lock").path, contents: Data()) }
+        let command = try XCTUnwrap(CodexHolders.lightCommands(tmux: "tmux", environment: environment).first)
+        let none = try XCTUnwrap(CodexHolders.runLight(command, timeout: 10))
+        XCTAssertEqual(none.status, 1, "nothing open")
+        XCTAssertEqual(CodexHolders.lsofHolders(none, folder: folder.path), [:])
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/bin/sh")
+        holder.arguments = ["-c", "exec sleep 60 3<\"$0\" 4<\"$1\"", folder.appendingPathComponent("\(ids[0]).lock").path, folder.appendingPathComponent("\(ids[1]).lock").path]
+        try holder.run()
+        defer { holder.terminate(); holder.waitUntilExit() }
+        var found: [String: [Int32]]?
+        var last: CodexHolders.LightResult?
+        for _ in 0..<30 {
+            last = CodexHolders.runLight(command, timeout: 10)
+            found = last.flatMap { CodexHolders.lsofHolders($0, folder: folder.path) }
+            if found?.isEmpty == false { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertEqual(found, [ids[0]: [holder.processIdentifier], ids[1]: [holder.processIdentifier]],
+                       "only the open locks, held by this test's process; status \(String(describing: last?.status))")
+        XCTAssertEqual(last?.stderr, Data(), "no errors printed")
     }
 
     // MARK: Which title is used
@@ -431,13 +559,93 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertNil(sent.observe(title: "Codex name", rowName: "cx-one", now: t0), "a rename typed and not yet seen is not replaced")
     }
 
-    func testANameTheSharedListHoldsIsKept() throws {
-        let store = store()
+    // MARK: The shared list
+
+    private func sharedStore(_ hub: CodexNameHub, me: String) -> AgentLaneStore {
+        let hosts = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: me)
+        let settings = SharedLaneSettings(appID: "example.app",
+                                          cacheFile: home.appendingPathComponent("cache-\(UUID().uuidString).json"),
+                                          transport: hub, hosts: hosts)
+        let backend = CommandLaneBackend.tmuxLane(
+            id: "codex", displayName: "Codex", command: "codex-remote", statusAgent: "codex",
+            tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-"), tmux: "tmux"))
+        let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: nil,
+                                                  findsDetachedSessions: false, sharedLanes: settings)
+        return AgentLaneStore(configuration: config, backends: [backend], statusFeed: nil,
+                              defaults: UserDefaults(suiteName: "agentsmate-codexshared-\(UUID().uuidString)")!)
+    }
+
+    private func sync(_ store: AgentLaneStore) {
+        let done = expectation(description: "sync")
+        store.sharedLanes?.sync { done.fulfill() }
+        wait(for: [done], timeout: 10)
+    }
+
+    private func firstMac(_ hub: CodexNameHub) -> AgentLaneStore {
+        let store = sharedStore(hub, me: "hub-mac")
+        var lane = AgentLane(id: "a", title: "cx-one", directory: URL(fileURLWithPath: "/tmp/shared-one"), backendID: "codex", isClosable: true)
+        lane.sessionName = "cx-one"
+        store.add(lane, focus: false, open: false, origin: .system)
         store.setName("a", to: "cx-one")
-        store.sharedListNames = { ["a"] }
-        try match(store, now: t0)
-        try read(store, "Codex name", times: 3, now: t0)
-        XCTAssertEqual(store.sessions["a"]?.customTitle, "cx-one", "it may be a newer name from another Mac")
+        sync(store)
+        XCTAssertEqual(hub.list?.lane("a")?.title, "cx-one", "the shared list holds the exact tmux name")
+        return store
+    }
+
+    func testTheExactTmuxNameIsReplacedEvenThoughTheSharedListHoldsItAndTheOtherMacGetsCodexsName() throws {
+        let hub = CodexNameHub()
+        let first = firstMac(hub)
+        let second = sharedStore(hub, me: "laptop")
+        sync(second)
+        XCTAssertEqual(second.sessions["a"]?.customTitle, "cx-one")
+        try match(first, now: t0)
+        try read(first, "Real", now: t0)
+        XCTAssertEqual(first.sessions["a"]?.customTitle, "Real")
+        sync(first)
+        sync(second)
+        XCTAssertEqual(second.sessions["a"]?.customTitle, "Real", "the normal code gives it a new time and shares it")
+    }
+
+    func testADifferentNameFromTheOtherMacIsNotReplaced() throws {
+        let hub = CodexNameHub()
+        let first = firstMac(hub)
+        let second = sharedStore(hub, me: "laptop")
+        sync(second)
+        second.setName("a", to: "Other")
+        sync(second)
+        sync(first)
+        XCTAssertEqual(first.sessions["a"]?.customTitle, "Other")
+        try match(first, now: t0)
+        try read(first, "Real", times: 3, now: t0)
+        XCTAssertEqual(first.sessions["a"]?.customTitle, "Other")
+    }
+
+    func testADifferentSharedTitleLoadedBeforeTheChangeKeepsTheNameAndSoDoesOneThatArrivesBetweenReads() throws {
+        let hub = CodexNameHub()
+        let first = firstMac(hub)
+        let second = sharedStore(hub, me: "laptop")
+        sync(second)
+        second.setName("a", to: "Other")
+        sync(second)
+        sync(first)
+        // This Mac names the row with its tmux name again; the list it last loaded still says "Other".
+        first.setName("a", to: "cx-one")
+        XCTAssertEqual(first.sharedListTitles(for: "a"), ["Other"])
+        try match(first, now: t0)
+        try read(first, "Real", times: 3, now: t0)
+        XCTAssertEqual(first.sessions["a"]?.customTitle, "cx-one", "kept, the list holds a different title")
+
+        let hub2 = CodexNameHub()
+        let third = firstMac(hub2)
+        let fourth = sharedStore(hub2, me: "laptop")
+        sync(fourth)
+        try match(third, now: t0)
+        try read(third, "Real", times: 1, now: t0)
+        fourth.setName("a", to: "Newer")
+        sync(fourth)
+        sync(third)
+        try read(third, "Real", times: 2, now: t0)
+        XCTAssertEqual(third.sessions["a"]?.customTitle, "Newer", "a newer title that arrived first is kept")
     }
 
     func testAChangedThreadIsCheckedAgainstTheCurrentExactSessionName() throws {
@@ -451,19 +659,19 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.customTitle, "First thread", "no longer the tmux name, so the safer rule applies")
     }
 
-    func testAThreadMatchAloneNeverTypesAndAWaitingNameStaysWaiting() throws {
+    func testAThreadMatchAloneNeverSendsAndAWaitingNameStaysWaiting() throws {
         let store = store()
         let session = try XCTUnwrap(store.sessions["a"])
-        var typed: [String] = []
-        session.commandSink = { typed.append($0) }
         session.markStartedForTests()
         session.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"))
         store.rename("a", to: "Mine")
-        try match(store, now: t0)
-        try match(store, thread: a2, now: t0.addingTimeInterval(1))
-        store.flushPendingRenames()
-        XCTAssertEqual(typed, [], "a match, and a match to another thread, send nothing")
-        XCTAssertEqual(session.titleSync.pending, "Mine")
+        for thread in [a1, a2, a1] {
+            try match(store, thread: thread, now: t0.addingTimeInterval(1))
+            store.flushPendingRenames()
+            // Sending moves the name from waiting to typed (`typed()`), so a name still waiting was never sent.
+            XCTAssertEqual(session.titleSync.pending, "Mine", "thread \(thread)")
+            XCTAssertEqual(session.renameNotice, "Agent rename waits: can’t safely send it through tmux yet")
+        }
     }
 
     // MARK: The title logic

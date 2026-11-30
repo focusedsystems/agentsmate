@@ -3240,7 +3240,8 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Take a session title read from the agent: the row follows it when it
     /// is a change the row has not already made or sent.
-    func adopt(sessionTitle title: String?, for id: AgentLane.ID, now: Date = Date()) {
+    func adopt(sessionTitle title: String?, for id: AgentLane.ID, now: Date = Date(),
+               mayTake: ((String) -> Bool)? = nil) {
         guard let session = sessions[id] else { return }
         session.update(sessionTitle: title)
         guard renamesAgentSession else { return }
@@ -3248,7 +3249,9 @@ public final class AgentLaneStore: ObservableObject {
         // Rows on one session cannot each take its title: it would paint
         // them all alike, so each keeps its own name.
         if sharesBackendSession(id) { return }
-        if let name = session.titleSync.observe(title: title, rowName: session.customTitle, now: now) { setName(id, to: name) }
+        if let name = session.titleSync.observe(title: title, rowName: session.customTitle, now: now), mayTake?(name) ?? true {
+            setName(id, to: name)
+        }
         if session.titleSync != before { saveTitleSync(id) }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
     }
@@ -4768,18 +4771,19 @@ public final class AgentLaneStore: ObservableObject {
         refreshTranscripts(now: now)
     }
 
-    /// Names of rows that the shared list of lanes holds, which another Mac may have set. Tests replace it.
-    var sharedListNames: () -> Set<AgentLane.ID> = { [] }
+    /// Every title the shared list of lanes, as last loaded here, holds for the row.
+    func sharedListTitles(for id: AgentLane.ID) -> [String] {
+        (sharedLanes?.base.lanes ?? []).filter { $0.id == id }.compactMap { $0.title?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
 
-    /// Whether the row's name is exactly its own tmux session name (trimmed, same letters, no prefix
-    /// or folder or close match), so that Codex's title may replace it by the normal rules, and nothing
-    /// says another Mac chose it: the shared list holds no name for this row. A name the list holds is
-    /// kept, since it may be a newer one from another Mac and nothing here tells them apart.
+    /// Whether the row's name is exactly its own tmux session name (trimmed, same letters, no prefix or
+    /// close match), so that Codex's title may replace it by the normal rules. The shared list may hold
+    /// that same name, since this Mac can write it there itself; but if it holds any other title for the row
+    /// that may be a name from another Mac, which is kept.
     func nameIsOnlyTheTmuxName(_ id: AgentLane.ID, session name: String) -> Bool {
         guard let session = sessions[id], session.lane.sessionName == name,
               session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == name else { return false }
-        let listed = sharedLanes?.base.lanes.filter { $0.id == id && $0.title != nil }.map(\.id) ?? []
-        return listed.isEmpty && !sharedListNames().contains(id)
+        return sharedListTitles(for: id).allSatisfy { $0 == name }
     }
 
     /// A title read for a matched thread is taken only while that exact match is current, was confirmed
@@ -4788,7 +4792,13 @@ public final class AgentLaneStore: ObservableObject {
         guard codexBindings[id] == binding, now.timeIntervalSince(binding.confirmedAt) <= Self.codexBindingMaxAge,
               codexTmuxRows()[id]?.ask.session == binding.session else { return }
         // Only the matched thread's own title: another record's name is never taken through a match.
-        adopt(sessionTitle: title, for: id, now: now)
+        // Checked again as the name is about to change: a row that still has only its tmux name keeps
+        // it if the shared list has by now been loaded with any other title for the row.
+        adopt(sessionTitle: title, for: id, now: now) { [self] _ in
+            guard let session = sessions[id], session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == binding.session
+            else { return true }
+            return sharedListTitles(for: id).allSatisfy { $0 == binding.session }
+        }
     }
 
     // MARK: Summaries
