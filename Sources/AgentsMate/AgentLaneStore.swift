@@ -2606,14 +2606,59 @@ public final class AgentLaneStore: ObservableObject {
         /// The names of the tmux sessions there.
         public var tmux: [String]
         public var at: Date
-        /// What that Mac's agents call their sessions, as of `at`.
+        /// What that Mac's agents call their sessions, as last read: not as of `at`,
+        /// for a status answer without titles leaves them as they were.
         public var titles: RemoteTitles
+        /// When each Claude session's title, and Codex's names, were read.
+        public var titleTimes: [String: Date]
+        public var codexAt: Date?
 
-        public init(records: [LaneStatus], tmux: [String] = [], at: Date, titles: RemoteTitles = RemoteTitles()) {
+        public init(records: [LaneStatus], tmux: [String] = [], at: Date, titles: RemoteTitles = RemoteTitles(),
+                    titleTimes: [String: Date]? = nil, codexAt: Date? = nil) {
             self.records = records
             self.tmux = tmux
             self.at = at
             self.titles = titles
+            // A title given with no time of its own was read when the answer was.
+            self.titleTimes = titleTimes ?? Dictionary(uniqueKeysWithValues: titles.claude.keys.map { ($0, at) })
+            self.codexAt = codexAt ?? (titles.codex.isEmpty ? nil : at)
+        }
+
+        /// The title read for one session and when it was read.
+        func title(sessionID: String, agent: String?) -> (title: String, at: Date)? {
+            switch agent?.lowercased() {
+            case "claude": titles.claude[sessionID].flatMap { title in titleTimes[sessionID].map { (title, $0) } }
+            case "codex": titles.codex[sessionID].flatMap { title in codexAt.map { (title, $0) } }
+            default: nil
+            }
+        }
+
+        /// This reading after a newer answer: the newer records and time, and the titles
+        /// that answer read, over the ones already held. A host that was asked for a
+        /// session's title and gave none has none now.
+        func updated(by listing: HostSessionListing, at now: Date) -> HostStatusReading {
+            var next = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: now,
+                                         titles: titles, titleTimes: titleTimes, codexAt: codexAt)
+            for id in listing.titlesAskedFor where listing.titles.claude[id] == nil {
+                next.titles.claude[id] = nil
+                next.titleTimes[id] = nil
+            }
+            for (id, title) in listing.titles.claude {
+                next.titles.claude[id] = title
+                next.titleTimes[id] = now
+            }
+            if listing.codexTitlesAsked || !listing.titles.codex.isEmpty {
+                next.titles.codex = listing.titles.codex
+                next.codexAt = listing.titles.codex.isEmpty ? nil : now
+            }
+            // What is too old to be believed is not kept.
+            let cutoff = now.addingTimeInterval(-AgentLaneStore.remoteTitleKeep)
+            for (id, read) in next.titleTimes where read < cutoff {
+                next.titles.claude[id] = nil
+                next.titleTimes[id] = nil
+            }
+            if let read = next.codexAt, read < cutoff { next.titles.codex = [:]; next.codexAt = nil }
+            return next
         }
     }
 
@@ -2623,6 +2668,16 @@ public final class AgentLaneStore: ObservableObject {
     static let remoteStatusMaxAge: TimeInterval = 120
     /// How often the other Macs are read again.
     static let remoteStatusInterval: TimeInterval = 30
+    /// How often one Mac is asked for titles, at most: its status is read twice
+    /// as often without them.
+    static let remoteTitleInterval: TimeInterval = 60
+    /// How old a title read may be and still be believed, and how long one is kept.
+    static let remoteTitleMaxAge: TimeInterval = 120
+    nonisolated static let remoteTitleKeep: TimeInterval = 300
+    /// When each Mac was last asked for titles, and where in the list of its
+    /// rows' sessions the next ask starts, so that every row gets a turn.
+    var lastTitleAsk: [String: Date] = [:]
+    var titleRotation: [String: Int] = [:]
     private var statusAsksGoing: Set<String> = []
     private var remoteStatusTimer: CadenceTimer?
 
@@ -2637,8 +2692,9 @@ public final class AgentLaneStore: ObservableObject {
         guard let config = configuration.hostSessions, let hosts = listingHosts else { return }
         for host in HostSessions.askedHosts(hosts) where host.name != hosts.selfName && statusAsksGoing.insert(host.name).inserted {
             let name = host.name
+            let titles = nextTitleRequest(for: name)
             Task { @MainActor [weak self] in
-                let listing = await HostSessions.list(host: name, config: config, statusOnly: true)
+                let listing = await HostSessions.list(host: name, config: config, statusOnly: true, titles: titles)
                 self?.receivedStatus(listing, from: name)
             }
         }
@@ -2646,13 +2702,43 @@ public final class AgentLaneStore: ObservableObject {
         apply(statusFeed?.records ?? [])
     }
 
+    /// The titles to ask one Mac for in this status ask: the full session ids of
+    /// the rows shown on it, a turn of at most ``HostSessions/TitleRequest/maximumIDs``
+    /// of them, and Codex's names when a row there needs them. Nil when the Mac was
+    /// asked less than ``remoteTitleInterval`` ago or no row needs a title. With more
+    /// rows than one turn takes, the next ask starts where this one stopped.
+    func nextTitleRequest(for host: String, now: Date = Date()) -> HostSessions.TitleRequest? {
+        if let last = lastTitleAsk[host], now.timeIntervalSince(last) < Self.remoteTitleInterval { return nil }
+        var ids = Set<String>()
+        var codex = false
+        for session in sessions.values where remoteStatusHost(for: session.lane) == host {
+            guard let record = session.record else { continue }
+            switch record.agent.lowercased() {
+            case "claude": if let id = record.sessionID, HostSessions.isValidSessionID(id) { ids.insert(id) }
+            case "codex": codex = true
+            default: break
+            }
+        }
+        let sorted = ids.sorted()
+        var turn: [String] = []
+        if !sorted.isEmpty {
+            let start = (titleRotation[host] ?? 0) % sorted.count
+            let count = min(HostSessions.TitleRequest.maximumIDs, sorted.count)
+            turn = (0..<count).map { sorted[(start + $0) % sorted.count] }
+            titleRotation[host] = (start + count) % sorted.count
+        }
+        let request = HostSessions.TitleRequest(claudeIDs: turn, codex: codex)
+        guard !request.isEmpty else { return nil }
+        lastTitleAsk[host] = now
+        return request
+    }
+
     /// Take one Mac's reading, nil when it did not answer. The last good
     /// reading is kept, and believed only until it is too old.
     func receivedStatus(_ listing: HostSessionListing?, from host: String, now: Date = Date()) {
         statusAsksGoing.remove(host)
         if let listing {
-            hostStatus[host] = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: now,
-                                                 titles: listing.titles)
+            hostStatus[host] = (hostStatus[host] ?? HostStatusReading(records: [], at: now)).updated(by: listing, at: now)
             unknownHosts.remove(host)
         } else if hostStatus[host] == nil {
             unknownHosts.insert(host)
@@ -2716,8 +2802,7 @@ public final class AgentLaneStore: ObservableObject {
         hostAsksGoing.remove(host)
         if let listing {
             if host != listingHosts?.selfName {
-                hostStatus[host] = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: Date(),
-                                                 titles: listing.titles)
+                hostStatus[host] = (hostStatus[host] ?? HostStatusReading(records: [], at: Date())).updated(by: listing, at: Date())
             }
             hostListings[host] = listing
             if host != listingHosts?.selfName, let ledger = listing.ledger { hostLedgers[host] = ledger }
@@ -3114,15 +3199,17 @@ public final class AgentLaneStore: ObservableObject {
         for (id, session) in sessions {
             guard let host = session.remoteStatus?.host, let reading = hostStatus[host],
                   now.timeIntervalSince(reading.at) <= Self.remoteStatusMaxAge,
-                  // One answer is one read, however often the rows are swept.
-                  remoteTitleReadAt[id] != reading.at,
                   // The record the row shows must be one that answer itself gave: this Mac's
                   // own record of a session with the same id is not what that Mac saw.
                   let record = session.record, reading.records.contains(record),
                   let sessionID = record.sessionID, !sessionID.isEmpty,
-                  let title = reading.titles.title(sessionID: sessionID, agent: record.agent) else { continue }
-            remoteTitleReadAt[id] = reading.at
-            adopt(sessionTitle: title, for: id)
+                  let read = reading.title(sessionID: sessionID, agent: record.agent),
+                  now.timeIntervalSince(read.at) <= Self.remoteTitleMaxAge,
+                  // One title read is one read, however often the rows are swept, and
+                  // a newer status answer that brought none does not make it a new one.
+                  remoteTitleReadAt[id] != read.at else { continue }
+            remoteTitleReadAt[id] = read.at
+            adopt(sessionTitle: read.title, for: id)
         }
     }
 

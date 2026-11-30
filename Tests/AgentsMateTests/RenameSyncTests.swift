@@ -128,6 +128,8 @@ final class RemoteTitleTests: XCTestCase {
     private let marks = HostSessions.Marks(nonce: "n0nce")
     private let sid = "6db6dcf2-295a-489f-ba55-67beb2d1de68"
 
+    private let other = "11111111-1111-4111-8111-111111111111"
+
     private func tempHome() throws -> URL {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("titles-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".local/state/agentsmate/lanes"), withIntermediateDirectories: true)
@@ -136,68 +138,98 @@ final class RemoteTitleTests: XCTestCase {
         return home
     }
 
-    private func run(home: URL) throws -> [String] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", HostSessions.titlesCommand]
-        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
-        let out = Pipe()
-        process.standardOutput = out
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+    /// Runs the real command in a temporary home and returns what it printed.
+    private func run(home: URL, ids: [String], codex: Bool = false) throws -> [String] {
+        let command = try XCTUnwrap(HostSessions.titlesCommand(.init(claudeIDs: ids, codex: codex)))
+        return try TitleScriptRunner.run(command, home: home).lines
     }
 
-    private func record(_ home: URL, name: String, agent: String = "claude", id: String, path: String) throws {
-        let json = #"{"agent":"\#(agent)","directory":"/work","event":"Stop","lane":"x","sessionID":"\#(id)","state":"done","transcriptPath":"\#(path)","updatedAt":"2026-01-01T00:00:00Z"}"#
-        try json.write(to: home.appendingPathComponent(".local/state/agentsmate/lanes/\(name).json"), atomically: true, encoding: .utf8)
+    private func transcript(_ home: URL, id: String, project: String = "-work", lines: [String]) throws -> URL {
+        let folder = home.appendingPathComponent(".claude/projects/\(project)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(id).jsonl")
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        return file
     }
 
-    func testTheHostsOwnFilesGiveTheTitleForExactlyThatSession() throws {
+    private let typed = [#"{"type":"custom-title","customTitle":"Typed name","sessionId":"s"}"#,
+                         #"{"type":"agent-name","agentName":"Typed name","sessionId":"s"}"#]
+
+    func testTheHostReadsTheFileOfExactlyTheSessionAskedFor() throws {
         let home = try tempHome()
-        let file = home.appendingPathComponent(".claude/projects/-work/\(sid).jsonl")
-        let lines = [
-            #"{"type":"custom-title","customTitle":"Typed name","sessionId":"s"}"#,
-            #"{"type":"agent-name","agentName":"Typed name","sessionId":"s"}"#,
-        ].joined(separator: "\n") + "\n"
-        try lines.write(to: file, atomically: true, encoding: .utf8)
-        try record(home, name: "a", id: sid, path: file.path)
-        // A record whose path is outside the projects folder, or climbs out of it, is never read.
-        try record(home, name: "b", id: "11111111-1111-1111-1111-111111111111", path: "/etc/passwd")
-        try record(home, name: "c", id: "22222222-2222-2222-2222-222222222222",
-                   path: home.path + "/.claude/projects/../../x/22222222-2222-2222-2222-222222222222.jsonl")
-        let output = try run(home: home)
-        let titles = HostSessions.parseTitles(output)
-        XCTAssertEqual(titles.claude, [sid: "Typed name"])
+        _ = try transcript(home, id: sid, lines: typed)
+        _ = try transcript(home, id: other, lines: [#"{"type":"custom-title","customTitle":"Not asked","sessionId":"s"}"#])
+        let titles = HostSessions.parseTitles(try run(home: home, ids: [sid]))
+        XCTAssertEqual(titles.claude, [sid: "Typed name"], "the other transcript was not asked for")
         XCTAssertEqual(titles.title(sessionID: sid, agent: "claude"), "Typed name")
         XCTAssertNil(titles.title(sessionID: sid, agent: "codex"), "another agent's table never answers")
     }
 
-    func testNothingInTheRemoteCommandComesFromARecordAndTheWholeScriptIsQuotedOnce() throws {
-        // The text sent to another Mac is this fixed script, quoted as one word; a session id,
-        // a path or a title read from a record or a file is only ever data the script prints.
+    func testNothingIsReadWithNoIdsAndTheStatusFilesAreNeverReadForTitles() throws {
+        let home = try tempHome()
+        _ = try transcript(home, id: sid, lines: typed)
+        let status = home.appendingPathComponent(".local/state/agentsmate/lanes/a.json")
+        try #"{"agent":"claude","sessionID":"\#(sid)","transcriptPath":"\#(home.path)/.claude/projects/-work/\#(sid).jsonl"}"#
+            .write(to: status, atomically: true, encoding: .utf8)
+        XCTAssertNil(HostSessions.titlesCommand(.init(claudeIDs: [], codex: false)), "no ids and no Codex row: nothing to run")
+        XCTAssertNil(HostSessions.titlesCommand(.init(claudeIDs: ["../../etc/passwd", "short", sid.uppercased() + "x"], codex: false)),
+                     "ids that are not whole session ids are dropped, and then nothing is asked")
+        let script = HostSessions.script(HostSessionsConfiguration(claude: "claude", tmux: "tmux"), marks: marks, statusOnly: true)
+        XCTAssertFalse(script.contains(marks.titles), "a status ask with no titles asked for has no titles section")
+    }
+
+    func testNoMatchSeveralMatchesAndALinkGiveNothing() throws {
+        let home = try tempHome()
+        XCTAssertTrue(HostSessions.parseTitles(try run(home: home, ids: [sid])).claude.isEmpty, "no file")
+        _ = try transcript(home, id: sid, project: "-one", lines: typed)
+        _ = try transcript(home, id: sid, project: "-two", lines: typed)
+        XCTAssertTrue(HostSessions.parseTitles(try run(home: home, ids: [sid])).claude.isEmpty, "two files for one id: not told which")
+        let linked = try tempHome()
+        let real = try transcript(linked, id: other, project: "-real", lines: typed)
+        try FileManager.default.createDirectory(at: linked.appendingPathComponent(".claude/projects/-link"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linked.appendingPathComponent(".claude/projects/-link/\(sid).jsonl"), withDestinationURL: real)
+        XCTAssertTrue(HostSessions.parseTitles(try run(home: linked, ids: [sid])).claude.isEmpty, "a link is not followed")
+    }
+
+    func testTheIdsAreCheckedDroppedOnceAndKeptToTheLimit() {
+        let ids = (0..<60).map { String(format: "%08x-0000-4000-8000-000000000000", $0) }
+        let request = HostSessions.TitleRequest(claudeIDs: [sid, "not an id", sid, "-r", "$(touch x)", sid.uppercased()] + ids, codex: false)
+        XCTAssertEqual(request.claudeIDs.first, sid)
+        XCTAssertEqual(request.claudeIDs.count, HostSessions.TitleRequest.maximumIDs)
+        XCTAssertEqual(Set(request.claudeIDs).count, request.claudeIDs.count, "no repeats")
+        XCTAssertTrue(request.claudeIDs.allSatisfy(HostSessions.isValidSessionID))
+        XCTAssertTrue(HostSessions.isValidSessionID(sid.uppercased()), "hex digits in either case")
+        XCTAssertFalse(HostSessions.isValidSessionID("6db6dcf2-295a-489f-ba55-67beb2d1de6"), "one digit short")
+        XCTAssertFalse(HostSessions.isValidSessionID(sid + "\n"))
+    }
+
+    func testTheCommandSurvivesBeingQuotedForBothShellsAndGivesBackTheSameText() throws {
+        // The text sent to another Mac is a fixed script plus ids that passed the check, quoted as one
+        // word for the login shell and again for the `sh` inside it.
+        let request = HostSessions.TitleRequest(claudeIDs: [sid, other], codex: true)
+        let command = try XCTUnwrap(HostSessions.titlesCommand(request))
         let config = HostSessionsConfiguration(claude: "/opt/it's here/claude", tmux: "/opt/tmux")
-        let script = HostSessions.script(config, marks: marks, statusOnly: true)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "printf '%s' " + ShellQuote.quote(HostSessions.titlesCommand)]
-        let out = Pipe()
-        process.standardOutput = out
-        try process.run()
-        let echoed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        XCTAssertEqual(echoed, HostSessions.titlesCommand, "the snippet survives quoting byte for byte")
-        XCTAssertTrue(script.contains(ShellQuote.quote(HostSessions.titlesCommand)))
+        let script = HostSessions.script(config, marks: marks, statusOnly: true, titles: request)
+        XCTAssertTrue(script.contains(ShellQuote.quote(command)))
+        for outer in ["/bin/sh", "/bin/zsh"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: outer)
+            process.arguments = ["-c", "printf '%s' " + ShellQuote.quote(command)]
+            let out = Pipe()
+            process.standardOutput = out
+            try process.run()
+            let echoed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(echoed, command, "\(outer): the command survives quoting byte for byte")
+        }
+        XCTAssertTrue(command.contains("'\(sid)'") && command.contains("'\(other)'"), "each id is a quoted word of its own")
     }
 
     func testATitleClaudeGeneratedIsNotReadAsOnePersonGave() throws {
         let home = try tempHome()
-        let file = home.appendingPathComponent(".claude/projects/-work/\(sid).jsonl")
-        try [#"{"type":"ai-title","aiTitle":"Generated","sessionId":"s"}"#,
-             #"{"type":"agent-name","agentName":"Generated","sessionId":"s"}"#].joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
-        try record(home, name: "a", id: sid, path: file.path)
-        XCTAssertTrue(HostSessions.parseTitles(try run(home: home)).claude.isEmpty)
+        _ = try transcript(home, id: sid, lines: [#"{"type":"ai-title","aiTitle":"Generated","sessionId":"s"}"#,
+                                                  #"{"type":"agent-name","agentName":"Generated","sessionId":"s"}"#])
+        XCTAssertTrue(HostSessions.parseTitles(try run(home: home, ids: [sid])).claude.isEmpty)
     }
 
     func testAnAgentNameWhoseGeneratedTitleLineWasCutOffByTheHostsTailIsNotTaken() {
@@ -208,14 +240,30 @@ final class RemoteTitleTests: XCTestCase {
         XCTAssertEqual(HostSessions.parseTitles(["@claude \(sid)"] + lines).claude, [sid: "Typed"])
     }
 
-    func testCodexNamesComeFromTheIndexAndAMissingOneIsNotKnown() throws {
+    func testOnlyTheLastTitleLinesOfTheLastQuarterMegabyteAreReadAndLongLinesAreCut() throws {
+        let home = try tempHome()
+        let old = #"{"type":"custom-title","customTitle":"Too old","sessionId":"s"}"#
+        let filler = String(repeating: #"{"type":"queue-operation","pad":"x"}"# + "\n", count: 9_000)
+        let long = #"{"type":"custom-title","customTitle":""# + String(repeating: "L", count: 3_000) + #"","sessionId":"s"}"#
+        let file = home.appendingPathComponent(".claude/projects/-work/\(sid).jsonl")
+        try (old + "\n" + filler + long + "\n").write(to: file, atomically: true, encoding: .utf8)
+        let output = try run(home: home, ids: [sid])
+        XCTAssertFalse(output.contains { $0.contains("Too old") }, "a title before the last 256 KB is not read")
+        XCTAssertTrue(output.allSatisfy { $0.count <= 1000 }, "every line is cut")
+    }
+
+    func testCodexNamesComeFromTheIndexOnlyWhenAskedAndAMissingOneIsNotKnown() throws {
         let home = try tempHome()
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
         try [#"{"id":"t1","thread_name":"First","updated_at":"x"}"#, #"{"id":"t1","thread_name":"Second","updated_at":"y"}"#]
             .joined(separator: "\n").write(to: home.appendingPathComponent(".codex/session_index.jsonl"), atomically: true, encoding: .utf8)
-        let titles = HostSessions.parseTitles(try run(home: home))
-        XCTAssertEqual(titles.title(sessionID: "t1", agent: "codex"), "Second")
-        XCTAssertNil(titles.title(sessionID: "t2", agent: "codex"))
+        _ = try transcript(home, id: sid, lines: typed)
+        let off = HostSessions.parseTitles(try run(home: home, ids: [sid], codex: false))
+        XCTAssertTrue(off.codex.isEmpty, "Codex's index is not read when no Codex row needs it")
+        let on = HostSessions.parseTitles(try run(home: home, ids: [], codex: true))
+        XCTAssertEqual(on.title(sessionID: "t1", agent: "codex"), "Second")
+        XCTAssertNil(on.title(sessionID: "t2", agent: "codex"))
+        XCTAssertTrue(on.claude.isEmpty, "and no Claude id asked, none read")
     }
 
     func testTheAnswerCarriesTitlesAndAnOlderAnswerWithoutThemStillReads() throws {
@@ -263,3 +311,32 @@ final class RemoteTitleTests: XCTestCase {
 }
 
 private enum HostSessionsTitleAge { static let tooOld: TimeInterval = 120 }
+
+/// Runs a titles command through `/bin/sh` in a temporary home, with a folder of counting stand-ins as the whole PATH:
+/// the only commands it can start are the ones with a stand-in, and each start is written to a log.
+enum TitleScriptRunner {
+    static func run(_ command: String, home: URL, tools: [String] = ["tail", "awk"]) throws -> (lines: [String], processes: [String]) {
+        let bin = home.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let log = home.appendingPathComponent("started.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        for tool in tools {
+            let real = ["/usr/bin/\(tool)", "/bin/\(tool)"].first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/\(tool)"
+            let wrapper = bin.appendingPathComponent(tool)
+            try "#!/bin/sh\necho \(tool) >> \"$STARTED_LOG\"\nexec \(real) \"$@\"\n".write(to: wrapper, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.environment = ["HOME": home.path, "PATH": bin.path, "STARTED_LOG": log.path]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let started = (try? String(contentsOf: log, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+        return (String(decoding: data, as: UTF8.self).components(separatedBy: "\n"), started)
+    }
+}

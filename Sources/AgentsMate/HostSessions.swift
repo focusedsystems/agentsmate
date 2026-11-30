@@ -70,6 +70,10 @@ public struct HostSessionListing: Equatable, Sendable {
     /// The titles that host's agents give their sessions, read in the same ask.
     /// Empty from a host that sent none.
     public var titles = RemoteTitles()
+    /// The Claude session ids this answer was asked the titles of, and whether
+    /// Codex's names were asked: what a title read covers, as against nothing asked.
+    public var titlesAskedFor: [String] = []
+    public var codexTitlesAsked = false
 
     public init(claude: [LaneStatus] = [], tmux: [String] = [], bindings: [String: String] = [:],
                 bindingsKnown: Bool = true, records: [LaneStatus] = []) {
@@ -154,28 +158,65 @@ enum HostSessions {
     static let recordsCommand = #"d="${AGENTSMATE_STATUS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate/lanes}"; "# +
         #"for f in "$d"/*.json; do [ -f "$f" ] && { tr -d '\n' < "$f"; echo; }; done"#
 
+    /// The sessions whose titles one ask wants: full Claude session ids of the rows
+    /// shown on that host, and whether any Codex row needs the name index. Anything
+    /// that is not a whole session id is dropped, repeats are dropped, and no more
+    /// than ``maximumIDs`` are kept.
+    struct TitleRequest: Equatable, Sendable {
+        static let maximumIDs = 40
+        let claudeIDs: [String]
+        let codex: Bool
+
+        init(claudeIDs: [String], codex: Bool = false) {
+            var seen = Set<String>()
+            self.claudeIDs = claudeIDs.filter { HostSessions.isValidSessionID($0) && seen.insert($0).inserted }
+                .prefix(Self.maximumIDs).map { $0 }
+            self.codex = codex
+        }
+
+        var isEmpty: Bool { claudeIDs.isEmpty && !codex }
+    }
+
+    /// A whole Claude session id: five groups of hex digits, as a UUID is written.
+    static func isValidSessionID(_ id: String) -> Bool {
+        let groups = id.split(separator: "-", omittingEmptySubsequences: false)
+        guard groups.map(\.count) == [8, 4, 4, 4, 12] else { return false }
+        return groups.allSatisfy { $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isHexDigit) }
+    }
+
     /// The `sh` command that prints, read-only and bounded, what the agents on
-    /// this host call the sessions the status files name: for each Claude
-    /// session whose file is under `~/.claude/projects/` and is named for the
-    /// session, the last few title lines of the file's final 256 KB, and the
-    /// last 300 lines of Codex's name index. At most 60 status files are
-    /// read, and every line is cut to 1000 characters.
-    static let titlesCommand = #"d="${AGENTSMATE_STATUS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate/lanes}"; n=0; "# +
-        #"for f in "$d"/*.json; do [ -f "$f" ] || continue; n=$((n+1)); [ "$n" -gt 60 ] && break; "# +
-        #"r=$(tr -d '\n' < "$f" | head -c 20000); "# +
-        #"id=$(printf '%s' "$r" | sed -n 's/.*"sessionID" *: *"\([A-Za-z0-9-]*\)".*/\1/p'); "# +
-        #"ag=$(printf '%s' "$r" | sed -n 's/.*"agent" *: *"\([a-z]*\)".*/\1/p'); "# +
-        #"t=$(printf '%s' "$r" | sed -n 's/.*"transcriptPath" *: *"\([^"]*\)".*/\1/p'); "# +
-        #"[ "$ag" = claude ] && [ -n "$id" ] || continue; "# +
-        #"case "$t" in *..*) continue;; "$HOME"/.claude/projects/*/"$id".jsonl) ;; *) continue;; esac; "# +
-        #"[ -f "$t" ] || continue; echo "@claude $id"; "# +
-        #"tail -c 262144 "$t" 2>/dev/null | grep -a -E '"type": *"(custom-title|agent-name|ai-title)"' | tail -n 6 | cut -c1-1000; done; "# +
-        #"x="$HOME/.codex/session_index.jsonl"; [ -f "$x" ] && { echo "@codex"; tail -n 300 "$x" 2>/dev/null | cut -c1-1000; }; true"#
+    /// this host call the sessions asked about, and nothing else: for each
+    /// Claude session id given, the one file `~/.claude/projects/*/<id>.jsonl`
+    /// (none, or more than one, or a link, gives nothing) with the last few title
+    /// lines of its final 256 KB, and for Codex the last 300 lines of its name
+    /// index. No status file is read, no path is taken from one, and every line is
+    /// cut to 1000 characters. Each session found costs two processes (`tail` and
+    /// `awk`); one not found costs none. Nil when nothing is asked.
+    static func titlesCommand(_ request: TitleRequest) -> String? {
+        guard !request.isEmpty else { return nil }
+        var parts: [String] = []
+        if !request.claudeIDs.isEmpty {
+            let ids = request.claudeIDs.map { ShellQuote.quote($0) }.joined(separator: " ")
+            parts.append("for id in " + ids + #"; do set -- "$HOME"/.claude/projects/*/"$id".jsonl; "# +
+                #"[ $# -eq 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || continue; echo "@claude $id"; "# +
+                #"tail -c 262144 "$1" 2>/dev/null | LC_ALL=C awk '"# + titleAwkProgram + #"'; done"#)
+        }
+        if request.codex {
+            parts.append(#"x="$HOME/.codex/session_index.jsonl"; [ -f "$x" ] && { echo "@codex"; "# +
+                #"tail -n 300 "$x" 2>/dev/null | LC_ALL=C awk '{ print substr($0, 1, 1000) }'; }"#)
+        }
+        return (parts + ["true"]).joined(separator: "; ")
+    }
+
+    /// Keeps the last six title lines, each cut to 1000 characters.
+    static let titleAwkProgram = #"/"type": *"(custom-title|agent-name|ai-title)"/ { l[n++ % 6] = substr($0, 1, 1000) } "# +
+        #"END { s = (n > 6) ? n - 6 : 0; for (i = s; i < n; i++) print l[i % 6] }"#
 
     /// With `statusOnly`, the lighter ask that keeps remote status current:
     /// Claude's session list, the tmux names and the status files, without
     /// running the bindings command.
-    static func script(_ config: HostSessionsConfiguration, marks: Marks, statusOnly: Bool = false) -> String {
+    static func script(_ config: HostSessionsConfiguration, marks: Marks, statusOnly: Bool = false,
+                       titles: TitleRequest? = nil) -> String {
         var lines = [ShellQuote.quote(config.claude) + " agents --json 2>/dev/null",
                      "echo; echo " + ShellQuote.quote(marks.tmux),
                      ShellQuote.quote(config.tmux) + " list-sessions -F '#{session_name}' 2>/dev/null",
@@ -189,8 +230,10 @@ enum HostSessions {
         }
         lines.append("echo; echo " + ShellQuote.quote(marks.records))
         lines.append("/bin/sh -c " + ShellQuote.quote(recordsCommand) + " 2>/dev/null")
-        lines.append("echo; echo " + ShellQuote.quote(marks.titles))
-        lines.append("/bin/sh -c " + ShellQuote.quote(titlesCommand) + " 2>/dev/null")
+        if let titles, let command = titlesCommand(titles) {
+            lines.append("echo; echo " + ShellQuote.quote(marks.titles))
+            lines.append("/bin/sh -c " + ShellQuote.quote(command) + " 2>/dev/null")
+        }
         if !statusOnly {
             lines.append("echo; echo " + ShellQuote.quote(marks.ledger))
             lines.append("/bin/sh -c " + ShellQuote.quote(SessionLedger.listingCommand) + " 2>/dev/null")
@@ -204,8 +247,8 @@ enum HostSessions {
     /// here when `host` is nil, else the same over ssh in batch mode. Nil
     /// for a host name ssh cannot be handed safely.
     static func command(host: String?, config: HostSessionsConfiguration, marks: Marks = Marks(),
-                        statusOnly: Bool = false) -> (executable: String, arguments: [String])? {
-        let script = script(config, marks: marks, statusOnly: statusOnly)
+                        statusOnly: Bool = false, titles: TitleRequest? = nil) -> (executable: String, arguments: [String])? {
+        let script = script(config, marks: marks, statusOnly: statusOnly, titles: titles)
         guard let host else { return (config.shell, ["-lc", script]) }
         guard AgentHosts.isValidName(host) else { return nil }
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(script)
@@ -305,9 +348,10 @@ enum HostSessions {
 
     /// Ask one host. Nil means unknown: ssh failed, timed out, or the
     /// output did not reach the end mark.
-    static func list(host: String?, config: HostSessionsConfiguration, statusOnly: Bool = false) async -> HostSessionListing? {
+    static func list(host: String?, config: HostSessionsConfiguration, statusOnly: Bool = false,
+                     titles: TitleRequest? = nil) async -> HostSessionListing? {
         let marks = Marks()
-        guard let command = command(host: host, config: config, marks: marks, statusOnly: statusOnly) else { return nil }
+        guard let command = command(host: host, config: config, marks: marks, statusOnly: statusOnly, titles: titles) else { return nil }
         let timeout = statusOnly ? min(config.timeout, 10) : config.timeout
         return await Task.detached(priority: .utility) { () -> HostSessionListing? in
             let process = Process()
@@ -323,8 +367,24 @@ enum HostSessions {
             guard let data = BoundedProcessOutput.read(process, from: stdout, limit: HostSessions.maximumAnswer, timeout: timeout) else {
                 return nil
             }
-            return parse(String(decoding: data, as: UTF8.self), marks: marks)
+            guard let listing = parse(String(decoding: data, as: UTF8.self), marks: marks) else { return nil }
+            return restrict(listing, to: titles)
         }.value
+    }
+
+    /// A host's answer is untrusted: its titles are believed only for what was asked.
+    static func restrict(_ listing: HostSessionListing, to request: TitleRequest?) -> HostSessionListing {
+        var listing = listing
+        guard let request, !request.isEmpty else {
+            listing.titles = RemoteTitles()
+            return listing
+        }
+        let asked = Set(request.claudeIDs)
+        listing.titles.claude = listing.titles.claude.filter { asked.contains($0.key) }
+        if !request.codex { listing.titles.codex = [:] }
+        listing.titlesAskedFor = request.claudeIDs
+        listing.codexTitlesAsked = request.codex
+        return listing
     }
 
     /// The most a host's answer may be.
