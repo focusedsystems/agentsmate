@@ -3116,7 +3116,10 @@ public final class AgentLaneStore: ObservableObject {
                   now.timeIntervalSince(reading.at) <= Self.remoteStatusMaxAge,
                   // One answer is one read, however often the rows are swept.
                   remoteTitleReadAt[id] != reading.at,
-                  let record = session.record, let sessionID = record.sessionID, !sessionID.isEmpty,
+                  // The record the row shows must be one that answer itself gave: this Mac's
+                  // own record of a session with the same id is not what that Mac saw.
+                  let record = session.record, reading.records.contains(record),
+                  let sessionID = record.sessionID, !sessionID.isEmpty,
                   let title = reading.titles.title(sessionID: sessionID, agent: record.agent) else { continue }
             remoteTitleReadAt[id] = reading.at
             adopt(sessionTitle: title, for: id)

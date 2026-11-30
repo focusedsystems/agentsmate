@@ -242,6 +242,7 @@ final class RemoteTitleTests: XCTestCase {
         var listing = HostSessionListing()
         listing.titles = RemoteTitles(claude: [sid: "Renamed there", "other-session": "Not mine"])
         let record = LaneStatus(agent: "claude", state: .done, lane: "x", directory: "/work", sessionID: sid, event: "Stop")
+        listing.records = [record]
         let now = Date()
         store.receivedStatus(listing, from: "other-mac", now: now)
         let session = try XCTUnwrap(store.sessions["a"])
