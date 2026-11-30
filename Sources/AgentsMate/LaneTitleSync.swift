@@ -28,6 +28,23 @@ struct LaneTitleSync: Equatable {
     private var learnFirst = false
     /// The title read once since then, waiting for the same one a second time.
     private var learning: String?
+    /// How long after a rename of this Mac was typed, or its background run ended, the
+    /// agent may still report it: the wait for it to show, the two minutes a title read
+    /// from another Mac may be old, and a little time for the next check.
+    static let lateTitleWindow: TimeInterval = awaitingWindow + 120 + 30
+    /// The most names remembered at once.
+    static let maximumIgnored = 4
+    /// A rename of this Mac that was on its way when a newer name came from another Mac.
+    /// The agent reporting it later is not a change to follow. `until` is nil while a
+    /// background run that sends it is still going.
+    private struct Ignored: Equatable {
+        var name: String
+        var until: Date?
+    }
+    private var ignoring: [Ignored] = []
+    var ignoredCount: Int { ignoring.count }
+    /// When each remembered name stops being ignored; nil while its run is going.
+    var ignoredEnds: [Date?] { ignoring.map(\.until) }
 
     init(acknowledged: String? = nil, pending: String? = nil) {
         self.acknowledged = acknowledged
@@ -48,6 +65,7 @@ struct LaneTitleSync: Equatable {
 
     /// The person named the row.
     mutating func rowRenamed(to name: String) {
+        ignoring = []
         learnFirst = false
         learning = nil
         pending = name
@@ -58,8 +76,20 @@ struct LaneTitleSync: Equatable {
     /// Another Mac gave the row this name. What the agent's title says now
     /// (or, when it is not read yet, the first it says) is what that Mac saw
     /// or older, so it never becomes the row's name; only a later change does.
-    /// A rename waiting here is dropped for the newer name.
-    mutating func nameSetElsewhere(sessionTitle: String?) {
+    /// A rename waiting here is dropped for the newer name. One that was typed, or that
+    /// a background run is sending (`sending`), is remembered as a late title to ignore
+    /// for ``lateTitleWindow``, so the agent reporting it later does not bring it back.
+    mutating func nameSetElsewhere(sessionTitle: String?, newName: String? = nil, sending: String? = nil, now: Date = Date()) {
+        ignoring.removeAll { $0.until.map { now >= $0 } ?? false }
+        func remember(_ name: String, until: Date?) {
+            guard !Self.same(name, newName), until.map({ now < $0 }) ?? true else { return }
+            ignoring.removeAll { Self.same($0.name, name) }
+            ignoring.append(Ignored(name: name, until: until))
+        }
+        if let waiting = awaiting { remember(waiting.name, until: waiting.until.addingTimeInterval(Self.lateTitleWindow - Self.awaitingWindow)) }
+        if let sending { remember(sending, until: nil) }
+        ignoring.removeAll { Self.same($0.name, newName) }
+        if ignoring.count > Self.maximumIgnored { ignoring.removeFirst(ignoring.count - Self.maximumIgnored) }
         learning = nil
         pending = nil
         awaiting = nil
@@ -69,10 +99,19 @@ struct LaneTitleSync: Equatable {
         learnFirst = clean == nil
     }
 
+    /// The background run that was sending `name` has ended: its late title is ignored
+    /// for ``lateTitleWindow`` from now.
+    mutating func sendEnded(name: String, now: Date = Date()) {
+        for index in ignoring.indices where ignoring[index].until == nil && Self.same(ignoring[index].name, name) {
+            ignoring[index].until = now.addingTimeInterval(Self.lateTitleWindow)
+        }
+    }
+
     /// The row now shows another session, so nothing queued or settled
     /// about the old one applies: a rename the person made for it is never
     /// typed into this one, and this one's title is read afresh.
     mutating func sessionChanged() {
+        ignoring = []
         learnFirst = false
         learning = nil
         pending = nil
@@ -85,6 +124,7 @@ struct LaneTitleSync: Equatable {
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
     mutating func rowReset(sessionTitle: String?) {
+        ignoring = []
         pending = nil
         awaiting = nil
         candidate = nil
@@ -112,8 +152,12 @@ struct LaneTitleSync: Equatable {
     /// typed again.
     mutating func observe(title: String?, rowName: String?, now: Date = Date()) -> String? {
         if let waiting = awaiting, now >= waiting.until { awaiting = nil }
+        ignoring.removeAll { $0.until.map { now >= $0 } ?? false }
         let clean = title.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
         guard let clean else { candidate = nil; learning = nil; return nil }
+        // A late report of a rename this Mac sent is already seen: it is not a change, it
+        // is not the first title to learn, and it counts toward no read of another title.
+        if ignoring.contains(where: { Self.same($0.name, clean) }) { return nil }
         if learnFirst {
             // What the session says now is what that Mac saw or older: settled once
             // the same title has been read twice in a row, and never the row's name.

@@ -1502,10 +1502,15 @@ public final class AgentLaneStore: ObservableObject {
     /// Take the name another Mac gave a row, with the time it was given. What
     /// the agent's session says now is settled, not a newer change: the row
     /// follows only what the session changes after this.
-    private func takeName(_ entry: SharedLaneList.Lane) {
+    func takeName(_ entry: SharedLaneList.Lane) {
         setName(entry.id, to: entry.title, at: entry.titleUpdated)
         guard let session = sessions[entry.id] else { return }
-        session.titleSync.nameSetElsewhere(sessionTitle: session.sessionTitle)
+        // A rename of this Mac that is typed, or that a background run is sending now, may
+        // still be reported by the agent: it is not a newer change than the one just taken.
+        let sending = headlessRuns[entry.id].flatMap { run in
+            run.active && run.runKey == session.runKey && run.binding == session.renameBinding ? run.name : nil
+        }
+        session.titleSync.nameSetElsewhere(sessionTitle: session.sessionTitle, newName: entry.title, sending: sending)
         session.showRenameNotice(nil)
         saveTitleSync(entry.id)
     }
@@ -3090,6 +3095,7 @@ public final class AgentLaneStore: ObservableObject {
         var token: UUID
         var runKey: UUID
         var binding: Int
+        var name: String
         var until: Date
         var active: Bool
     }
@@ -3139,7 +3145,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], let launch = headlessRenameLaunch(for: session) else { return false }
         if let run = headlessRuns[id], run.active || (run.runKey == session.runKey && run.until > Date()) { return true }
         let token = UUID()
-        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding,
+        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding, name: name,
                                            until: .distantFuture, active: true)
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "AGENTSMATE_LANE")
@@ -3157,10 +3163,13 @@ public final class AgentLaneStore: ObservableObject {
                 let own = self.headlessRuns[id]?.token == token
                 if own, let current = self.headlessRuns[id] {
                     let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
+                    // Only the run that was sending a name ends the wait to see it reported late,
+                    // and only for the session it was started for.
+                    if sameSession { self.sessions[id]?.titleSync.sendEnded(name: current.name) }
                     if renamed || !sameSession {
                         self.headlessRuns[id] = nil
                     } else {
-                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding,
+                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding, name: current.name,
                                                             until: Date().addingTimeInterval(Self.headlessRetryDelay), active: false)
                     }
                 }
