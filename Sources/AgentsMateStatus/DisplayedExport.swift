@@ -10,7 +10,7 @@ import Foundation
 /// {"schema_version": 1,
 ///  "app": {"bundle_id": "com.example.app", "version": "1.2", "build": "34", "agentsmate_commit": null},
 ///  "written_at": "…Z", "last_discovery_finished_at": "…Z",
-///  "filter": {"show": "active", "statuses": [], "search": null, "sidebar_search": null},
+///  "filter": {"show": "all", "statuses": [], "search": null, "sidebar_search": null},
 ///  "counts": {"needs_you": 1, "working": 2, "idle_or_done": 3},
 ///  "rows": [{"section": "Heading", "title": "…", "lane_id": "…", "backend": "tmux", "agent": "claude",
 ///            "session_id": null, "attached_session_id": null, "session_name": "lane-a", "host": "host-a", "folder": "/path",

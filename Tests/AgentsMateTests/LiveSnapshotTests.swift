@@ -407,3 +407,122 @@ final class CodexBackendAppSeesBothKindsTests: XCTestCase {
                        ["app.claude-bg", "app.claude-bg"])
     }
 }
+
+@MainActor
+final class AllAgentsAllColumnsTests: XCTestCase {
+    private let sections: [AgentHomeSection] = [.needsYou, .working, .recent, .notRunning]
+
+    private func lane(_ id: String, tmux: String? = nil) -> AgentLane {
+        var lane = AgentLane(id: id, title: id, directory: URL(fileURLWithPath: "/work/repo"), backendID: "shell")
+        lane.sessionName = tmux
+        return lane
+    }
+
+    private func makeStore(defaults: UserDefaults = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!,
+                           opensActiveOnly: Bool = true, lanes: Bool = true) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: opensActiveOnly)
+        config.showsHome = true
+        let store = AgentLaneStore(configuration: config, backends: [CommandLaneBackend.shell], statusFeed: nil,
+                                   defaults: defaults)
+        guard lanes else { return store }
+        store.sync(lanes: [lane("one"), lane("two"), lane("three")])
+        store.sessions["one"]?.liveHint = LiveSessionHint(state: .working, host: nil, seen: Date())
+        store.sessions["two"]?.liveHint = LiveSessionHint(state: .needsYou, host: nil, seen: Date())
+        return store
+    }
+
+    private func ids(_ columns: [(section: AgentHomeSection, items: [AgentHomeItem])]) -> [AgentHomeSection: [String]] {
+        Dictionary(uniqueKeysWithValues: columns.map { ($0.section, $0.items.map(\.id).sorted()) })
+    }
+
+    private func sidebarIDs(_ store: AgentLaneStore) -> [String] {
+        AgentLaneSidebar<EmptyView>.visibleLanes(store: store, query: "", filters: store.activeStatusFilters).map(\.id).sorted()
+    }
+
+    private func homeIDs(_ store: AgentLaneStore) -> [String] {
+        AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters).flatMap(\.items).map(\.id).sorted()
+    }
+
+    func testHomeIgnoresActiveWhetherSavedSetAtLaunchOrChosen() {
+        // Saved before the store starts, with launch not turning it on.
+        let saved = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!
+        saved.set(true, forKey: AgentsModeKeys(prefix: "agentsmate.").filterOpen)
+        let a = makeStore(defaults: saved, opensActiveOnly: false)
+        // Set by the launch default.
+        let b = makeStore(opensActiveOnly: true)
+        // Chosen in the sidebar afterwards.
+        let c = makeStore(opensActiveOnly: false)
+        c.defaults.set(true, forKey: c.keys.filterOpen)
+        for store in [a, b, c] {
+            XCTAssertEqual(store.activeStatusFilters, [.active])
+            XCTAssertEqual(AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters).map(\.section),
+                           sections)
+            XCTAssertEqual(homeIDs(store), ["one", "three", "two"], "Home shows the stopped lane")
+            XCTAssertFalse(sidebarIDs(store).contains("three"), "the sidebar still hides it")
+            XCTAssertEqual(ids(AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters))[.notRunning],
+                           ["three"])
+        }
+    }
+
+    func testAnotherFilterStillWorksInHomeWithActiveOn() {
+        let store = makeStore(opensActiveOnly: true)
+        store.defaults.set(true, forKey: store.keys.filterWaiting)
+        XCTAssertEqual(store.activeStatusFilters, [.active, .needsYou])
+        XCTAssertEqual(homeIDs(store), ["two"])
+        XCTAssertEqual(AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters).map(\.section), sections)
+        XCTAssertEqual(sidebarIDs(store), ["two"])
+    }
+
+    func testShowAllLeavesActiveOn() {
+        let all: Set<LaneStatusFilter> = [.active, .running, .needsYou, .idle, .unread, .pinned]
+        XCTAssertEqual(AgentHomeView.homeFilters(all), [.running, .needsYou, .idle, .unread, .pinned])
+        XCTAssertEqual(AgentHomeView.filtersLeftAfterShowAll(all), [.active])
+        XCTAssertEqual(AgentHomeView.filtersLeftAfterShowAll([.running]), [])
+        XCTAssertEqual(AgentHomeView.filtersLeftAfterShowAll([]), [])
+    }
+
+    func testTheNoticeAboveTheColumns() {
+        XCTAssertEqual(AgentHomeView.notice(laneCount: 0, isFiltering: false, allColumnsEmpty: true), .noLanes)
+        XCTAssertEqual(AgentHomeView.notice(laneCount: 0, isFiltering: true, allColumnsEmpty: true), .noLanes)
+        XCTAssertEqual(AgentHomeView.notice(laneCount: 3, isFiltering: true, allColumnsEmpty: true), .noMatches)
+        XCTAssertEqual(AgentHomeView.notice(laneCount: 3, isFiltering: true, allColumnsEmpty: false), .none)
+        XCTAssertEqual(AgentHomeView.notice(laneCount: 3, isFiltering: false, allColumnsEmpty: true), .none)
+    }
+
+    func testEveryColumnStaysWithNoLanes() {
+        let store = makeStore(lanes: false)
+        let columns = AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters)
+        XCTAssertEqual(columns.map(\.section), sections)
+        XCTAssertTrue(columns.allSatisfy(\.items.isEmpty))
+        XCTAssertEqual(AgentHomeView.notice(laneCount: store.homeSessions.count, isFiltering: false,
+                                            allColumnsEmpty: columns.allSatisfy(\.items.isEmpty)), .noLanes)
+    }
+
+    func testSearchAndChipsNarrowTheCardsButKeepEveryColumn() {
+        let store = makeStore(opensActiveOnly: false)
+        let searched = AgentHomeView.columns(store: store, query: "one", filters: [])
+        XCTAssertEqual(searched.map(\.section), sections)
+        XCTAssertEqual(searched.flatMap(\.items).map(\.id), ["one"])
+        let nothing = AgentHomeView.columns(store: store, query: "no such lane", filters: [])
+        XCTAssertEqual(nothing.map(\.section), sections)
+        XCTAssertTrue(nothing.allSatisfy(\.items.isEmpty))
+        let needsYou = AgentHomeView.columns(store: store, query: "", filters: [.needsYou])
+        XCTAssertEqual(needsYou.map(\.section), sections)
+        XCTAssertEqual(needsYou.flatMap(\.items).map(\.id), ["two"])
+    }
+
+    func testTheExportKeepsTheSidebarsFiltersAndHomeIgnoresActive() {
+        let store = makeStore(opensActiveOnly: true)
+        let export = store.displayedExport()
+        XCTAssertEqual(export.filter.show, "all")
+        XCTAssertEqual(export.filter.statuses, ["active"])
+        XCTAssertFalse(export.rows.map(\.laneID).contains("three"), "the sidebar rows still use Active")
+        XCTAssertEqual(export.allAgents.map(\.laneID).sorted(), ["one", "three", "two"], "the cards ignore it")
+        XCTAssertEqual(export.allAgents.first { $0.laneID == "three" }?.column, "not_running")
+        store.defaults.set(true, forKey: store.keys.filterWaiting)
+        let both = store.displayedExport()
+        XCTAssertEqual(Set(both.filter.statuses), ["active", "needs_you"])
+        XCTAssertEqual(both.allAgents.map(\.laneID), ["two"])
+    }
+}

@@ -37,7 +37,7 @@ ISO 8601 UTC.
 
 - `app`: the bundle id, version and build, and the AgentsMate commit when the app says it.
 - `last_discovery_finished_at`: when the last sweep for sessions came back; null before the first.
-- `filter.show`: `active` (only running sessions) or `all`. `filter.statuses` lists the chips that are on: `active`, `running`, `needs_you`, `idle`, `unread`. `filter.search` is All Agents' search text and `filter.sidebar_search` the sidebar's.
+- `filter.show` describes All Agents and is always `all`: it shows every lane, stopped ones included. `filter.statuses` lists the sidebar's chips that are on: `active`, `running`, `needs_you`, `idle`, `unread`. The sidebar `rows` follow all of them. The `all_agents` cards follow all of them except `active`, which All Agents ignores, so a card can appear for a lane whose row is hidden by Active. `filter.search` is All Agents' search text and `filter.sidebar_search` the sidebar's.
 - `counts`: the All Agents header badges, over every lane before search and chips.
 - `rows`: the sidebar's rows in sidebar order, Pinned first and Detached last.
 - `all_agents`: the cards All Agents shows, column by column, with the same fields.
