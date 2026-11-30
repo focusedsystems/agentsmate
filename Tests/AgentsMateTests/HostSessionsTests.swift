@@ -4,14 +4,14 @@ import AgentsMateStatus
 
 final class HostSessionsParseTests: XCTestCase {
     private let agents = """
-    [{"id":"7724e818","sessionId":"7724e818-aaaa","name":"Business","cwd":"/w/business","kind":"background","state":"working"},
-     {"id":"ef28618f","sessionId":"3309095f-bbbb","name":"Business notes","cwd":"/w/business","kind":"background","state":"done"},
-     {"pid":1,"sessionId":"cccc","name":"hand run","cwd":"/w/business","kind":"interactive","status":"busy"}]
+    [{"id":"7724e818","sessionId":"7724e818-aaaa","name":"Marble","cwd":"/w/marble","kind":"background","state":"working"},
+     {"id":"ef28618f","sessionId":"3309095f-bbbb","name":"Marble notes","cwd":"/w/marble","kind":"background","state":"done"},
+     {"pid":1,"sessionId":"cccc","name":"hand run","cwd":"/w/marble","kind":"interactive","status":"busy"}]
     """
 
     private let marks = HostSessions.Marks(nonce: "n0nce")
 
-    private func output(bindings: String = "Business\t7724e818\nbad line\nOther\t-x\n", status: Int = 0,
+    private func output(bindings: String = "Marble\t7724e818\nbad line\nOther\t-x\n", status: Int = 0,
                         end: Bool = true) -> String {
         agents + "\n" + marks.tmux + "\nrepo\nrepo-2\n" + marks.bindings + "\n" + bindings
             + marks.status + "\(status)\n" + (end ? marks.end + "\n" : "")
@@ -21,7 +21,7 @@ final class HostSessionsParseTests: XCTestCase {
         let listing = try XCTUnwrap(HostSessions.parse(output(), marks: marks))
         XCTAssertEqual(listing.claude.map(\.agentID), ["7724e818", "ef28618f"], "background sessions only, by short id")
         XCTAssertEqual(listing.tmux, ["repo", "repo-2"])
-        XCTAssertEqual(listing.bindings, ["Business": "7724e818"], "malformed lines and ids are dropped")
+        XCTAssertEqual(listing.bindings, ["Marble": "7724e818"], "malformed lines and ids are dropped")
     }
 
     func testAnAnswerThatDoesNotReachTheEndIsUnknown() {
@@ -94,18 +94,18 @@ final class HostSessionsTargetTests: XCTestCase {
                    event: "claude agents", agentID: id)
     }
 
-    private let lane = AgentLane(id: "Business", title: "Business", directory: URL(fileURLWithPath: "/w/repo"), backendID: "t")
+    private let lane = AgentLane(id: "Marble", title: "Marble", directory: URL(fileURLWithPath: "/w/repo"), backendID: "t")
 
     func testABoundLaneAttachesItsSessionByShortID() {
         let listing = HostSessionListing(claude: [record("7724e818", name: "renamed by summary")], tmux: ["repo"],
-                                         bindings: ["Business": "7724e818"])
+                                         bindings: ["Marble": "7724e818"])
         XCTAssertEqual(HostSessions.target(for: lane, backend: tmuxLane, listing: listing, config: config, remoteHost: "hub"),
                        .claude(id: "7724e818", host: "hub"))
     }
 
     func testABindingToASessionNoLongerListedAttachesNothing() {
-        let listing = HostSessionListing(claude: [record("other123", name: "Business")], tmux: ["repo"],
-                                         bindings: ["Business": "7724e818"])
+        let listing = HostSessionListing(claude: [record("other123", name: "Marble")], tmux: ["repo"],
+                                         bindings: ["Marble": "7724e818"])
         XCTAssertNil(HostSessions.target(for: lane, backend: tmuxLane, listing: listing, config: config, remoteHost: nil),
                      "neither the tmux name nor a same-named session stands in for the bound one")
     }
@@ -274,7 +274,7 @@ final class HostSessionsStoreTests: XCTestCase {
 @MainActor
 final class OwnedSessionTests: XCTestCase {
     private let hosts = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac")
-    private let folder = "/w/nutrition"
+    private let folder = "/w/juniper"
 
     private func store() -> AgentLaneStore {
         let defaults = UserDefaults(suiteName: "agentsmate-owned-\(UUID().uuidString)")!
@@ -283,11 +283,11 @@ final class OwnedSessionTests: XCTestCase {
             hostSessions: HostSessionsConfiguration(claude: "/usr/bin/true", tmux: "/usr/bin/true",
                                                     bindingsCommand: "/usr/bin/true", ssh: "/usr/bin/true", hosts: hosts))
         let wrapper = CommandLaneBackend.tmuxLane(id: "area", displayName: "Area", command: "wrapper", statusAgent: "claude",
-                                                  tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "nutrition" }))
+                                                  tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "juniper" }))
         var background = ClaudeBackgroundLaneBackend(id: "claude-bg")
         background.discoversSessions = false
         let store = AgentLaneStore(configuration: config, backends: [wrapper, background], statusFeed: nil, defaults: defaults)
-        store.add(AgentLane(id: "Nutrition", title: "Nutrition", directory: URL(fileURLWithPath: folder), backendID: "area"),
+        store.add(AgentLane(id: "Juniper", title: "Juniper", directory: URL(fileURLWithPath: folder), backendID: "area"),
                   open: false)
         return store
     }
@@ -297,7 +297,7 @@ final class OwnedSessionTests: XCTestCase {
                                                                  directory: folder, sessionID: id + "-1111-2222", agentID: id))
     }
 
-    private var bothSessions: [DetachedSessions.Found] { [found("f4eced18", "Nutrition"), found("fabb4b85", "Personal - Nutrition")] }
+    private var bothSessions: [DetachedSessions.Found] { [found("f4eced18", "Juniper"), found("fabb4b85", "Personal - Juniper")] }
 
     private func foundTitles(_ store: AgentLaneStore) -> [String] {
         store.lanes.filter { store.isDetached($0.id) }.map(\.title).sorted()
@@ -305,34 +305,34 @@ final class OwnedSessionTests: XCTestCase {
 
     func testAnOwnedSessionIsHiddenAndItsSiblingShown() {
         let store = store()
-        store.received(.init(bindings: ["Nutrition": "f4eced18"]), from: "hub-mac", hosts: hosts)
+        store.received(.init(bindings: ["Juniper": "f4eced18"]), from: "hub-mac", hosts: hosts)
         store.received(found: bothSessions)
         XCTAssertEqual(store.ownedSession(for: store.lanes[0]), .init(host: nil, agentID: "f4eced18"),
                        "the lane runs on this Mac, so its owned session is this Mac's")
-        XCTAssertEqual(foundTitles(store), ["Personal - Nutrition"],
+        XCTAssertEqual(foundTitles(store), ["Personal - Juniper"],
                        "the lane's own session is its row; the other session in the folder still shows")
         let sibling = store.lanes.first { store.isDetached($0.id) }
         XCTAssertEqual(sibling?.agentSessionID, "fabb4b85", "the sibling is attached by its id")
-        let records = [LaneStatus(agent: "claude", state: .running, lane: "Nutrition", directory: folder,
+        let records = [LaneStatus(agent: "claude", state: .running, lane: "Juniper", directory: folder,
                                   sessionID: "f4eced18-1111-2222", event: ClaudeAgentsList.event, agentID: "f4eced18"),
-                       LaneStatus(agent: "claude", state: .done, lane: "Personal - Nutrition", directory: folder,
+                       LaneStatus(agent: "claude", state: .done, lane: "Personal - Juniper", directory: folder,
                                   sessionID: "fabb4b85-1111-2222", event: ClaudeAgentsList.event, agentID: "fabb4b85")]
-        XCTAssertEqual(store.statusMatch(for: store.sessions["Nutrition"]!, records: records), .session("f4eced18-1111-2222"),
+        XCTAssertEqual(store.statusMatch(for: store.sessions["Juniper"]!, records: records), .session("f4eced18-1111-2222"),
                        "the row's status and summary come from the session it owns, found by its exact short id")
-        XCTAssertEqual(store.statusMatch(for: store.sessions["Nutrition"]!, records: []), LaneStatusMatch.none,
+        XCTAssertEqual(store.statusMatch(for: store.sessions["Juniper"]!, records: []), LaneStatusMatch.none,
                        "while the owned session is not listed the row shows no other")
     }
 
     private func listing(live: Bool) -> HostSessionListing {
-        let running = LaneStatus(agent: "claude", state: .running, lane: "Nutrition", directory: folder,
+        let running = LaneStatus(agent: "claude", state: .running, lane: "Juniper", directory: folder,
                                  sessionID: "f4eced18-1111-2222", event: ClaudeAgentsList.event, agentID: "f4eced18")
-        return HostSessionListing(claude: live ? [running] : [], bindings: ["Nutrition": "f4eced18"])
+        return HostSessionListing(claude: live ? [running] : [], bindings: ["Juniper": "f4eced18"])
     }
 
     func testARowWithALiveBoundSessionOpensThatSessionAndNeverANewOne() throws {
         let store = store()
         store.received(listing(live: true), from: "hub-mac", hosts: hosts)
-        let session = try XCTUnwrap(store.sessions["Nutrition"])
+        let session = try XCTUnwrap(store.sessions["Juniper"])
         let launch = try XCTUnwrap(store.boundSessionLaunch(for: session), "attaches the session its summary comes from")
         XCTAssertTrue(launch.arguments.last?.hasSuffix("attach 'f4eced18'") == true, "\(launch.arguments)")
         XCTAssertEqual(launch.directory, folder)
@@ -344,10 +344,10 @@ final class OwnedSessionTests: XCTestCase {
     func testARowWhoseBoundSessionIsNotLiveKeepsItsOwnBackend() throws {
         let store = store()
         store.received(listing(live: false), from: "hub-mac", hosts: hosts)
-        XCTAssertNil(store.boundSessionLaunch(for: try XCTUnwrap(store.sessions["Nutrition"])))
+        XCTAssertNil(store.boundSessionLaunch(for: try XCTUnwrap(store.sessions["Juniper"])))
         let unbound = self.store()
         unbound.received(HostSessionListing(claude: [], bindings: [:]), from: "hub-mac", hosts: hosts)
-        XCTAssertNil(unbound.boundSessionLaunch(for: try XCTUnwrap(unbound.sessions["Nutrition"])))
+        XCTAssertNil(unbound.boundSessionLaunch(for: try XCTUnwrap(unbound.sessions["Juniper"])))
     }
 
     func testTheDisplayedRowNamesTheSessionItIsBoundTo() throws {
@@ -355,7 +355,7 @@ final class OwnedSessionTests: XCTestCase {
         store.received(listing(live: true), from: "hub-mac", hosts: hosts)
         store.defaults.set(false, forKey: store.keys.filterOpen)
         let export = store.displayedExport()
-        let row = try XCTUnwrap(export.rows.first { $0.laneID == "Nutrition" }, "\(export.rows.map(\.laneID))")
+        let row = try XCTUnwrap(export.rows.first { $0.laneID == "Juniper" }, "\(export.rows.map(\.laneID))")
         XCTAssertEqual(row.sessionID, "f4eced18", "session_id is the session the row attaches")
     }
 
@@ -363,7 +363,7 @@ final class OwnedSessionTests: XCTestCase {
     private let backends: [String: any LaneBackend] = ["claude-bg": ClaudeBackgroundLaneBackend(id: "claude-bg")]
 
     func testOwnershipIsByIDNeverByName() {
-        let left = DetachedSessions.unclaimed([found("aaaa1111", "Nutrition"), found("f4eced18", "renamed")],
+        let left = DetachedSessions.unclaimed([found("aaaa1111", "Juniper"), found("f4eced18", "renamed")],
                                               lanes: [row], backends: backends,
                                               ownedSessionIDs: ["n": .init(host: nil, agentID: "f4eced18")])
         XCTAssertEqual(left.map(\.session.agentID), ["aaaa1111"])
@@ -373,13 +373,13 @@ final class OwnedSessionTests: XCTestCase {
     }
 
     func testTheSameIDOnAnotherHostIsStillShown() {
-        let left = DetachedSessions.unclaimed([found("f4eced18", "Nutrition")], lanes: [row], backends: backends,
+        let left = DetachedSessions.unclaimed([found("f4eced18", "Juniper")], lanes: [row], backends: backends,
                                               ownedSessionIDs: ["n": .init(host: "hub-mac", agentID: "f4eced18")])
         XCTAssertEqual(left.count, 1, "the lane owns that id on another host, not this Mac's session")
     }
 
     func testAPrefixOnlyMatchIsStillShown() {
-        let left = DetachedSessions.unclaimed([found("f4eced18", "Nutrition"), found("f4ec", "short")],
+        let left = DetachedSessions.unclaimed([found("f4eced18", "Juniper"), found("f4ec", "short")],
                                               lanes: [row], backends: backends,
                                               ownedSessionIDs: ["n": .init(host: nil, agentID: "f4e")])
         XCTAssertEqual(left.count, 2, "a bound id hides only the session whose short id is exactly it")
@@ -393,13 +393,13 @@ final class OwnedSessionTests: XCTestCase {
         store.received(.init(bindingsKnown: false), from: "hub-mac", hosts: hosts)
         store.received(found: bothSessions)
         XCTAssertNil(store.ownedSession(for: store.lanes[0]))
-        XCTAssertEqual(foundTitles(store), ["Nutrition", "Personal - Nutrition"], "nothing is provably owned, so nothing is hidden")
+        XCTAssertEqual(foundTitles(store), ["Juniper", "Personal - Juniper"], "nothing is provably owned, so nothing is hidden")
 
-        store.received(.init(bindings: ["Nutrition": "f4eced18"]), from: "hub-mac", hosts: hosts)
-        XCTAssertEqual(foundTitles(store), ["Personal - Nutrition"])
+        store.received(.init(bindings: ["Juniper": "f4eced18"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(foundTitles(store), ["Personal - Juniper"])
         store.received(.init(bindingsKnown: false), from: "hub-mac", hosts: hosts)
         store.received(nil, from: "hub-mac", hosts: hosts)
-        XCTAssertEqual(foundTitles(store), ["Personal - Nutrition"],
+        XCTAssertEqual(foundTitles(store), ["Personal - Juniper"],
                        "a failed ask later keeps the last known binding, so the row does not flicker back")
     }
 
@@ -408,8 +408,8 @@ final class OwnedSessionTests: XCTestCase {
         XCTAssertTrue(store.awaitingFirstBindings, "the store asks its hosts as it starts")
         store.received(found: bothSessions)
         XCTAssertTrue(foundTitles(store).isEmpty, "a session that may be a lane's own is not shown before the bindings")
-        store.received(.init(bindings: ["Nutrition": "f4eced18"]), from: "hub-mac", hosts: hosts)
+        store.received(.init(bindings: ["Juniper": "f4eced18"]), from: "hub-mac", hosts: hosts)
         XCTAssertFalse(store.awaitingFirstBindings)
-        XCTAssertEqual(foundTitles(store), ["Personal - Nutrition"])
+        XCTAssertEqual(foundTitles(store), ["Personal - Juniper"])
     }
 }

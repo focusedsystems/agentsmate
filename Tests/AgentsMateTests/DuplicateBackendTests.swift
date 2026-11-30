@@ -25,7 +25,7 @@ final class DuplicateBackendTests: XCTestCase {
                                    defaults: UserDefaults(suiteName: "agentsmate-duplicate-\(UUID().uuidString)")!)
         var hub = AgentLane(id: "hub", title: "Hub", backendID: "app.hub")
         hub.accessory = .init(symbol: "cpu", label: "Hub agents")
-        store.sync(lanes: [AgentLane(id: "row", title: "Midpoint", directory: URL(fileURLWithPath: "/w/Midpoint"),
+        store.sync(lanes: [AgentLane(id: "row", title: "Harbor", directory: URL(fileURLWithPath: "/w/Harbor"),
                                      backendID: "app.codex"), hub])
         return store
     }
@@ -67,7 +67,7 @@ final class DuplicateBackendTests: XCTestCase {
         let store = AgentLaneStore(configuration: config, backends: [codexRemote(), background], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-duplicate-\(UUID().uuidString)")!)
         store.liveSelfNameOverride = "this-mac"
-        var row = AgentLane(id: "row", title: "Midpoint", directory: URL(fileURLWithPath: "/w/Midpoint"), backendID: "app.codex")
+        var row = AgentLane(id: "row", title: "Harbor", directory: URL(fileURLWithPath: "/w/Harbor"), backendID: "app.codex")
         row.host = host
         store.sync(lanes: [row])
         return store
@@ -79,7 +79,7 @@ final class DuplicateBackendTests: XCTestCase {
             XCTAssertTrue(store.canDuplicate("row", backendID: "app.bg"))
             let copy = try XCTUnwrap(store.duplicate("row", backendID: "app.bg", focus: false), "host \(host ?? "nil")")
             XCTAssertTrue(copy.lane.startsNewSession)
-            XCTAssertEqual(copy.lane.sessionName, "Midpoint 2")
+            XCTAssertEqual(copy.lane.sessionName, "Harbor 2")
             XCTAssertNil(copy.lane.host, "a lane on this Mac carries no host")
             let backend = try XCTUnwrap(store.backend(id: "app.bg") as? ClaudeBackgroundLaneBackend)
             XCTAssertEqual(backend.resolution(for: copy.lane), .none)

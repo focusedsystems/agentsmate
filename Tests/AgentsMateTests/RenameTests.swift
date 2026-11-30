@@ -215,10 +215,10 @@ final class LaneTitleSyncTests: XCTestCase {
 
     func testASessionTitleBecomesTheRowNameOnceItHoldsSteady() {
         var sync = LaneTitleSync()
-        XCTAssertNil(sync.observe(title: "Entra · Update Managed Identities", rowName: "Entra 2", now: t0))
-        XCTAssertEqual(sync.observe(title: "Entra · Update Managed Identities", rowName: "Entra 2", now: t0),
-                       "Entra · Update Managed Identities")
-        XCTAssertNil(sync.observe(title: "Entra · Update Managed Identities", rowName: "Entra · Update Managed Identities", now: t0))
+        XCTAssertNil(sync.observe(title: "Console · Update Shared Accounts", rowName: "Console 2", now: t0))
+        XCTAssertEqual(sync.observe(title: "Console · Update Shared Accounts", rowName: "Console 2", now: t0),
+                       "Console · Update Shared Accounts")
+        XCTAssertNil(sync.observe(title: "Console · Update Shared Accounts", rowName: "Console · Update Shared Accounts", now: t0))
     }
 
     func testATitleStillChangingIsNotTakenEarly() {

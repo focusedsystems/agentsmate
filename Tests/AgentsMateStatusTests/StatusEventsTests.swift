@@ -155,15 +155,15 @@ final class ClaudeAgentsListTests: XCTestCase {
         let asking = home.appendingPathComponent("jobs/8c648f22")
         let limit = home.appendingPathComponent("jobs/7a3bece7")
         for dir in [idle, asking, limit] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-        try Data(#"{"state":"working","detail":"(idle \u2014 send a prompt to start)","tempo":"blocked","name":"Personal - Lifestyle","inFlight":{"tasks":0,"queued":0,"kinds":[]}}"#.utf8)
+        try Data(#"{"state":"working","detail":"(idle \u2014 send a prompt to start)","tempo":"blocked","name":"Personal - Lantern","inFlight":{"tasks":0,"queued":0,"kinds":[]}}"#.utf8)
             .write(to: idle.appendingPathComponent("state.json"))
-        try Data(#"{"state":"blocked","detail":"Cashflow: MCP tools now or wait?","tempo":"blocked","needsAsk":{"id":"84e6","text":"Add read-only tools now?"},"inFlight":{"tasks":0,"queued":0,"kinds":[]}}"#.utf8)
+        try Data(#"{"state":"blocked","detail":"Quill: MCP tools now or wait?","tempo":"blocked","needsAsk":{"id":"84e6","text":"Add read-only tools now?"},"inFlight":{"tasks":0,"queued":0,"kinds":[]}}"#.utf8)
             .write(to: asking.appendingPathComponent("state.json"))
         try Data(#"{"state":"blocked","detail":"You've hit your weekly limit","tempo":"blocked","needsAsk":null,"inFlight":{"tasks":0,"queued":0,"kinds":[]}}"#.utf8)
             .write(to: limit.appendingPathComponent("state.json"))
         let list = #"""
-        [{"id":"f728c8e3","cwd":"/w/l","kind":"background","name":"Personal - Lifestyle","state":"blocked"},
-         {"id":"8c648f22","cwd":"/w/c","kind":"background","name":"Cashflow","state":"blocked"},
+        [{"id":"f728c8e3","cwd":"/w/l","kind":"background","name":"Personal - Lantern","state":"blocked"},
+         {"id":"8c648f22","cwd":"/w/c","kind":"background","name":"Quill","state":"blocked"},
          {"id":"7a3bece7","cwd":"/w/m","kind":"background","name":"Limit","state":"blocked"},
          {"id":"nojob000","cwd":"/w/n","kind":"background","name":"No job file","state":"blocked"}]
         """#

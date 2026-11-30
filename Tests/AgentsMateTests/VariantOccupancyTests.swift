@@ -19,17 +19,17 @@ final class VariantOccupancyTests: XCTestCase {
 
     func testALocalLaneIsProbedInAShellNotOverSSH() {
         let calls = Calls()
-        XCTAssertTrue(occupancy(status: 0, calls: calls).isOccupied(backendID: "b", sessionName: "cx-munki-2", host: nil))
-        XCTAssertFalse(occupancy(status: 1).isOccupied(backendID: "b", sessionName: "cx-munki-2", host: nil))
-        _ = occupancy(status: 0, calls: calls).isOccupied(backendID: "b", sessionName: "cx-munki-2", host: "this-mac")
+        XCTAssertTrue(occupancy(status: 0, calls: calls).isOccupied(backendID: "b", sessionName: "cx-orchard-2", host: nil))
+        XCTAssertFalse(occupancy(status: 1).isOccupied(backendID: "b", sessionName: "cx-orchard-2", host: nil))
+        _ = occupancy(status: 0, calls: calls).isOccupied(backendID: "b", sessionName: "cx-orchard-2", host: "this-mac")
         XCTAssertEqual(calls.list.map(\.0), ["/bin/sh", "/bin/sh"], "a lane that names this Mac runs here")
         let line = calls.list[0].1.last ?? ""
-        XCTAssertTrue(line.contains("has-session -t '=cx-munki-2'"), line)
+        XCTAssertTrue(line.contains("has-session -t '=cx-orchard-2'"), line)
     }
 
     func testARemoteLaneIsProbedOverSSHInBatchMode() {
         let calls = Calls()
-        XCTAssertFalse(occupancy(status: 1, calls: calls).isOccupied(backendID: "b", sessionName: "cx-munki-2", host: "mini-1"))
+        XCTAssertFalse(occupancy(status: 1, calls: calls).isOccupied(backendID: "b", sessionName: "cx-orchard-2", host: "mini-1"))
         let call = calls.list[0]
         XCTAssertEqual(call.0, "/usr/bin/ssh")
         XCTAssertTrue(call.1.starts(with: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "--", "mini-1"]), "\(call.1)")
