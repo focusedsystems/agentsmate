@@ -25,6 +25,9 @@ jobs:
       # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
       AGENTSMATE_REQUIRE_TMUX: "1"
       TMUX_VERSION: "3.8"
+      # The file hash of the installed binary, pinned. If Homebrew rebuilds the bottle or the file is replaced, the job stops at the
+      # tmux step and prints the hash it found.
+      TMUX_SHA256: "3515910189531af11236ca3383fb5152a97bec8ce8c6763f9a5523de3b381173"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,33 +37,47 @@ jobs:
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
 
       - name: Check the checker for the tmux tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Make tmux available, at the version the app is validated against
+      - name: Make tmux available, at the version and file the app is validated against
         run: |
           set -euo pipefail
-          # The app attaches automatically only to a tmux it has been validated against, so the version is not left to drift:
-          # the version below must equal the app's own list, and what is installed must equal it, or the job fails here.
-          validated="$(sed -n 's/.*testedTmuxVersions: \[String\] = \["\([^"]*\)"\].*/\1/p' Sources/AgentsMate/OpenSync/AttachOnly.swift)"
+          # The app attaches automatically only with a tmux it has been validated against. The version comes from the app's own list,
+          # so the workflow cannot drift from it; the script stops the job if that list is not exactly one version.
+          validated="$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/validated_tmux_version.py Sources/AgentsMate/OpenSync/AttachOnly.swift)"
           if [ "$validated" != "$TMUX_VERSION" ]; then
-            echo "This workflow expects tmux $TMUX_VERSION but the app is validated against '$validated'; change them together."
+            echo "::error::This workflow installs tmux $TMUX_VERSION but the app is validated against $validated; change them together."
             exit 1
           fi
-          if ! command -v tmux >/dev/null; then
+          # The tests and the product look for tmux at these paths, in this order, and use the first that exists
+          # (TmuxBinary.candidates). Read the order from the source and install nowhere else.
+          candidates="$(sed -n 's/.*candidates = \[\(.*\)\].*/\1/p' Sources/AgentsMate/OpenSync/AttachOnly.swift | tr -d '" ' | tr ',' ' ')"
+          echo "tmux candidates, in order: $candidates"
+          existing=""
+          for c in $candidates; do if [ -x "$c" ]; then existing="$c"; break; fi; done
+          if [ -z "$existing" ]; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install tmux
+            for c in $candidates; do if [ -x "$c" ]; then existing="$c"; break; fi; done
           fi
-          path="$(command -v tmux)"
-          version="$(tmux -V)"
-          echo "tmux path: $path"
+          if [ -z "$existing" ]; then echo "::error::tmux is at none of: $candidates"; exit 1; fi
+          real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$existing")"
+          version="$("$existing" -V)"
+          hash="$(shasum -a 256 "$real" | cut -d' ' -f1)"
+          echo "tmux path the app and the tests use: $existing"
+          echo "tmux resolved file: $real"
           echo "tmux version: $version"
+          echo "tmux file sha256: $hash"
+          echo "package: $(brew list --versions tmux 2>/dev/null || echo 'not from brew')"
           if [ "$version" != "tmux $TMUX_VERSION" ]; then
-            echo "Expected tmux $TMUX_VERSION and found '$version'. The real attach tests need exactly the validated version."
+            echo "::error::Expected tmux $TMUX_VERSION and found '$version' at $existing. The job stops when the version changes; see .github/scripts/README or the PR to update it."
             exit 1
           fi
-          case "$path" in
-            /opt/homebrew/bin/tmux|/usr/local/bin/tmux|/usr/bin/tmux) ;;
-            *) echo "tmux is at $path, which the tests do not look in."; exit 1 ;;
-          esac
+          if [ -n "$TMUX_SHA256" ] && [ "$hash" != "$TMUX_SHA256" ]; then
+            echo "::error::tmux $TMUX_VERSION at $existing has file hash $hash, not the pinned $TMUX_SHA256. A rebuilt bottle or a replaced binary changes it; check, then update TMUX_SHA256."
+            exit 1
+          fi
 
       - name: Build
         run: |
@@ -69,16 +86,42 @@ jobs:
 
       - name: Test
         id: test
+        timeout-minutes: 40
         env:
           # The attach tests start a real client, which needs a terminal type that tmux accepts; a runner's default is dumb.
           TERM: xterm-256color
         run: |
-          set -o pipefail
+          # No pipe may hide swift test's own exit status: it is kept in a file the checker reads.
+          set +e
           swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+          status="${PIPESTATUS[0]}"
+          echo "$status" > "$RUNNER_TEMP/swift-test.exit"
+          exit "$status"
 
-      - name: Check that the real tmux attach tests ran and passed
-        if: ${{ always() && steps.test.outcome != 'skipped' }}
+      - name: Run the hub probe tests on their own
+        id: probe
+        env:
+          TERM: xterm-256color
+        run: |
+          set +e
+          swift test --filter 'TmuxHubProbeTests' 2>&1 | tee "$RUNNER_TEMP/probe-test.log"
+          status="${PIPESTATUS[0]}"
+          echo "$status" > "$RUNNER_TEMP/probe-test.exit"
+          exit "$status"
+
+      - name: Check that the real tmux tests ran, by name, and passed
+        if: ${{ always() }}
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/swift-test.log" \
-            --source Tests/AgentsMateTests/AttachOnlyTmuxTests.swift \
-            --exit-status "${{ steps.test.outcome == 'success' && '0' || '1' }}"
+            --required .github/scripts/required-tmux-tests.txt --exit-file "$RUNNER_TEMP/swift-test.exit" --bundles 3
+
+      - name: Check the hub probe tests of the separate run
+        if: ${{ always() }}
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          grep -E 'TmuxHubProbeTests' .github/scripts/required-tmux-tests.txt > "$RUNNER_TEMP/probe-required.txt"
+          python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/probe-test.log" \
+            --required "$RUNNER_TEMP/probe-required.txt" --exit-file "$RUNNER_TEMP/probe-test.exit" --bundles 1 --minimum 2

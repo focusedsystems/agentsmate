@@ -1,6 +1,8 @@
 Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
 Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
-Test Suite 'AttachOnlyTmuxTests' started at 2026-01-01 00:00:00.000
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' passed (1.000 seconds).
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnEndedSessionCreatesNothingAndLeavesNoServer]' started.
@@ -20,8 +22,11 @@ Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionM
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionMakesTheWholeTestFailWithItsStatusReachingTheCaller]' passed (1.000 seconds).
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' started.
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' passed (1.000 seconds).
-Test Suite 'AttachOnlyTmuxTests' failed at 2026-01-01 00:01:00.000
-	 Executed 9 tests, with 1 failures (0 unexpected) in 9.000 (9.001) seconds
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' started.
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' started.
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' passed (1.000 seconds).
 Test Suite 'AgentsMateTests.xctest' failed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
 Test Suite 'All tests' failed at 2026-01-01 00:01:00.000
-	 Executed 9 tests, with 1 failures (0 unexpected) in 9.000 (9.001) seconds
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds

@@ -1,59 +1,92 @@
 #!/usr/bin/env python3
-"""Check the log of `swift test` for the real tmux attach tests, by name.
+"""Check the log of `swift test` for the real tmux tests, by full name.
 
-The nine AttachOnlyTmuxTests show that an automatic attach never touches the wrong session. A run where they were skipped
-(tmux missing), filtered out, renamed away, crashed before finishing or failed is not a pass, whatever the exit status of
-`swift test` said, so this reads the log itself:
+The tests listed in required-tmux-tests.txt run a real tmux on private sockets; they show an automatic attach never touches the
+wrong session. A run where one was skipped (tmux missing), filtered out, renamed, run twice, failed, left unfinished by a crash, or
+where the run did not reach its end is not a pass, whatever the exit status of `swift test` says, so this reads the log itself:
 
-  - every test function in the source file must have started and passed, exactly once;
-  - none may be skipped or failed, and at least MINIMUM must exist, so deleting tests does not pass;
-  - the run must have reached its final summary line (a crash in one test can hide the tests after it);
-  - the exit status of `swift test` is checked too, and a nonzero one fails.
+  - every required test starts exactly once, and its last result is "passed";
+  - no test of those classes is skipped, failed or left unfinished, listed or not;
+  - every test bundle that started also ended, and passed, and at least --bundles of them ran;
+  - the run reached its final summary, and no crash or fatal error is in the log;
+  - the log is not empty, and the real exit status of `swift test` (read from a file) exists, is a number and is 0.
 
-Usage: check_attach_tests.py LOG --source FILE [--exit-status N]
+Usage: check_attach_tests.py LOG --required FILE --exit-file FILE [--bundles N]
 Exit status 0 only when every check holds.
 """
 import argparse
 import re
 import sys
 
-CLASS = "AttachOnlyTmuxTests"
-MINIMUM = 9
 FINAL = re.compile(r"Test Suite '(All tests|Selected tests)' (passed|failed) at ")
+BUNDLE_START = re.compile(r"Test Suite '([^']+\.xctest)' started at ")
+BUNDLE_END = re.compile(r"Test Suite '([^']+\.xctest)' (passed|failed) at ")
 SIGNALS = re.compile(r"exited with signal|Fatal error|Segmentation fault|Illegal instruction|Bus error|Trace/BPT trap|Abort trap")
+EVENT = re.compile(r"Test Case '-\[AgentsMateTests\.(\w+) (\w+)\]' (started|passed|failed|skipped)")
 
 
-def expected_names(source_text):
-    return sorted(set(re.findall(r"func (test\w+)\(", source_text)))
+def parse_required(text):
+    pairs = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            klass, name = line.split()
+            pairs.append((klass, name))
+    return pairs
 
 
-def check(log_text, names, exit_status=0):
-    """Return a list of problems; an empty list means the nine ran and passed."""
+def read_exit_status(text):
+    """The integer in the exit file, or None when there is not exactly one."""
+    text = (text or "").strip()
+    return int(text) if re.fullmatch(r"-?\d+", text) else None
+
+
+def check(log_text, required, exit_text, bundles=1, minimum=11):
+    """Return a list of problems; an empty list means every required test ran and passed and the run finished."""
     problems = []
-    if exit_status != 0:
-        problems.append(f"swift test exited with status {exit_status}")
-    if len(names) < MINIMUM:
-        problems.append(f"the source has {len(names)} {CLASS} tests, fewer than the {MINIMUM} that must exist")
+    status = read_exit_status(exit_text)
+    if status is None:
+        problems.append("the exit status of swift test is missing or not a number")
+    elif status != 0:
+        problems.append(f"swift test exited with status {status}")
+    if not log_text.strip():
+        problems.append("the log is empty")
+    if len(required) < minimum:
+        problems.append(f"only {len(required)} required tests are listed; there must be at least {minimum}")
     events = {}
-    for name, event in re.findall(r"Test Case '-\[AgentsMateTests\." + CLASS + r" (\w+)\]' (started|passed|failed|skipped)", log_text):
-        events.setdefault(name, []).append(event)
-    if not events:
-        problems.append(f"no {CLASS} test started at all: the class is missing, renamed or filtered out")
-    for name in names:
-        seen = events.get(name, [])
+    for klass, name, event in EVENT.findall(log_text):
+        events.setdefault((klass, name), []).append(event)
+    required_set = set(required)
+    classes = {k for k, _ in required}
+    for key in required:
+        seen = events.get(key, [])
+        label = f"{key[0]}.{key[1]}"
         if "started" not in seen:
-            problems.append(f"{name}: never started")
-        elif "skipped" in seen:
-            problems.append(f"{name}: skipped")
-        elif "failed" in seen:
-            problems.append(f"{name}: failed")
-        elif "passed" not in seen:
-            problems.append(f"{name}: started but never finished")
-        elif seen.count("started") != 1 or seen.count("passed") != 1:
-            problems.append(f"{name}: ran {seen.count('started')} times and passed {seen.count('passed')}")
-    for name in events:
-        if "skipped" in events[name] and name not in names:
-            problems.append(f"{name}: skipped")
+            problems.append(f"{label}: never started (missing, renamed or filtered out)")
+        elif seen.count("started") != 1:
+            problems.append(f"{label}: started {seen.count('started')} times")
+        elif seen[-1] == "skipped" or "skipped" in seen:
+            problems.append(f"{label}: skipped")
+        elif seen[-1] == "failed" or "failed" in seen:
+            problems.append(f"{label}: failed")
+        elif seen[-1] != "passed":
+            problems.append(f"{label}: started but never finished")
+    for (klass, name), seen in events.items():
+        if klass in classes and (klass, name) not in required_set and any(e in ("skipped", "failed") for e in seen):
+            problems.append(f"{klass}.{name}: {'skipped' if 'skipped' in seen else 'failed'} (not in the required list)")
+        if klass in classes and (klass, name) not in required_set and seen[-1] == "started":
+            problems.append(f"{klass}.{name}: started but never finished (not in the required list)")
+    started = set(BUNDLE_START.findall(log_text))
+    ended = {}
+    for name, result in BUNDLE_END.findall(log_text):
+        ended[name] = result
+    for bundle in sorted(started):
+        if bundle not in ended:
+            problems.append(f"test bundle {bundle} started and never ended")
+        elif ended[bundle] != "passed":
+            problems.append(f"test bundle {bundle} did not pass")
+    if len(started) < bundles:
+        problems.append(f"only {len(started)} test bundle(s) started, fewer than the {bundles} expected")
     if SIGNALS.search(log_text):
         problems.append("the log shows a crash or a fatal error")
     final = FINAL.findall(log_text)
@@ -67,22 +100,31 @@ def check(log_text, names, exit_status=0):
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("log")
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--exit-status", type=int, default=0)
+    parser.add_argument("--required", required=True)
+    parser.add_argument("--exit-file", required=True)
+    parser.add_argument("--bundles", type=int, default=1)
+    parser.add_argument("--minimum", type=int, default=11)
     args = parser.parse_args(argv)
     try:
-        log = open(args.log, errors="replace").read()
-        names = expected_names(open(args.source).read())
+        required = parse_required(open(args.required).read())
     except OSError as error:
-        print(f"cannot read an input: {error}")
+        print(f"cannot read the required list: {error}")
         return 1
-    problems = check(log, names, args.exit_status)
+    try:
+        log = open(args.log, errors="replace").read()
+    except OSError:
+        log = ""
+    try:
+        exit_text = open(args.exit_file).read()
+    except OSError:
+        exit_text = ""
+    problems = check(log, required, exit_text, args.bundles, args.minimum)
     if problems:
-        print(f"The real tmux attach tests did not all run and pass ({len(problems)} problem(s)):")
+        print(f"The real tmux tests did not all run and pass ({len(problems)} problem(s)):")
         for problem in problems:
             print(f"  - {problem}")
         return 1
-    print(f"All {len(names)} {CLASS} tests started and passed, and the run reached its final summary.")
+    print(f"All {len(required)} required tmux tests started once and passed, every test bundle ended, and the run reached its final summary.")
     return 0
 
 

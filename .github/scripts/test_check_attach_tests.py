@@ -2,9 +2,10 @@ import os
 import unittest
 
 import check_attach_tests as checker
+import validated_tmux_version as validated
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCE = os.path.join(HERE, "..", "..", "Tests", "AgentsMateTests", "AttachOnlyTmuxTests.swift")
+ROOT = os.path.join(HERE, "..", "..")
 
 
 def fixture(name):
@@ -15,54 +16,105 @@ def fixture(name):
 class CheckerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(SOURCE) as handle:
-            cls.names = checker.expected_names(handle.read())
+        with open(os.path.join(HERE, "required-tmux-tests.txt")) as handle:
+            cls.required = checker.parse_required(handle.read())
 
-    def problems(self, name, status=0):
-        return checker.check(fixture(name), self.names, status)
+    def problems(self, log, exit_text="0\n", bundles=2):
+        return checker.check(fixture(log) if not log.startswith("<") else log[1:], self.required, exit_text, bundles)
 
-    def test_the_source_has_the_nine_tests(self):
-        self.assertGreaterEqual(len(self.names), checker.MINIMUM)
+    def test_the_list_has_the_eleven_tests(self):
+        self.assertEqual(len(self.required), 11)
+        self.assertEqual(sum(k == "AttachOnlyTmuxTests" for k, _ in self.required), 9)
+        self.assertEqual(sum(k == "TmuxHubProbeTests" for k, _ in self.required), 2)
+
+    def test_every_required_test_exists_in_the_sources(self):
+        for klass, name in self.required:
+            path = os.path.join(ROOT, "Tests", "AgentsMateTests", klass + ".swift")
+            with open(path) as handle:
+                self.assertIn(f"func {name}(", handle.read(), f"{klass}.{name} is listed but not in the source")
 
     def test_the_good_run_passes(self):
         self.assertEqual(self.problems("good"), [])
 
-    def test_a_missing_tmux_means_every_test_skipped_and_fails(self):
+    def test_a_missing_tmux_means_every_test_skipped(self):
         problems = self.problems("tmux_missing")
-        self.assertEqual(sum("skipped" in p for p in problems), len(self.names))
+        self.assertEqual(sum("skipped" in p for p in problems), 11)
 
-    def test_one_skipped_test_fails(self):
-        self.assertEqual([p for p in self.problems("one_skipped") if "skipped" in p].__len__(), 1)
+    def test_one_skipped_attach_test_fails(self):
+        self.assertEqual([p for p in self.problems("one_attach_skipped") if "skipped" in p].__len__(), 1)
 
-    def test_one_missing_test_fails(self):
-        problems = self.problems("one_missing")
-        self.assertEqual(len(problems), 1)
-        self.assertIn("never started", problems[0])
+    def test_one_skipped_hub_probe_test_fails(self):
+        problems = self.problems("one_probe_skipped")
+        self.assertTrue(any(p.startswith("TmuxHubProbeTests.") and p.endswith(": skipped") for p in problems))
 
-    def test_one_failing_test_fails(self):
-        problems = self.problems("one_failing")
-        self.assertTrue(any("failed" in p and p.endswith(": failed") for p in problems))
-        self.assertTrue(any("final summary says the run failed" in p for p in problems))
+    def test_a_missing_or_renamed_test_fails(self):
+        for log in ("one_attach_missing", "one_probe_missing", "one_renamed"):
+            problems = self.problems(log)
+            self.assertTrue(any("never started" in p for p in problems), log)
 
-    def test_a_crash_midway_fails_and_names_the_test_that_did_not_finish(self):
+    def test_a_failing_test_fails(self):
+        self.assertTrue(any(p.endswith(": failed") for p in self.problems("one_failing")))
+        self.assertTrue(any(p.startswith("TmuxHubProbeTests.") and p.endswith(": failed") for p in self.problems("probe_failing")))
+
+    def test_the_last_result_counts_so_an_earlier_pass_cannot_hide_a_later_failure(self):
+        self.assertTrue(any("started 2 times" in p for p in self.problems("pass_then_fail_same_test")))
+        self.assertTrue(any("started 2 times" in p for p in self.problems("fail_then_pass_same_test")))
+
+    def test_a_crash_midway_fails(self):
         problems = self.problems("crash_mid_run")
         self.assertTrue(any("started but never finished" in p for p in problems))
         self.assertTrue(any("crash" in p for p in problems))
         self.assertTrue(any("final summary" in p for p in problems))
 
+    def test_a_run_that_did_not_reach_its_end_fails(self):
+        self.assertTrue(any("final summary" in p for p in self.problems("no_final_summary")))
+
+    def test_a_bundle_that_never_ended_fails(self):
+        self.assertTrue(any("never ended" in p for p in self.problems("bundle_never_ended")))
+
+    def test_too_few_bundles_fails(self):
+        self.assertTrue(any("fewer than" in p for p in self.problems("good", bundles=3)))
+
     def test_a_class_that_never_started_fails(self):
-        problems = self.problems("class_absent")
-        self.assertTrue(any("missing, renamed or filtered out" in p for p in problems))
+        self.assertEqual(sum("never started" in p for p in self.problems("class_absent")), 11)
 
-    def test_a_nonzero_exit_status_fails_even_when_the_log_looks_good(self):
-        self.assertEqual(self.problems("good", status=1), ["swift test exited with status 1"])
+    def test_a_shortened_or_empty_log_fails(self):
+        self.assertTrue(self.problems("shortened_log"))
+        self.assertTrue(any("empty" in p for p in self.problems("empty_log")))
 
-    def test_too_few_tests_in_the_source_fails(self):
-        self.assertTrue(any("fewer than" in p for p in checker.check(fixture("good"), self.names[:8], 0)))
+    def test_the_exit_status_must_exist_be_a_number_and_be_zero(self):
+        for text, expected in (("1\n", "status 1"), ("124\n", "status 124"), ("139\n", "status 139"), ("done\n", "missing or not a number"), ("", "missing or not a number")):
+            problems = checker.check(fixture("good"), self.required, text, 2)
+            self.assertTrue(any(expected in p for p in problems), text)
 
-    def test_a_log_with_a_prefix_on_every_line_still_reads(self):
+    def test_a_prefix_on_every_line_still_reads(self):
         prefixed = "".join("Build and test\tTest\t2026-01-01T00:00:00.0000000Z " + line + "\n" for line in fixture("good").splitlines())
-        self.assertEqual(checker.check(prefixed, self.names, 0), [])
+        self.assertEqual(checker.check(prefixed, self.required, "0\n", 2), [])
+
+
+class ValidatedVersionTests(unittest.TestCase):
+    def test_the_real_source_names_exactly_one_version(self):
+        with open(os.path.join(ROOT, "Sources", "AgentsMate", "OpenSync", "AttachOnly.swift")) as handle:
+            self.assertRegex(validated.validated_version(handle.read()), r"^\d+(\.\d+)*[a-z]?$")
+
+    def test_one_version(self):
+        self.assertEqual(validated.validated_version('public static let testedTmuxVersions: [String] = ["3.8"]'), "3.8")
+
+    def test_a_list_of_versions_fails_clearly(self):
+        with self.assertRaisesRegex(ValueError, "lists 2 versions"):
+            validated.validated_version('static let testedTmuxVersions: [String] = ["3.8", "3.9"]')
+
+    def test_an_empty_list_fails_clearly(self):
+        with self.assertRaisesRegex(ValueError, "lists 0 versions"):
+            validated.validated_version("static let testedTmuxVersions: [String] = []")
+
+    def test_a_changed_declaration_fails_clearly(self):
+        with self.assertRaisesRegex(ValueError, "was not found"):
+            validated.validated_version('static let testedTmuxVersions = Set(["3.8"])')
+
+    def test_a_odd_version_string_fails(self):
+        with self.assertRaisesRegex(ValueError, "not a tmux version"):
+            validated.validated_version('static let testedTmuxVersions: [String] = ["3.8; rm -rf /"]')
 
 
 if __name__ == "__main__":

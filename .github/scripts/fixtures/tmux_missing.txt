@@ -1,6 +1,8 @@
 Test Suite 'All tests' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' started at 2026-01-01 00:00:00.000
+Test Suite 'AgentsMateStatusTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
 Test Suite 'AgentsMateTests.xctest' started at 2026-01-01 00:00:00.000
-Test Suite 'AttachOnlyTmuxTests' started at 2026-01-01 00:00:00.000
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' started.
 Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone] : Test skipped - tmux is not installed
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testAnAutomaticAttachLeavesTheSessionsEnvironmentAlone]' skipped (0.010 seconds).
@@ -28,6 +30,13 @@ Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testEachSingleFailingConditionM
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' started.
 Tests/AgentsMateTests/AttachOnlyTmuxTests.swift:13: -[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord] : Test skipped - tmux is not installed
 Test Case '-[AgentsMateTests.AttachOnlyTmuxTests testTheLineSurvivesAnSSHShapedHopAndChecksTheMachineRecord]' skipped (0.010 seconds).
-Test Suite 'AttachOnlyTmuxTests' passed at 2026-01-01 00:01:00.000
-	 Executed 9 tests, with 9 tests skipped and 0 failures (0 unexpected) in 0.100 (0.101) seconds
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' started.
+Tests/AgentsMateTests/TmuxHubProbeTests.swift:13: -[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' skipped (0.010 seconds).
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' started.
+Tests/AgentsMateTests/TmuxHubProbeTests.swift:13: -[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath] : Test skipped - tmux is not installed
+Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' skipped (0.010 seconds).
+Test Suite 'AgentsMateTests.xctest' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
 Test Suite 'All tests' passed at 2026-01-01 00:01:00.000
+	 Executed 20 tests, with 0 failures (0 unexpected) in 9.000 (9.001) seconds
