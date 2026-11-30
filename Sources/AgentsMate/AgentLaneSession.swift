@@ -207,6 +207,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     public var isAttached: Bool { isStarted && !hasExited }
 
+    #if DEBUG
+    /// For tests: read as open here without starting anything.
+    func markStartedForTests() { isStarted = true }
+    #endif
+
     /// Start by resuming the agent's last conversation, once. Set for lanes
     /// brought back at launch.
     public var resumeOnStart = false
@@ -254,10 +259,24 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     @Published public internal(set) var renameNotice: String?
     private var renameNoticeClear: DispatchWorkItem?
 
-    func showRenameNotice(_ text: String?, for seconds: TimeInterval = 8) {
+    /// Which standing notice the row shows, so that ending one never hides
+    /// a newer one.
+    enum RenameNoticeKind { case waiting }
+    private(set) var renameNoticeKind: RenameNoticeKind?
+
+    /// End the standing notice of `kind`, and no other.
+    func clearRenameNotice(kind: RenameNoticeKind) {
+        guard renameNoticeKind == kind else { return }
+        showRenameNotice(nil)
+    }
+
+    /// Shown for `seconds`, or until replaced or cleared when that is nil,
+    /// which is how a rename still waiting to be sent stays on the row.
+    func showRenameNotice(_ text: String?, for seconds: TimeInterval? = 8, kind: RenameNoticeKind? = nil) {
         renameNoticeClear?.cancel()
-        renameNotice = text
-        guard text != nil else { return }
+        if renameNotice != text { renameNotice = text }
+        renameNoticeKind = text == nil ? nil : kind
+        guard text != nil, let seconds else { return }
         let clear = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.renameNotice = nil }
         }
@@ -342,9 +361,16 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         return currentDirectory.hasPrefix(home) ? "~" + currentDirectory.dropFirst(home.count) : currentDirectory
     }
 
-    func update(lane: AgentLane) {
-        self.lane = lane
+    func update(lane new: AgentLane) {
+        lane = new
     }
+
+    /// Counts the times the row has been pointed at another session, so that
+    /// something started for the old one can tell it no longer applies.
+    var renameBinding = 0
+    /// Names this session object, so a background attach started for a row that
+    /// has since closed cannot be taken for one started for its successor.
+    let runKey = UUID()
 
     func update(orphan: Bool) {
         if orphan != isOrphan { isOrphan = orphan }

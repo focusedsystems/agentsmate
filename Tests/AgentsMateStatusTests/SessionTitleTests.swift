@@ -32,6 +32,30 @@ final class SessionTitleTests: XCTestCase {
         XCTAssertEqual(transcript.sessionTitle, "Second name")
     }
 
+    func testATitleClaudeGeneratedIsNotATitleAPersonGave() {
+        var transcript = LaneTranscript(path: "", window: nil)
+        let lines = [
+            Fixture.prompt("hello"),
+            Fixture.line(["type": "ai-title", "aiTitle": "Generated", "sessionId": "s"]),
+            Fixture.line(["type": "agent-name", "agentName": "Generated", "sessionId": "s"]),
+        ].joined(separator: "\n") + "\n"
+        transcript.consume(Data(lines.utf8))
+        XCTAssertNil(transcript.sessionTitle)
+        let renamed = [
+            Fixture.line(["type": "custom-title", "customTitle": "Mine", "sessionId": "s"]),
+            Fixture.line(["type": "ai-title", "aiTitle": "Regenerated", "sessionId": "s"]),
+            Fixture.line(["type": "agent-name", "agentName": "Regenerated", "sessionId": "s"]),
+        ].joined(separator: "\n") + "\n"
+        transcript.consume(Data(renamed.utf8))
+        XCTAssertEqual(transcript.sessionTitle, "Mine", "a later generated title never replaces a rename")
+        let same = [
+            Fixture.line(["type": "custom-title", "customTitle": "Regenerated", "sessionId": "s"]),
+            Fixture.line(["type": "agent-name", "agentName": "Regenerated", "sessionId": "s"]),
+        ].joined(separator: "\n") + "\n"
+        transcript.consume(Data(same.utf8))
+        XCTAssertEqual(transcript.sessionTitle, "Regenerated", "a person may rename to the very text Claude generated")
+    }
+
     func testATranscriptNeverRenamedHasNoTitle() {
         var transcript = LaneTranscript(path: "", window: nil)
         transcript.consume(Data((Fixture.prompt("hi") + "\n").utf8))

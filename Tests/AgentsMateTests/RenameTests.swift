@@ -122,8 +122,8 @@ final class AgentRenameTests: XCTestCase {
     }
 
     func testNoticesExplainOnlyWhatIsWorthSaying() {
-        for silent in [AgentRenameOutcome.sent, .notSupported, .disabled, .notAttached] { XCTAssertNil(silent.notice) }
-        for said in [AgentRenameOutcome.busy, .askingPermission, .inputNotEmpty, .inputUnknown, .agentNotInForeground] {
+        for silent in [AgentRenameOutcome.sent, .notSupported, .disabled] { XCTAssertNil(silent.notice) }
+        for said in [AgentRenameOutcome.notAttached, .busy, .askingPermission, .inputNotEmpty, .inputUnknown, .agentNotInForeground] {
             XCTAssertNotNil(said.notice)
         }
     }
@@ -162,7 +162,7 @@ final class AgentRenameTests: XCTestCase {
         XCTAssertTrue(store.agentRenameAvailable)
         store.rename("a", to: "Docs")
         XCTAssertEqual(store.sessions["a"]?.title, "Docs")
-        XCTAssertNil(store.sessions["a"]?.renameNotice)
+        XCTAssertNotNil(store.sessions["a"]?.renameNotice, "a rename that is still waiting says so")
         XCTAssertEqual(store.renameAgentSession("a", to: "Docs"), .notAttached)
         store.renamesAgentSession = false
         XCTAssertEqual(defaults.object(forKey: store.keys.renameAgentSession) as? Bool, false)
@@ -266,6 +266,107 @@ final class LaneTitleSyncTests: XCTestCase {
         XCTAssertNil(sync.observe(title: nil, rowName: nil, now: t0))
         XCTAssertNil(sync.observe(title: "Changed", rowName: nil, now: t0))
         XCTAssertEqual(sync.observe(title: "Changed", rowName: nil, now: t0), "Changed")
+    }
+
+    func testATypedRenameThatDidNotLandIsNeverQueuedAgain() {
+        var sync = LaneTitleSync(acknowledged: "Old")
+        sync.rowRenamed(to: "New")
+        var now = t0
+        for attempt in 1...4 {
+            sync.typed(now: now)
+            now = now.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
+            XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now))
+            XCTAssertFalse(sync.hasPending, "attempt \(attempt): the old title still showing does not queue it again")
+        }
+        for _ in 0..<3 { XCTAssertNil(sync.observe(title: "Old", rowName: "New", now: now), "the row keeps the person's name") }
+        sync.rowRenamed(to: "Newer")
+        XCTAssertTrue(sync.hasPending, "a new name from the person is queued as before")
+    }
+
+    func testAnUnreadableOrDifferentTitleIsNotMistakenForARenameThatDidNotLand() {
+        var sync = LaneTitleSync(acknowledged: "Old")
+        sync.rowRenamed(to: "New")
+        sync.typed(now: t0)
+        let later = t0.addingTimeInterval(LaneTitleSync.awaitingWindow + 1)
+        XCTAssertNil(sync.observe(title: nil, rowName: "New", now: later))
+        XCTAssertFalse(sync.hasPending, "a title that cannot be read proves nothing, so it is not typed again")
+        sync.rowRenamed(to: "New")
+        sync.typed(now: t0)
+        XCTAssertNil(sync.observe(title: "Someone's own", rowName: "New", now: later))
+        XCTAssertFalse(sync.hasPending)
+    }
+
+    func testARenameLandingLateStillSettles() {
+        var sync = LaneTitleSync(acknowledged: "Old")
+        sync.rowRenamed(to: "New")
+        sync.typed(now: t0)
+        XCTAssertNil(sync.observe(title: "New", rowName: "New", now: t0.addingTimeInterval(40)))
+        XCTAssertFalse(sync.hasPending)
+        XCTAssertEqual(sync.acknowledged, "New")
+    }
+
+    func testAQueuedRenameBelongsToTheSessionItWasMadeFor() {
+        var sync = LaneTitleSync(acknowledged: "Old")
+        sync.rowRenamed(to: "New")
+        sync.sessionChanged()
+        XCTAssertFalse(sync.hasPending)
+        XCTAssertNil(sync.acknowledged)
+    }
+
+    @MainActor
+    func testRebindingARowToAnotherSessionDropsTheRenameQueuedForTheFirst() throws {
+        let defaults = UserDefaults(suiteName: "titlesync-rebind-\(UUID().uuidString)")!
+        let store = AgentLaneStore(configuration: .init(termProgram: "test", sessionFileDirectory: nil, summaryCacheFile: nil,
+                                                        pullRequestLedgerFile: nil, pullRequestSeedFile: nil),
+                                   backends: [CommandLaneBackend(id: "claude", displayName: "Claude", command: "claude")],
+                                   statusFeed: nil, defaults: defaults)
+        var lane = AgentLane(id: "a", title: "A", backendID: "claude")
+        lane.sessionName = "first"
+        store.sync(lanes: [lane])
+        store.rename("a", to: "Mine")
+        XCTAssertTrue(store.sessions["a"]?.titleSync.hasPending ?? false)
+        lane.sessionName = "second"
+        store.sessions["a"]?.update(lane: lane)
+        store.rowSessionChanged("a")
+        XCTAssertFalse(store.sessions["a"]?.titleSync.hasPending ?? true)
+        let waiting = defaults.dictionary(forKey: store.keys.titlePending) as? [String: String]
+        XCTAssertNil(waiting?["a"] ?? nil, "and it is not restored after a restart")
+    }
+
+    @MainActor
+    func testARowThatLearnsItsSessionIsNotRebound() throws {
+        let defaults = UserDefaults(suiteName: "titlesync-learn-\(UUID().uuidString)")!
+        let store = AgentLaneStore(configuration: .init(termProgram: "test", sessionFileDirectory: nil, summaryCacheFile: nil,
+                                                        pullRequestLedgerFile: nil, pullRequestSeedFile: nil),
+                                   backends: [CommandLaneBackend(id: "claude", displayName: "Claude", command: "claude")],
+                                   statusFeed: nil, defaults: defaults)
+        var lane = AgentLane(id: "a", title: "A", backendID: "claude")
+        store.sync(lanes: [lane])
+        store.rename("a", to: "Mine")
+        lane.agentSessionID = "abcd1234"
+        store.sessions["a"]?.update(lane: lane)
+        XCTAssertTrue(store.sessions["a"]?.titleSync.hasPending ?? false)
+    }
+
+    @MainActor
+    func testTwoRowsMatchedToOneRecordNeverTakeItsTitleOrSwapNames() throws {
+        let defaults = UserDefaults(suiteName: "titlesync-swap-\(UUID().uuidString)")!
+        let store = AgentLaneStore(configuration: .init(termProgram: "test", sessionFileDirectory: nil, summaryCacheFile: nil,
+                                                        pullRequestLedgerFile: nil, pullRequestSeedFile: nil),
+                                   backends: [CommandLaneBackend(id: "claude", displayName: "Claude", command: "claude")],
+                                   statusFeed: nil, defaults: defaults)
+        store.sync(lanes: [AgentLane(id: "a", title: "A", backendID: "claude"), AgentLane(id: "b", title: "B", backendID: "claude")])
+        store.rename("a", to: "Alpha")
+        store.rename("b", to: "Beta")
+        let record = LaneStatus(agent: "claude", state: .done, lane: "x", directory: "/work", sessionID: "same-session", event: "Stop")
+        store.sessions["a"]?.update(record: record)
+        store.sessions["b"]?.update(record: record)
+        for _ in 0..<4 {
+            store.adopt(sessionTitle: "Gamma", for: "a")
+            store.adopt(sessionTitle: "Gamma", for: "b")
+        }
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Alpha")
+        XCTAssertEqual(store.sessions["b"]?.customTitle, "Beta")
     }
 
     @MainActor

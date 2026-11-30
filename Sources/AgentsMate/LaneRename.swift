@@ -66,7 +66,8 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     /// A short line for the lane's row, or nil when nothing needs saying.
     public var notice: String? {
         switch self {
-        case .sent, .notSupported, .disabled, .notAttached: nil
+        case .sent, .notSupported, .disabled: nil
+        case .notAttached: "Agent rename waits: the session isn’t open here"
         case .agentNotInForeground: "Agent rename waits: it isn’t running here"
         case .busy: "Agent rename waits: it is working"
         case .askingPermission: "Agent rename waits: it is asking permission"

@@ -21,6 +21,14 @@ struct BringUndo: Equatable {
     var previousName: String?
     var folded: [Folded]
     var sessionName: String
+    /// The row's rename state as it was before the move, and what it was
+    /// right after, so Undo can tell whether anything changed since.
+    var renameState: LaneTitleSync?
+    var bindingAfter = 0
+    var nameAfter: String?
+    /// The session object the row had, so closing and reopening the same row id
+    /// cannot make an old Undo apply to the new one.
+    var rowKey: UUID?
 }
 
 /// The Mac a Bring Session Here runs on: nil is this Mac, else an ssh host
@@ -409,6 +417,12 @@ extension AgentLaneStore {
         var folded: [BringUndo.Folded] = []
         let others = rows(attaching: name, host: host, except: id)
         let order = displayOrder.map(\.id)
+        let renameBefore = session.titleSync
+        // What each row folded in had queued for its session, which is the one
+        // brought here.
+        let queuedOn = Dictionary(uniqueKeysWithValues: others.compactMap { other in
+            sessions[other]?.titleSync.pending.map { (other, $0) }
+        })
         for other in others {
             guard let lane = lanes.first(where: { $0.id == other }), lane.isClosable || isDetached(other) else { continue }
             let at = order.firstIndex(of: other)
@@ -429,12 +443,20 @@ extension AgentLaneStore {
         }
         lanes[index] = lane
         session.update(lane: lane)
+        rowSessionChanged(id)
+        // A rename queued on a row folded in is not carried to this one: that the same name
+        // and tmux program are the same session cannot be proved (another socket directory,
+        // another user, a restarted server), so it is said to be dropped, as it always was
+        // silently when the row closed.
+        if !queuedOn.isEmpty { session.showRenameNotice("A rename queued on a row that was folded in was not kept") }
         // Rows folded into the one brought here are not the person closing them.
         for entry in folded { close(entry.lane.id, origin: .system) }
         // The row is now on that session, so closing the other rows must not leave it hidden.
         unhide(lane)
         launch(id, attaching: name, host: host)
-        return BringUndo(rowID: id, previousLane: previous, previousName: previousName, folded: folded, sessionName: name)
+        return BringUndo(rowID: id, previousLane: previous, previousName: previousName, folded: folded, sessionName: name,
+                         renameState: renameBefore, bindingAfter: session.renameBinding, nameAfter: layout.names[id],
+                         rowKey: session.runKey)
     }
 
     private func launch(_ id: AgentLane.ID, attaching name: String, host: String?) {
@@ -457,8 +479,19 @@ extension AgentLaneStore {
             return
         }
         lanes[index] = undo.previousLane
-        sessions[undo.rowID]?.update(lane: undo.previousLane)
+        let row = sessions[undo.rowID]
+        row?.update(lane: undo.previousLane)
+        // Back to that session: its name and rename state come back with it, unless the
+        // row was renamed or pointed elsewhere since, or is not the same row object,
+        // in which case nothing queued for it is typed.
+        let nameNow = layout.names[undo.rowID]
+        let unchanged = row.map { $0.renameBinding == undo.bindingAfter && $0.runKey == undo.rowKey } == true
+            && nameNow == undo.nameAfter
+        rowSessionChanged(undo.rowID, unchanged ? .sameConversation : .another)
         setName(undo.rowID, to: undo.previousName)
+        if !unchanged, undo.previousName != nameNow {
+            row?.showRenameNotice("Undo put the earlier name back; a rename made since was not sent to it")
+        }
         for entry in undo.folded where entry.wasDetached {
             // A found row comes back from the next look for sessions, once it is no longer hidden.
             unhide(entry.lane)
@@ -475,6 +508,18 @@ extension AgentLaneStore {
             launch(undo.rowID, attaching: old, host: undo.previousLane.host)
         } else if bringSession.startsTerminals {
             reattach(undo.rowID, origin: .person)   // Undo is the person's command
+        }
+        // The queued rename comes back only once nothing is attached to the session
+        // brought here: the terminal was replaced, or there was none. A terminal
+        // left on the brought session would take it.
+        if unchanged, let state = undo.renameState, let row {
+            if row.isAttached && !bringSession.startsTerminals {
+                row.showRenameNotice("Undo kept the name; its rename was not restored while this row shows the session brought here")
+            } else {
+                row.titleSync = state
+                row.titleSync.resumedAfterUndo()
+                saveTitleSync(undo.rowID)
+            }
         }
         bringSession.undo = nil
         bringSession.notice = nil

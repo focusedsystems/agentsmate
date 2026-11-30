@@ -22,6 +22,7 @@ private struct FoundSource: LaneBackend {
     var box: FoundBox
     var keepsRunningWhenDetached: Bool { true }
     var canStop: Bool { true }
+    var renameCommand: String? { "/rename %@" }
     func stop(_ lane: AgentLane) { box.stop() }
     func launch(for lane: AgentLane, shell: String) -> TerminalLaunch {
         TerminalLaunch(executable: "/bin/sh", arguments: ["-c", "sleep 30"], directory: "/tmp")
@@ -97,7 +98,7 @@ final class FoundRowCleanupTests: XCTestCase {
         let defaults = defaults ?? UserDefaults(suiteName: "agentsmate-cleanup-\(UUID().uuidString)")!
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil)
         config.sessionLedger = ledgerOn ? SessionLedgerSource(folderPatterns: [ledger.path], jobsFolder: jobs) : nil
-        let wrapper = CommandLaneBackend.tmuxLane(id: "area.claude", displayName: "Area", command: "wrapper", statusAgent: "claude",
+        let wrapper = CommandLaneBackend.tmuxLane(id: "area.claude", displayName: "Area", command: "claude-remote", statusAgent: "claude",
                                                   variantFlag: "-n",
                                                   tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "area-2" }))
         let box = FoundBox()
@@ -370,6 +371,87 @@ final class FoundRowCleanupTests: XCTestCase {
                        "the merge is kept")
     }
 
+    func testMergingAnotherConversationDropsTheQueuedRenameButTheSameConversationKeepsIt() async throws {
+        for sameConversation in [false, true] {
+            try writeByLane(ownShort)
+            try writeJob(short: ownShort, full: ownFull)
+            let rig = rig()
+            rig.box.list = [session(ownShort, ownFull), session(otherShort, sameConversation ? ownFull : otherFull, name: "Other Work")]
+            await sweep(rig.store)
+            let store = rig.store
+            let foundID = try foundID(store, otherShort)
+            store.rename(laneID, to: "Mine")
+            let row = try XCTUnwrap(store.sessions[laneID])
+            if let at = store.lanes.firstIndex(where: { $0.id == laneID }) { store.lanes[at].agentConversationID = ownFull }
+            XCTAssertEqual(row.titleSync.pending, "Mine")
+            let before = row.renameBinding
+            store.merge(foundID, into: laneID)
+            XCTAssertGreaterThan(row.renameBinding, before, "a run started for the old id no longer applies")
+            XCTAssertEqual(row.titleSync.pending, sameConversation ? "Mine" : nil,
+                           sameConversation ? "the same conversation under a new short id keeps its queued name" : "another conversation")
+        }
+    }
+
+    func testARecordMatchedOnlyByFolderIsNotProofOfTheRowsConversation() async throws {
+        try writeByLane(ownShort)
+        try writeJob(short: ownShort, full: ownFull)
+        let rig = rig()
+        rig.box.list = [session(ownShort, ownFull), session(otherShort, otherFull, name: "Other Work")]
+        await sweep(rig.store)
+        let store = rig.store
+        let foundID = try foundID(store, otherShort)
+        store.rename(laneID, to: "Mine")
+        let row = try XCTUnwrap(store.sessions[laneID])
+        // A record that says the found session's conversation, matched to the row by its folder.
+        row.update(record: LaneStatus(agent: "claude", state: .done, lane: "x", directory: folder, sessionID: otherFull,
+                                      event: "Stop"), polled: nil)
+        store.merge(foundID, into: laneID)
+        XCTAssertNil(row.titleSync.pending, "nothing proves which conversation the row held, so the queued name goes")
+    }
+
+    func testAFoundRowsQueuedRenameGoesOnOnlyToTheOwnerOfThatExactSessionAndSaysSoOtherwise() async throws {
+        for ownerNamed in [false, true] {
+            try writeByLane(ownShort)
+            try writeJob(short: ownShort, full: ownFull)
+            let rig = rig()
+            rig.box.list = [session(ownShort, ownFull), session(otherShort, otherFull, name: "Other Work")]
+            await sweep(rig.store)
+            let store = rig.store
+            store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac")], selfName: "hub-mac"))
+            store.liveSelfNameOverride = "hub-mac"
+            let foundID = try foundID(store, otherShort)
+            if ownerNamed { store.setName(laneID, to: "Owner's own name") }
+            store.rename(foundID, to: "Found row name")
+            XCTAssertEqual(store.sessions[foundID]?.titleSync.pending, "Found row name")
+            store.merge(foundID, into: laneID)
+            let owner = try XCTUnwrap(store.sessions[laneID])
+            if ownerNamed {
+                XCTAssertEqual(owner.customTitle, "Owner's own name")
+                XCTAssertNotEqual(owner.titleSync.pending, "Found row name")
+                XCTAssertNotNil(owner.renameNotice, "the dropped rename is said")
+            } else {
+                XCTAssertEqual(owner.customTitle, "Found row name")
+                XCTAssertEqual(owner.titleSync.pending, "Found row name", "same exact session in the same place")
+            }
+        }
+    }
+
+    func testAFoundRowsQueuedRenameIsNotCarriedWhenWhereTheOwnerRunsCannotBeConfirmed() async throws {
+        try writeByLane(ownShort)
+        try writeJob(short: ownShort, full: ownFull)
+        let rig = rig()
+        rig.box.list = [session(ownShort, ownFull), session(otherShort, otherFull, name: "Other Work")]
+        await sweep(rig.store)
+        let store = rig.store
+        let foundID = try foundID(store, otherShort)
+        store.rename(foundID, to: "Found row name")
+        store.merge(foundID, into: laneID)
+        let owner = try XCTUnwrap(store.sessions[laneID])
+        XCTAssertEqual(owner.customTitle, "Found row name", "the name is taken as before")
+        XCTAssertNil(owner.titleSync.pending, "but a wrapper row with no registry may be on another Mac, so nothing is queued")
+        XCTAssertNotNil(owner.renameNotice)
+    }
+
     func testAFoundSessionOutsideEveryLanesFolderHasNothingToMergeInto() async throws {
         let rig = rig()
         rig.box.list = [DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Elsewhere", directory: "/w/elsewhere",
@@ -411,3 +493,4 @@ final class FoundRowCleanupTests: XCTestCase {
         XCTAssertEqual(read.byName, ["good": ownShort])
     }
 }
+

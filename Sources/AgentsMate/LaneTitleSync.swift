@@ -48,6 +48,16 @@ struct LaneTitleSync: Equatable {
         candidate = nil
     }
 
+    /// The row now shows another session, so nothing queued or settled
+    /// about the old one applies: a rename the person made for it is never
+    /// typed into this one, and this one's title is read afresh.
+    mutating func sessionChanged() {
+        pending = nil
+        awaiting = nil
+        candidate = nil
+        acknowledged = nil
+    }
+
     /// The person sent the row back to its automatic name. The agent's own
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
@@ -58,6 +68,14 @@ struct LaneTitleSync: Equatable {
         acknowledged = sessionTitle.flatMap { LaneRename.cleanName($0).isEmpty ? nil : LaneRename.cleanName($0) }
     }
 
+    /// This state comes back after an Undo, for the session it was about: a rename that
+    /// was typed and is still waiting for its confirmation starts a fresh window.
+    mutating func resumedAfterUndo(now: Date = Date()) {
+        if let waiting = awaiting {
+            awaiting = (waiting.name, now.addingTimeInterval(Self.awaitingWindow))
+        }
+    }
+
     /// The rename was typed into the agent.
     mutating func typed(now: Date = Date()) {
         guard let name = pending else { return }
@@ -66,7 +84,9 @@ struct LaneTitleSync: Equatable {
     }
 
     /// The agent's title as just read. Returns the name the row should take,
-    /// or nil when it should stay as it is.
+    /// or nil when it should stay as it is. A title that is not the one wanted
+    /// never changes a waiting name, and a typed one that never shows is not
+    /// typed again.
     mutating func observe(title: String?, rowName: String?, now: Date = Date()) -> String? {
         if let waiting = awaiting, now >= waiting.until { awaiting = nil }
         let clean = title.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
