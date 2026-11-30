@@ -33,9 +33,9 @@ private struct StubSource: LaneStatusSource {
 /// lane's primary among several sessions, and no title crossing between agents.
 @MainActor
 final class OneRowPerSessionTests: XCTestCase {
-    private let folder = "/w/coin"
+    private let folder = "/w/pebble"
     private var root: URL!
-    private var ledger: URL { root.appendingPathComponent("coin-lanes", isDirectory: true) }
+    private var ledger: URL { root.appendingPathComponent("pebble-lanes", isDirectory: true) }
     private var jobs: URL { root.appendingPathComponent("jobs", isDirectory: true) }
     private let emptyShort = "1111aaaa", olderShort = "2222bbbb", newerShort = "3333cccc"
 
@@ -49,7 +49,7 @@ final class OneRowPerSessionTests: XCTestCase {
 
     private func full(_ short: String) -> String { short + "-0000-4000-8000-000000000001" }
 
-    private func job(_ short: String, state: String, detail: String, prompted: Bool, updated: String, lane: String = "coin") throws {
+    private func job(_ short: String, state: String, detail: String, prompted: Bool, updated: String, lane: String = "pebble") throws {
         let settings = String(data: try JSONSerialization.data(withJSONObject: ["env": ["CLAUDE_LANE": lane]]), encoding: .utf8)!
         var object: [String: Any] = ["daemonShort": short, "sessionId": full(short), "resumeSessionId": full(short),
                                      "state": state, "detail": detail, "updatedAt": updated, "cwd": folder,
@@ -67,8 +67,8 @@ final class OneRowPerSessionTests: XCTestCase {
     private func makeStore(feed: LaneStatusFeed? = nil) -> (AgentLaneStore, Found) {
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil)
         config.sessionLedger = SessionLedgerSource(folderPatterns: [ledger.path], jobsFolder: jobs)
-        let wrapper = CommandLaneBackend.tmuxLane(id: "coin.claude", displayName: "Coin", command: "wrapper", statusAgent: "claude",
-                                                  tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "coin" }))
+        let wrapper = CommandLaneBackend.tmuxLane(id: "pebble.claude", displayName: "Pebble", command: "wrapper", statusAgent: "claude",
+                                                  tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "pebble" }))
         let box = Found()
         let store = AgentLaneStore(configuration: config, backends: [wrapper, FoundBackend(box: box)], statusFeed: feed,
                                    defaults: UserDefaults(suiteName: "agentsmate-onerow-\(UUID().uuidString)")!)
@@ -95,33 +95,33 @@ final class OneRowPerSessionTests: XCTestCase {
         try job(olderShort, state: "blocked", detail: "Keep the cap, or raise it?", prompted: true, updated: "2026-11-28T18:00:00.000Z")
         try job(newerShort, state: "blocked", detail: "8 items open", prompted: true, updated: "2026-11-28T19:00:00.000Z")
         // The wrapper's ledger names the empty session, as a restart under a new id leaves it.
-        try Data((emptyShort + "\n").utf8).write(to: ledger.appendingPathComponent("coin"))
+        try Data((emptyShort + "\n").utf8).write(to: ledger.appendingPathComponent("pebble"))
     }
 
     func testAnEmptySessionNeverOutranksOneWithHistoryAndNothingIsLost() async throws {
         try threeSessions()
         let (store, box) = makeStore()
-        store.add(AgentLane(id: "coin", title: "Coin", directory: URL(fileURLWithPath: folder), backendID: "coin.claude", isClosable: true),
+        store.add(AgentLane(id: "pebble", title: "Pebble", directory: URL(fileURLWithPath: folder), backendID: "pebble.claude", isClosable: true),
                   open: false)
-        box.list = [discovered(emptyShort, name: "Coin"), discovered(olderShort, name: "Coin · Clearing"),
-                    discovered(newerShort, name: "Personal - Coin")]
-        let ledgerBefore = try Data(contentsOf: ledger.appendingPathComponent("coin"))
+        box.list = [discovered(emptyShort, name: "Pebble"), discovered(olderShort, name: "Pebble · Clearing"),
+                    discovered(newerShort, name: "Personal - Pebble")]
+        let ledgerBefore = try Data(contentsOf: ledger.appendingPathComponent("pebble"))
         await sweep(store)
 
         XCTAssertEqual(store.ownedSession(for: store.lanes[0])?.agentID, newerShort,
                        "of the sessions with history, the latest one waiting on a question is the lane's")
         XCTAssertEqual(foundShorts(store).sorted(), [emptyShort, olderShort], "the others stay, each its own session")
-        XCTAssertEqual(store.laneSiblings["coin"]?.map(\.agentID), [emptyShort, olderShort])
-        XCTAssertEqual(try Data(contentsOf: ledger.appendingPathComponent("coin")), ledgerBefore, "choosing never rewrites the ledger")
+        XCTAssertEqual(store.laneSiblings["pebble"]?.map(\.agentID), [emptyShort, olderShort])
+        XCTAssertEqual(try Data(contentsOf: ledger.appendingPathComponent("pebble")), ledgerBefore, "choosing never rewrites the ledger")
         let shown = Set(store.groups.flatMap(\.lanes).map(\.id))
-        XCTAssertEqual(store.siblingRows["coin"]?.count, 2)
-        XCTAssertTrue(store.siblingRows["coin"]!.allSatisfy { !shown.contains($0) }, "the other sessions are collapsed out of the list")
-        XCTAssertTrue(store.siblingRows["coin"]!.allSatisfy { store.sessions[$0] != nil }, "and still reachable")
-        XCTAssertTrue(store.menuState(for: try XCTUnwrap(store.sessions["coin"])).hasOtherSessions)
+        XCTAssertEqual(store.siblingRows["pebble"]?.count, 2)
+        XCTAssertTrue(store.siblingRows["pebble"]!.allSatisfy { !shown.contains($0) }, "the other sessions are collapsed out of the list")
+        XCTAssertTrue(store.siblingRows["pebble"]!.allSatisfy { store.sessions[$0] != nil }, "and still reachable")
+        XCTAssertTrue(store.menuState(for: try XCTUnwrap(store.sessions["pebble"])).hasOtherSessions)
 
-        store.setSiblingsExpanded(true, for: "coin")
+        store.setSiblingsExpanded(true, for: "pebble")
         let expanded = Set(store.groups.flatMap(\.lanes).map(\.id))
-        XCTAssertTrue(store.siblingRows["coin"]!.allSatisfy(expanded.contains), "expanding lists them under the lane")
+        XCTAssertTrue(store.siblingRows["pebble"]!.allSatisfy(expanded.contains), "expanding lists them under the lane")
     }
 
     func testASessionWorkingAThenOutranksOneWaitingEvenIfOlder() throws {
@@ -158,23 +158,23 @@ final class OneRowPerSessionTests: XCTestCase {
     }
 
     func testARowThatDoesNotOwnASessionNeverTakesItsStatusByFolder() async throws {
-        try Data((newerShort + "\n").utf8).write(to: ledger.appendingPathComponent("coin"))
+        try Data((newerShort + "\n").utf8).write(to: ledger.appendingPathComponent("pebble"))
         try job(newerShort, state: "working", detail: "busy", prompted: true, updated: "2026-11-28T19:00:00.000Z")
-        let polled = LaneStatus(agent: "claude", state: .running, lane: "Coin · Clearing", directory: folder, sessionID: full(newerShort),
+        let polled = LaneStatus(agent: "claude", state: .running, lane: "Pebble · Clearing", directory: folder, sessionID: full(newerShort),
                                 message: ClaudeAgentsList.backgroundMessage, event: ClaudeAgentsList.event,
                                 updatedAt: Date(), agentID: newerShort)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("status-\(UUID().uuidString)")
         let feed = LaneStatusFeed(directory: LaneStatusDirectory(url: dir), sources: [StubSource(list: [polled])])
         let (store, _) = makeStore(feed: feed)
-        store.add(AgentLane(id: "coin", title: "Coin", directory: URL(fileURLWithPath: folder), backendID: "coin.claude", isClosable: true),
+        store.add(AgentLane(id: "pebble", title: "Pebble", directory: URL(fileURLWithPath: folder), backendID: "pebble.claude", isClosable: true),
                   open: false)
-        store.add(AgentLane(id: "registry", title: "Registry", directory: URL(fileURLWithPath: folder), backendID: "coin.claude",
+        store.add(AgentLane(id: "registry", title: "Registry", directory: URL(fileURLWithPath: folder), backendID: "pebble.claude",
                             isClosable: false, statusMatch: .directory(folder, agent: nil)), open: false)
         feed.start()
         await sweep(store)
-        for _ in 0..<200 where store.sessions["coin"]?.record == nil { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<200 where store.sessions["pebble"]?.record == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(store.ownedSession(for: store.lanes[0])?.agentID, newerShort)
-        XCTAssertNotNil(store.sessions["coin"]?.record)
+        XCTAssertNotNil(store.sessions["pebble"]?.record)
         XCTAssertNil(store.sessions["registry"]?.record, "the registry row did not claim it, so it shows no one else's session")
         XCTAssertNil(store.ownedSession(for: store.lanes[1]))
         store.detachAll()
@@ -183,23 +183,23 @@ final class OneRowPerSessionTests: XCTestCase {
     // MARK: No titles across agents
 
     func testACodexRowNeverTakesAClaudeSessionsTitle() async throws {
-        let polled = LaneStatus(agent: "claude", state: .running, lane: "Coin · Faster", directory: folder, sessionID: full(newerShort),
+        let polled = LaneStatus(agent: "claude", state: .running, lane: "Pebble · Faster", directory: folder, sessionID: full(newerShort),
                                 message: ClaudeAgentsList.backgroundMessage, event: ClaudeAgentsList.event,
                                 updatedAt: Date(), agentID: newerShort)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("status-\(UUID().uuidString)")
         let feed = LaneStatusFeed(directory: LaneStatusDirectory(url: dir), sources: [StubSource(list: [polled])])
         let (store, _) = makeStore(feed: feed)
-        let codex = CommandLaneBackend.tmuxLane(id: "coin.codex", displayName: "Codex", command: "codex-remote", statusAgent: nil,
-                                                tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "cx-coin" }))
+        let codex = CommandLaneBackend.tmuxLane(id: "pebble.codex", displayName: "Codex", command: "codex-remote", statusAgent: nil,
+                                                tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "cx-pebble" }))
         store.register(codex)
-        store.add(AgentLane(id: "codex-lane", title: "Coin Codex", directory: URL(fileURLWithPath: folder), backendID: "coin.codex",
+        store.add(AgentLane(id: "codex-lane", title: "Pebble Codex", directory: URL(fileURLWithPath: folder), backendID: "pebble.codex",
                             isClosable: true, statusMatch: .directory(folder, agent: nil)), open: false)
         feed.start()
         try await Task.sleep(for: .milliseconds(600))
         let row = try XCTUnwrap(store.sessions["codex-lane"])
         XCTAssertNil(row.record, "a Claude record is not a Codex row's")
         XCTAssertNil(row.polledName)
-        XCTAssertEqual(row.title, "Coin Codex", "its own title stays")
+        XCTAssertEqual(row.title, "Pebble Codex", "its own title stays")
         store.detachAll()
     }
 

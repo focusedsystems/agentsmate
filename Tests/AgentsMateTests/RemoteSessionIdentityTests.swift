@@ -45,7 +45,7 @@ final class RemoteSessionIdentityTests: XCTestCase {
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("remote-id-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("coin-lanes/by-lane"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("pebble-lanes/by-lane"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("jobs"), withIntermediateDirectories: true)
     }
 
@@ -80,7 +80,7 @@ final class RemoteSessionIdentityTests: XCTestCase {
         config.hostSessions = place == .remote
             ? HostSessionsConfiguration(claude: "/usr/bin/true", tmux: "/usr/bin/true", ssh: "/usr/bin/true", hosts: hosts) : nil
         config.sessionLedger = place == .local
-            ? SessionLedgerSource(folderPatterns: [root.appendingPathComponent("coin-lanes").path], jobsFolder: root.appendingPathComponent("jobs"))
+            ? SessionLedgerSource(folderPatterns: [root.appendingPathComponent("pebble-lanes").path], jobsFolder: root.appendingPathComponent("jobs"))
             : nil
         let claude = CommandLaneBackend.tmuxLane(id: "cmd.claude", displayName: "Claude", command: "claude-remote", statusAgent: "claude",
                                                  tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "orchard" }))
@@ -122,9 +122,9 @@ final class RemoteSessionIdentityTests: XCTestCase {
         let store = rig.store
         switch place {
         case .local:
-            try "\(claudeShort)\n".write(to: root.appendingPathComponent("coin-lanes/orchard"), atomically: true, encoding: .utf8)
-            try "\(claudeShort)\n".write(to: root.appendingPathComponent("coin-lanes/by-lane/\(savedLane)"), atomically: true, encoding: .utf8)
-            try "\(savedLane)\n".write(to: root.appendingPathComponent("coin-lanes/by-lane/\(savedLane).key"), atomically: true, encoding: .utf8)
+            try "\(claudeShort)\n".write(to: root.appendingPathComponent("pebble-lanes/orchard"), atomically: true, encoding: .utf8)
+            try "\(claudeShort)\n".write(to: root.appendingPathComponent("pebble-lanes/by-lane/\(savedLane)"), atomically: true, encoding: .utf8)
+            try "\(savedLane)\n".write(to: root.appendingPathComponent("pebble-lanes/by-lane/\(savedLane).key"), atomically: true, encoding: .utf8)
             rig.feed?.start()
             for _ in 0..<200 where store.sessions[savedLane]?.record == nil { try await Task.sleep(for: .milliseconds(20)) }
             await sweep(store)
@@ -166,33 +166,33 @@ final class RemoteSessionIdentityTests: XCTestCase {
     func testFleetMateSetupLocal() async throws { try await checkFleet(.local) }
     func testFleetMateSetupRemote() async throws { try await checkFleet(.remote) }
 
-    // MARK: Coinflow remote
+    // MARK: Quill remote
 
-    func testCashflowRemoteKeepsEverySessionAndNeverPicksTheEmptyOne() throws {
+    func testRemoteKeepsEverySessionAndNeverPicksTheEmptyOne() throws {
         let empty = "1111aaaa", older = "2222bbbb", newer = "3333cccc"
-        let lines = ["N\tcoin\t\(empty)",
-                     "J\t\(empty)\t\(empty)-0000-4000-8000-000000000001\t\(empty)-0000-4000-8000-000000000001\tcoin\t0\tworking\t1\t2026-11-28T19:30:00.000Z",
-                     "J\t\(older)\t\(older)-0000-4000-8000-000000000001\t\(older)-0000-4000-8000-000000000001\tcoin\t1\tblocked\t0\t2026-11-28T18:00:00.000Z",
-                     "J\t\(newer)\t\(newer)-0000-4000-8000-000000000001\t\(newer)-0000-4000-8000-000000000001\tcoin\t1\tblocked\t0\t2026-11-28T19:00:00.000Z"]
+        let lines = ["N\tpebble\t\(empty)",
+                     "J\t\(empty)\t\(empty)-0000-4000-8000-000000000001\t\(empty)-0000-4000-8000-000000000001\tpebble\t0\tworking\t1\t2026-11-28T19:30:00.000Z",
+                     "J\t\(older)\t\(older)-0000-4000-8000-000000000001\t\(older)-0000-4000-8000-000000000001\tpebble\t1\tblocked\t0\t2026-11-28T18:00:00.000Z",
+                     "J\t\(newer)\t\(newer)-0000-4000-8000-000000000001\t\(newer)-0000-4000-8000-000000000001\tpebble\t1\tblocked\t0\t2026-11-28T19:00:00.000Z"]
         let rig = rig(.remote, records: [])
         let store = rig.store
-        let coinBackend = CommandLaneBackend.tmuxLane(id: "cmd.coin", displayName: "Coin", command: "claude-remote", statusAgent: "claude",
-                                                      tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "coin" }))
-        store.register(coinBackend)
-        store.add(AgentLane(id: "coin", title: "Coin", directory: URL(fileURLWithPath: "/w/coin"), backendID: "cmd.coin", isClosable: true),
+        let pebbleBackend = CommandLaneBackend.tmuxLane(id: "cmd.pebble", displayName: "Pebble", command: "claude-remote", statusAgent: "claude",
+                                                      tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "pebble" }))
+        store.register(pebbleBackend)
+        store.add(AgentLane(id: "pebble", title: "Pebble", directory: URL(fileURLWithPath: "/w/pebble"), backendID: "cmd.pebble", isClosable: true),
                   open: false)
         var listing = HostSessionListing(claude: [empty, older, newer].map { record($0, name: "s-\($0)") })
         listing.ledger = listingText(lines)
         store.received(listing, from: "hub-mac", hosts: hosts)
         store.received(found: [empty, older, newer].map {
             .init(backendID: "claude-bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "s-\($0)",
-                                                                       directory: "/w/coin", host: "hub-mac",
+                                                                       directory: "/w/pebble", host: "hub-mac",
                                                                        sessionID: $0 + "-0000-4000-8000-000000000001", agentID: $0))
         })
         XCTAssertEqual(store.ownedSession(for: store.lanes[0]), .init(host: "hub-mac", agentID: newer), "the empty session is not primary")
         let others = store.lanes.filter { store.isDetached($0.id) }.compactMap { DetachedSessions.ownSession(ofLaneID: $0.id)?.id }.sorted()
         XCTAssertEqual(others, [empty, older], "both the other sessions stay reachable, none merged or stopped")
-        XCTAssertEqual(store.siblingRows["coin"]?.count, 2)
+        XCTAssertEqual(store.siblingRows["pebble"]?.count, 2)
     }
 
     // MARK: Host safety

@@ -9,14 +9,14 @@ final class ResumeSessionTests: XCTestCase {
     // MARK: The refusal
 
     func testTheRefusalNamesTheSession() {
-        let text = "\"Workshop · Outline Review\" is running in the background (7bd28ac9). "
+        let text = "\"Thimble · Outline Review\" is running in the background (7bd28ac9). "
             + "Run claude attach 7bd28ac9 to open it, or claude stop 7bd28ac9 first to resume it here."
         XCTAssertEqual(BackgroundSessionRefusal.sessionID(in: text), "7bd28ac9")
     }
 
     func testALineWrappedInTheMiddleOfTheIDIsStillFound() {
         let rows = [
-            "  \"Workshop · Outline Review\" is running in the background (7bd2",
+            "  \"Thimble · Outline Review\" is running in the background (7bd2",
             "8ac9). Run claude attach 7bd28",
             "ac9 to open it, or claude stop 7bd28ac9 first to resume it here.            ",
         ]
@@ -43,19 +43,19 @@ final class ResumeSessionTests: XCTestCase {
     private func list() -> Data {
         Data("""
         [
-         {"id":"7bd28ac9","sessionId":"\(full)","name":"Workshop · Outline","cwd":"/work/workshop","kind":"background","state":"done","startedAt":2000000},
-         {"id":"11112222","sessionId":"11112222-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Old","cwd":"/work/workshop/sub","kind":"background","state":"stopped","startedAt":3000000},
-         {"id":"33334444","sessionId":"33334444-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Older","cwd":"/work/workshop","kind":"background","state":"stopped","startedAt":1000000},
-         {"id":"55556666","sessionId":"55556666-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Elsewhere","cwd":"/work/workshopx","kind":"background","state":"working"},
+         {"id":"7bd28ac9","sessionId":"\(full)","name":"Thimble · Outline","cwd":"/work/thimble","kind":"background","state":"done","startedAt":2000000},
+         {"id":"11112222","sessionId":"11112222-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Old","cwd":"/work/thimble/sub","kind":"background","state":"stopped","startedAt":3000000},
+         {"id":"33334444","sessionId":"33334444-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Older","cwd":"/work/thimble","kind":"background","state":"stopped","startedAt":1000000},
+         {"id":"55556666","sessionId":"55556666-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Elsewhere","cwd":"/work/thimblex","kind":"background","state":"working"},
          {"id":"77778888","sessionId":"77778888-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"Other","cwd":"/work/other","kind":"background","state":"working"},
-         {"pid":4,"sessionId":"99990000-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"tty","cwd":"/work/workshop","kind":"interactive","status":"busy"}
+         {"pid":4,"sessionId":"99990000-3f2a-4c1e-9b4d-1a2b3c4d5e6f","name":"tty","cwd":"/work/thimble","kind":"interactive","status":"busy"}
         ]
         """.utf8)
     }
 
     func testTheFoldersSessionsAreListedRunningFirst() {
-        let found = ResumableSessions.parse(list(), under: "/work/workshop")
-        XCTAssertEqual(found.map(\.name), ["Workshop · Outline", "Old", "Older"])
+        let found = ResumableSessions.parse(list(), under: "/work/thimble")
+        XCTAssertEqual(found.map(\.name), ["Thimble · Outline", "Old", "Older"])
         XCTAssertEqual(found.map(\.isRunning), [true, false, false])
         XCTAssertEqual(found.first?.shortID, "7bd28ac9")
     }
@@ -85,7 +85,7 @@ final class ResumeSessionTests: XCTestCase {
     }
 
     func testARunningSessionOpensInANewRowBesideTheLaneThatSawTheRefusal() throws {
-        let origin = AgentLane(id: "origin", title: "Workshop", directory: URL(fileURLWithPath: "/work/workshop"),
+        let origin = AgentLane(id: "origin", title: "Thimble", directory: URL(fileURLWithPath: "/work/thimble"),
                                backendID: "claude-bg", isClosable: true, section: "Personal")
         let store = store(cache: try cacheFile(), lanes: [origin])
         let id = try XCTUnwrap(store.openRunningSession("7bd28ac9", near: "origin", origin: .person))
@@ -102,9 +102,9 @@ final class ResumeSessionTests: XCTestCase {
     }
 
     func testAStoppedSessionResumesWithBgResumeAndStopsNothing() throws {
-        let lane = AgentLane(id: "new", title: "Old", directory: URL(fileURLWithPath: "/work/workshop"), backendID: "claude-bg")
+        let lane = AgentLane(id: "new", title: "Old", directory: URL(fileURLWithPath: "/work/thimble"), backendID: "claude-bg")
         let choice = ResumableSession(id: "11112222-3f2a-4c1e-9b4d-1a2b3c4d5e6f", shortID: "11112222", name: "Old",
-                                      directory: "/work/workshop/sub", isRunning: false, startedAt: nil)
+                                      directory: "/work/thimble/sub", isRunning: false, startedAt: nil)
         let backend = ClaudeBackgroundLaneBackend(id: "claude-bg")
         let here = AgentLaneStore.resumeLaunch(for: choice, lane: lane, host: nil, backend: backend,
                                                config: HostSessionsConfiguration())
