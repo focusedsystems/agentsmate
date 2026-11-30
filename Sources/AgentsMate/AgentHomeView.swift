@@ -20,6 +20,8 @@ public struct AgentHomeView: View {
     @State private var query = ""
     @FocusState private var boardFocused: Bool
     @State private var searchFocused = false
+    /// The width the board was given, which picks four across or two rows of two.
+    @State private var boardWidth: CGFloat?
 
     @AppStorage private var filterAttached: Bool
     @AppStorage private var filterRunning: Bool
@@ -53,7 +55,7 @@ public struct AgentHomeView: View {
         let loading = store.homeLoading
         VStack(spacing: 0) {
             header(totals, progress: progress)
-                .frame(height: headerHeight, alignment: .bottom)
+                .frame(minHeight: headerHeight, alignment: .bottom)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { headerTop = $0 }
             Divider()
             if (progress.isLoading || loading.isLoading) && !store.startsFromLiveSnapshot {
@@ -151,7 +153,7 @@ public struct AgentHomeView: View {
 
     /// The board: a column per state, a card per session.
     private func board(_ columns: [(section: AgentHomeSection, items: [AgentHomeItem])]) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        AgentHomeBoardLayout {
             ForEach(columns, id: \.section) { column in
                 AgentHomeColumn(section: column.section, count: column.items.count, selection: selection) {
                     ForEach(column.items) { item in
@@ -171,8 +173,8 @@ public struct AgentHomeView: View {
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boardWidth = $0 }
         .focusable()
         .focusEffectDisabled()
         .focused($boardFocused)
@@ -195,7 +197,8 @@ public struct AgentHomeView: View {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         let ids = columns.map { $0.items.map(\.id) }
         func go(_ move: AgentHome.Move) -> KeyPress.Result {
-            selection = AgentHome.move(move, from: selection, in: ids)
+            selection = AgentHome.move(move, from: selection, in: ids,
+                                       arrangement: AgentHomeBoardMetrics.arrangement(forWidth: boardWidth))
             return .handled
         }
         switch press.key {
@@ -246,15 +249,14 @@ public struct AgentHomeView: View {
     }
 
     private func header(_ totals: AgentHome.Totals, progress: LaneLoadProgress) -> some View {
-        HStack(spacing: 14) {
+        AgentHomeRowLayout(trailingLast: true) {
             total(totals.needsYou, "need you", symbol: "hand.raised.fill", color: .orange, progress: progress)
             total(totals.working, "working", symbol: "bolt.fill", color: .green, progress: progress)
             total(totals.recent, "idle or done", symbol: "moon.fill", color: .secondary, progress: progress)
-            Spacer(minLength: 8)
             searchField
         }
         .padding(.horizontal, 16)
-        .frame(height: AgentsModeMetrics.headerRowHeight)
+        .frame(minHeight: AgentsModeMetrics.headerRowHeight)
     }
 
     private func total(_ count: Int, _ noun: String, symbol: String, color: Color,
@@ -273,17 +275,17 @@ public struct AgentHomeView: View {
         AgentsSearchField(text: $query, prompt: "Filter", isFocused: $searchFocused, controlSize: .small,
                           identifier: "AgentHomeFilter",
                           onSubmit: { boardFocused = true }, onClear: { query = ""; boardFocused = true })
-            .frame(width: 200)
+            .frame(maxWidth: .infinity)
             .help("Filter by name, folder, section, summary or your recent prompts; or just start typing on the board")
             .accessibilityLabel("Filter sessions")
     }
 
     /// How many lanes have loaded, and each host that was asked.
     private func loadingRow(_ loading: AgentHomeLoading, progress: LaneLoadProgress) -> some View {
-        HStack(spacing: 10) {
+        AgentHomeRowLayout(spacing: 10, lineSpacing: 4) {
             Text(progress.title).font(.callout).monospacedDigit().foregroundStyle(.secondary)
             ProgressView(value: Double(progress.finished), total: Double(max(progress.total, 1)))
-                .frame(maxWidth: 160)
+                .frame(width: 160)
                 .accessibilityLabel("Sessions loaded")
                 .accessibilityValue("\(progress.finished) of \(progress.total)")
             ForEach(loading.hosts) { host in
@@ -310,7 +312,6 @@ public struct AgentHomeView: View {
             if loading.findingSessions {
                 Text("Looking for sessions…").font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
@@ -320,11 +321,10 @@ public struct AgentHomeView: View {
 
     /// The columns stay while a search or filter matches nothing; this says why they are empty.
     private var noMatchesRow: some View {
-        HStack(spacing: 10) {
+        AgentHomeRowLayout(spacing: 10, lineSpacing: 4) {
             Text("No Matching Sessions").font(.callout).foregroundStyle(.secondary)
             Button("Show All") { clearFilters() }
                 .controlSize(.small)
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
@@ -332,14 +332,13 @@ public struct AgentHomeView: View {
 
     /// With no lanes at all the columns stay, empty, under this row.
     private var noLanesRow: some View {
-        HStack(spacing: 10) {
+        AgentHomeRowLayout(spacing: 10, lineSpacing: 4) {
             Text("No Sessions").font(.callout)
             Text(store.homeLoading.isLoading ? "Still asking for sessions…"
                  : "Pick a \(labels.laneNoun) in the sidebar, or start a new session.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             newSessionButton
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
@@ -394,7 +393,7 @@ struct AgentHomeColumn<Cards: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(section.title)
+                Text(section.title).lineLimit(1)
                 Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
             }
             .font(.headline)
@@ -422,7 +421,7 @@ struct AgentHomeColumn<Cards: View>: View {
             }
             }
         }
-        .frame(minWidth: 200, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
         .accessibilityElement(children: .contain)
