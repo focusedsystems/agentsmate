@@ -4,6 +4,11 @@ import XCTest
 private let nonce = "0123456789abcdef"
 
 final class TmuxHubProbeTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        print(ProcessIdentity.line("TmuxHubProbeTests"))
+    }
+
     private func board(_ keys: [String] = ["work"]) -> Data {
         var b = OpenLaneBoard()
         b.replay(keys.map { .init(.open, OpenLaneKey(kind: "tmux", host: "hub-mac", session: $0)!) })

@@ -9,6 +9,11 @@ struct TmuxRequiredButMissing: Error, CustomStringConvertible {
 /// The attach line run against a real tmux, on a socket of its own that the
 /// test creates and removes. Skipped where tmux is not installed.
 final class AttachOnlyTmuxTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        print(ProcessIdentity.line("AttachOnlyTmuxTests"))
+    }
+
     private var socket = ""
     private var tmux = ""
     private var children: [Process] = []

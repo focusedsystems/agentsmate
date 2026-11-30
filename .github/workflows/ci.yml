@@ -111,7 +111,9 @@ jobs:
 
       - name: Show the facts the test run recorded about itself
         if: ${{ always() }}
-        run: grep -a '^FACTS runner:' "$RUNNER_TEMP/swift-test.log" || echo "the facts test printed no FACTS line"
+        run: |
+          grep -a 'FACTS runner:' "$RUNNER_TEMP/swift-test.log" || echo "the facts test printed no FACTS line"
+          exit 0
 
       - name: Check that the real tmux tests ran, by name, and passed
         if: ${{ always() }}
@@ -128,4 +130,4 @@ jobs:
         run: |
           grep -E 'TmuxHubProbeTests' .github/scripts/required-tmux-tests.txt > "$RUNNER_TEMP/probe-required.txt"
           python3 .github/scripts/check_attach_tests.py "$RUNNER_TEMP/probe-test.log" \
-            --required "$RUNNER_TEMP/probe-required.txt" --exit-file "$RUNNER_TEMP/probe-test.exit" --bundles 1 --minimum 2
+            --required "$RUNNER_TEMP/probe-required.txt" --exit-file "$RUNNER_TEMP/probe-test.exit" --bundles 1 --minimum 2 --labels TmuxHubProbeTests --no-facts

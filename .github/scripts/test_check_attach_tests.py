@@ -92,6 +92,21 @@ class CheckerTests(unittest.TestCase):
             problems = checker.check(fixture("good"), self.required, text, 2)
             self.assertTrue(any(expected in p for p in problems), text)
 
+    def test_the_facts_line_must_be_there_once_whole_small_and_without_a_home_path(self):
+        expectations = {"facts_line_missing": "is missing", "facts_line_repeated": "printed 2 times", "facts_line_partial": "partial",
+                        "facts_line_oversized": "over the limit", "facts_line_home_path": "home path"}
+        for log, expected in expectations.items():
+            self.assertTrue(any(expected in p for p in self.problems(log)), log)
+
+    def test_the_facts_and_the_tests_must_come_from_one_process(self):
+        self.assertTrue(any("did not all run in one process" in p for p in self.problems("process_mismatch")))
+        self.assertTrue(any("no PROCESS-ID line from RunnerFactsTests" in p for p in self.problems("process_label_missing")))
+
+    def test_the_separate_probe_run_needs_only_its_own_process_line(self):
+        required = [r for r in self.required if r[0] == "TmuxHubProbeTests"]
+        log = fixture("good")
+        self.assertEqual(checker.check(log, required, "0\n", 2, 2, ("TmuxHubProbeTests",), False), [])
+
     def test_a_prefix_on_every_line_still_reads(self):
         prefixed = "".join("Build and test\tTest\t2026-01-01T00:00:00.0000000Z " + line + "\n" for line in fixture("good").splitlines())
         self.assertEqual(checker.check(prefixed, self.required, "0\n", 2), [])

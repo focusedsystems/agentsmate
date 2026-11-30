@@ -22,6 +22,13 @@ FINAL = re.compile(r"Test Suite '(All tests|Selected tests)' (passed|failed) at 
 BUNDLE_START = re.compile(r"Test Suite '([^']+\.xctest)' started at ")
 BUNDLE_END = re.compile(r"Test Suite '([^']+\.xctest)' (passed|failed) at ")
 SIGNALS = re.compile(r"exited with signal|Fatal error|Segmentation fault|Illegal instruction|Bus error|Trace/BPT trap|Abort trap")
+PROCESS_ID = re.compile(r"PROCESS-ID label=(\w+) pid=(\d+) start=(-?\d+)")
+FACTS_LINE = re.compile(r"^.*?(FACTS runner:.*)$", re.M)
+FACTS_KEYS = ("os=", "arch=", "pid=", "TERM=", "isatty0=", "isatty1=", "isatty2=", "devtty_opens=", "tmux_path=", "tmux_file=",
+              "tmux_version=", "tmux_sha256=", "script_pty=[", "client_TERM=", "server_version=", "server_file=", "server_sha256=",
+              "client_file=", "client_sha256=")
+FACTS_LIMIT = 4000
+HOME_PATH = re.compile(r"/Users/[^\s/]+|/home/[^\s/]+|[A-Za-z]:\\Users\\")
 EVENT = re.compile(r"Test Case '-\[AgentsMateTests\.(\w+) (\w+)\]' (started|passed|failed|skipped)")
 
 
@@ -41,7 +48,7 @@ def read_exit_status(text):
     return int(text) if re.fullmatch(r"-?\d+", text) else None
 
 
-def check(log_text, required, exit_text, bundles=1, minimum=12):
+def check(log_text, required, exit_text, bundles=1, minimum=12, labels=("AttachOnlyTmuxTests", "TmuxHubProbeTests", "RunnerFactsTests"), facts=True, forbid=()):
     """Return a list of problems; an empty list means every required test ran and passed and the run finished."""
     problems = []
     status = read_exit_status(exit_text)
@@ -94,6 +101,48 @@ def check(log_text, required, exit_text, bundles=1, minimum=12):
         problems.append("the run never reached its final summary line")
     elif final[-1][1] != "passed":
         problems.append("the final summary says the run failed")
+    problems += check_process(log_text, labels)
+    if facts:
+        problems += check_facts(log_text, forbid)
+    return problems
+
+
+def check_process(log_text, labels):
+    """The facts and the real tmux tests must come from one process: every PROCESS-ID line carries the same pid and start time."""
+    found = {}
+    for label, pid, start in PROCESS_ID.findall(log_text):
+        found.setdefault(label, set()).add((pid, start))
+    problems = []
+    for label in labels:
+        if label not in found:
+            problems.append(f"no PROCESS-ID line from {label}, so its process cannot be matched to the others")
+    every = set().union(*found.values()) if found else set()
+    if len(every) > 1:
+        problems.append(f"the tests did not all run in one process: {len(every)} different pid/start pairs were printed")
+    if any(start == "-1" for _, start in every):
+        problems.append("a process start time could not be read")
+    return problems
+
+
+def check_facts(log_text, forbid=()):
+    """Exactly one complete FACTS line, of bounded size, with no home path in it. Never changes the test step's own result."""
+    lines = FACTS_LINE.findall(log_text)
+    if not lines:
+        return ["the FACTS line is missing"]
+    problems = []
+    if len(lines) > 1:
+        problems.append(f"the FACTS line is printed {len(lines)} times")
+    line = lines[0]
+    if len(line) > FACTS_LIMIT:
+        problems.append(f"the FACTS line is {len(line)} characters, over the limit of {FACTS_LIMIT}")
+    missing = [key for key in FACTS_KEYS if key not in line]
+    if missing:
+        problems.append("the FACTS line is partial; missing " + ", ".join(missing))
+    if HOME_PATH.search(line):
+        problems.append("the FACTS line contains a home path")
+    for word in forbid:
+        if word and word in line:
+            problems.append("the FACTS line contains a forbidden word")
     return problems
 
 
@@ -104,6 +153,9 @@ def main(argv):
     parser.add_argument("--exit-file", required=True)
     parser.add_argument("--bundles", type=int, default=1)
     parser.add_argument("--minimum", type=int, default=12)
+    parser.add_argument("--labels", default="AttachOnlyTmuxTests,TmuxHubProbeTests,RunnerFactsTests")
+    parser.add_argument("--no-facts", action="store_true")
+    parser.add_argument("--forbid", action="append", default=[])
     args = parser.parse_args(argv)
     try:
         required = parse_required(open(args.required).read())
@@ -118,7 +170,7 @@ def main(argv):
         exit_text = open(args.exit_file).read()
     except OSError:
         exit_text = ""
-    problems = check(log, required, exit_text, args.bundles, args.minimum)
+    problems = check(log, required, exit_text, args.bundles, args.minimum, tuple(args.labels.split(",")), not args.no_facts, tuple(args.forbid))
     if problems:
         print(f"The real tmux tests did not all run and pass ({len(problems)} problem(s)):")
         for problem in problems:
