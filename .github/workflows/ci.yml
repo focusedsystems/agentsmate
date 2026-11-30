@@ -109,6 +109,10 @@ jobs:
           echo "$status" > "$RUNNER_TEMP/probe-test.exit"
           exit "$status"
 
+      - name: Show the facts the test run recorded about itself
+        if: ${{ always() }}
+        run: grep -a '^FACTS runner:' "$RUNNER_TEMP/swift-test.log" || echo "the facts test printed no FACTS line"
+
       - name: Check that the real tmux tests ran, by name, and passed
         if: ${{ always() }}
         env:

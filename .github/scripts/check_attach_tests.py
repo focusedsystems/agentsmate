@@ -41,7 +41,7 @@ def read_exit_status(text):
     return int(text) if re.fullmatch(r"-?\d+", text) else None
 
 
-def check(log_text, required, exit_text, bundles=1, minimum=11):
+def check(log_text, required, exit_text, bundles=1, minimum=12):
     """Return a list of problems; an empty list means every required test ran and passed and the run finished."""
     problems = []
     status = read_exit_status(exit_text)
@@ -103,7 +103,7 @@ def main(argv):
     parser.add_argument("--required", required=True)
     parser.add_argument("--exit-file", required=True)
     parser.add_argument("--bundles", type=int, default=1)
-    parser.add_argument("--minimum", type=int, default=11)
+    parser.add_argument("--minimum", type=int, default=12)
     args = parser.parse_args(argv)
     try:
         required = parse_required(open(args.required).read())

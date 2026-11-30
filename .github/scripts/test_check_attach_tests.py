@@ -22,10 +22,11 @@ class CheckerTests(unittest.TestCase):
     def problems(self, log, exit_text="0\n", bundles=2):
         return checker.check(fixture(log) if not log.startswith("<") else log[1:], self.required, exit_text, bundles)
 
-    def test_the_list_has_the_eleven_tests(self):
-        self.assertEqual(len(self.required), 11)
+    def test_the_list_has_the_twelve_tests(self):
+        self.assertEqual(len(self.required), 12)
         self.assertEqual(sum(k == "AttachOnlyTmuxTests" for k, _ in self.required), 9)
         self.assertEqual(sum(k == "TmuxHubProbeTests" for k, _ in self.required), 2)
+        self.assertEqual(sum(k == "RunnerFactsTests" for k, _ in self.required), 1)
 
     def test_every_required_test_exists_in_the_sources(self):
         for klass, name in self.required:
@@ -38,7 +39,7 @@ class CheckerTests(unittest.TestCase):
 
     def test_a_missing_tmux_means_every_test_skipped(self):
         problems = self.problems("tmux_missing")
-        self.assertEqual(sum("skipped" in p for p in problems), 11)
+        self.assertEqual(sum("skipped" in p for p in problems), 12)
 
     def test_one_skipped_attach_test_fails(self):
         self.assertEqual([p for p in self.problems("one_attach_skipped") if "skipped" in p].__len__(), 1)
@@ -51,6 +52,10 @@ class CheckerTests(unittest.TestCase):
         for log in ("one_attach_missing", "one_probe_missing", "one_renamed"):
             problems = self.problems(log)
             self.assertTrue(any("never started" in p for p in problems), log)
+
+    def test_a_missing_or_failing_facts_test_fails(self):
+        self.assertTrue(any(p.startswith("RunnerFactsTests.") and "never started" in p for p in self.problems("facts_test_missing")))
+        self.assertTrue(any(p.startswith("RunnerFactsTests.") and p.endswith(": failed") for p in self.problems("facts_failing")))
 
     def test_a_failing_test_fails(self):
         self.assertTrue(any(p.endswith(": failed") for p in self.problems("one_failing")))
@@ -76,7 +81,7 @@ class CheckerTests(unittest.TestCase):
         self.assertTrue(any("fewer than" in p for p in self.problems("good", bundles=3)))
 
     def test_a_class_that_never_started_fails(self):
-        self.assertEqual(sum("never started" in p for p in self.problems("class_absent")), 11)
+        self.assertEqual(sum("never started" in p for p in self.problems("class_absent")), 12)
 
     def test_a_shortened_or_empty_log_fails(self):
         self.assertTrue(self.problems("shortened_log"))

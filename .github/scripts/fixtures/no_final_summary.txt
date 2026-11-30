@@ -25,3 +25,5 @@ Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketR
 Test Case '-[AgentsMateTests.TmuxHubProbeTests testARealQueryOnAThrowawaySocketReturnsBothHalves]' passed (1.000 seconds).
 Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' started.
 Test Case '-[AgentsMateTests.TmuxHubProbeTests testTheProbeAndTheAttachUseTheSameAbsoluteTmuxUnderAGUIAppsPath]' passed (1.000 seconds).
+Test Case '-[AgentsMateTests.RunnerFactsTests testTheRunnerFactsAreRecordedAndMatchWhatTheTestsAndTheAppUse]' started.
+Test Case '-[AgentsMateTests.RunnerFactsTests testTheRunnerFactsAreRecordedAndMatchWhatTheTestsAndTheAppUse]' passed (1.000 seconds).
