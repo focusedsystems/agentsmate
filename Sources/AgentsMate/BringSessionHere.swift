@@ -518,6 +518,7 @@ extension AgentLaneStore {
             } else {
                 row.titleSync = state
                 row.titleSync.resumedAfterUndo()
+                limitLateTitlesWithoutARun(undo.rowID)
                 saveTitleSync(undo.rowID)
             }
         }

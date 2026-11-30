@@ -23,6 +23,36 @@ struct LaneTitleSync: Equatable {
     private(set) var pending: String?
     private var awaiting: (name: String, until: Date)?
     private var candidate: String?
+    /// The row's name came from another Mac, and the agent's title has not
+    /// been read since: the first one read is settled, not a change.
+    private var learnFirst = false
+    /// The title read once since then, waiting for the same one a second time.
+    private var learning: String?
+    /// How long after a rename of this Mac was typed, or its background run ended, the
+    /// agent may still report it: the wait for it to show, the two minutes a title read
+    /// from another Mac may be old, and a little time for the next check.
+    static let lateTitleWindow: TimeInterval = awaitingWindow + 120 + 30
+    /// The most names remembered at once.
+    static let maximumIgnored = 4
+    /// A rename of this Mac that was on its way when a newer name came from another Mac.
+    /// The agent reporting it later is not a change to follow. `until` is nil while a
+    /// background run that sends it is still going, and `run` is that run's token: an entry with no
+    /// `until` always has a run that can end it, and only that run ends it.
+    private struct Ignored: Equatable {
+        var name: String
+        var until: Date?
+        var run: UUID?
+    }
+    private var ignoring: [Ignored] = []
+    /// Titles that were read while ignored, or after: the agent still has that title, so reading it
+    /// again, whenever, is not a change. They stay until the title really changes, which is a title
+    /// other than these and the settled one read twice in a row, or one that is the row's name.
+    /// At most ``maximumIgnored`` are kept.
+    private var seen: [String] = []
+    var seenCount: Int { seen.count }
+    var ignoredCount: Int { ignoring.count }
+    /// When each remembered name stops being ignored; nil while its run is going.
+    var ignoredEnds: [Date?] { ignoring.map(\.until) }
 
     init(acknowledged: String? = nil, pending: String? = nil) {
         self.acknowledged = acknowledged
@@ -31,7 +61,7 @@ struct LaneTitleSync: Equatable {
 
     static func == (a: Self, b: Self) -> Bool {
         a.acknowledged == b.acknowledged && a.pending == b.pending && a.awaiting?.name == b.awaiting?.name
-            && a.candidate == b.candidate
+            && a.candidate == b.candidate && a.learnFirst == b.learnFirst
     }
 
     /// Whether two names are the same once flattened to one plain line.
@@ -43,15 +73,73 @@ struct LaneTitleSync: Equatable {
 
     /// The person named the row.
     mutating func rowRenamed(to name: String) {
+        ignoring = []
+        seen = []
+        learnFirst = false
+        learning = nil
         pending = name
         awaiting = nil
         candidate = nil
+    }
+
+    /// Another Mac gave the row this name. What the agent's title says now
+    /// (or, when it is not read yet, the first it says) is what that Mac saw
+    /// or older, so it never becomes the row's name; only a later change does.
+    /// A rename waiting here is dropped for the newer name. One that was typed, or that
+    /// a background run is sending (`sending`), is remembered as a late title to ignore
+    /// for ``lateTitleWindow``, so the agent reporting it later does not bring it back.
+    mutating func nameSetElsewhere(sessionTitle: String?, newName: String? = nil, sending: (name: String, run: UUID)? = nil,
+                                   now: Date = Date()) {
+        ignoring.removeAll { $0.until.map { now >= $0 } ?? false }
+        func remember(_ name: String, until: Date?, run: UUID? = nil) {
+            guard !Self.same(name, newName), until.map({ now < $0 }) ?? true else { return }
+            ignoring.removeAll { Self.same($0.name, name) }
+            ignoring.append(Ignored(name: name, until: until, run: run))
+        }
+        if let waiting = awaiting { remember(waiting.name, until: waiting.until.addingTimeInterval(Self.lateTitleWindow - Self.awaitingWindow)) }
+        if let sending { remember(sending.name, until: nil, run: sending.run) }
+        ignoring.removeAll { Self.same($0.name, newName) }
+        seen.removeAll { Self.same($0, newName) }
+        if ignoring.count > Self.maximumIgnored { ignoring.removeFirst(ignoring.count - Self.maximumIgnored) }
+        learning = nil
+        pending = nil
+        awaiting = nil
+        candidate = nil
+        let clean = sessionTitle.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
+        acknowledged = clean
+        learnFirst = clean == nil
+    }
+
+    /// The background run with this token has ended: the late title of what it was sending is ignored
+    /// for ``lateTitleWindow`` from now. No other run, and no entry that already has an end, is touched.
+    mutating func sendEnded(run: UUID, now: Date = Date()) {
+        for index in ignoring.indices where ignoring[index].until == nil && ignoring[index].run == run {
+            ignoring[index].until = now.addingTimeInterval(Self.lateTitleWindow)
+        }
+    }
+
+    /// Every remembered name that has no end must have a run that can end it. After this state came
+    /// back from a copy, the ones whose run is not `active` (the token of the run now going for this
+    /// row and session, if any) get a full limit from now.
+    mutating func limitEntriesWithoutARun(active: UUID?, now: Date = Date()) {
+        for index in ignoring.indices where ignoring[index].until == nil && (ignoring[index].run == nil || ignoring[index].run != active) {
+            ignoring[index].until = now.addingTimeInterval(Self.lateTitleWindow)
+        }
+    }
+
+    /// Whether every remembered name without an end has a run that can end it, for the tests.
+    func everyOpenEntryHasA(run active: UUID?) -> Bool {
+        ignoring.allSatisfy { $0.until != nil || ($0.run != nil && $0.run == active) }
     }
 
     /// The row now shows another session, so nothing queued or settled
     /// about the old one applies: a rename the person made for it is never
     /// typed into this one, and this one's title is read afresh.
     mutating func sessionChanged() {
+        ignoring = []
+        seen = []
+        learnFirst = false
+        learning = nil
         pending = nil
         awaiting = nil
         candidate = nil
@@ -62,6 +150,8 @@ struct LaneTitleSync: Equatable {
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
     mutating func rowReset(sessionTitle: String?) {
+        ignoring = []
+        seen = []
         pending = nil
         awaiting = nil
         candidate = nil
@@ -89,8 +179,29 @@ struct LaneTitleSync: Equatable {
     /// typed again.
     mutating func observe(title: String?, rowName: String?, now: Date = Date()) -> String? {
         if let waiting = awaiting, now >= waiting.until { awaiting = nil }
+        ignoring.removeAll { $0.until.map { now >= $0 } ?? false }
         let clean = title.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
-        guard let clean else { candidate = nil; return nil }
+        guard let clean else { candidate = nil; learning = nil; return nil }
+        // A late report of a rename this Mac sent is already seen: it is not a change, it
+        // is not the first title to learn, and it counts toward no read of another title.
+        if ignoring.contains(where: { Self.same($0.name, clean) }) || seen.contains(where: { Self.same($0, clean) }) {
+            // It stays seen after the limit ends: the agent still has it as its title.
+            if !seen.contains(where: { Self.same($0, clean) }) {
+                seen.append(clean)
+                if seen.count > Self.maximumIgnored { seen.removeFirst(seen.count - Self.maximumIgnored) }
+            }
+            return nil
+        }
+        if learnFirst {
+            // What the session says now is what that Mac saw or older: settled once
+            // the same title has been read twice in a row, and never the row's name.
+            guard Self.same(learning, clean) else { learning = clean; return nil }
+            learnFirst = false
+            learning = nil
+            acknowledged = clean
+            candidate = nil
+            return nil
+        }
         if let wanted = pending ?? awaiting?.name {
             if Self.same(clean, wanted) {
                 if pending != nil { pending = nil }
@@ -101,10 +212,11 @@ struct LaneTitleSync: Equatable {
             return nil
         }
         if Self.same(clean, acknowledged) { candidate = nil; return nil }
-        if Self.same(clean, rowName) { acknowledged = clean; candidate = nil; return nil }
+        if Self.same(clean, rowName) { acknowledged = clean; candidate = nil; seen = []; return nil }
         guard Self.same(candidate, clean) else { candidate = clean; return nil }
         acknowledged = clean
         candidate = nil
+        seen = []
         return clean
     }
 }

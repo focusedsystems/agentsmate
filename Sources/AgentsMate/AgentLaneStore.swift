@@ -1429,6 +1429,7 @@ public final class AgentLaneStore: ObservableObject {
     /// never make a row on another Mac). `updated` is left for the sync.
     func sharedLaneEntries() -> [SharedLaneList.Lane] {
         var entries: [SharedLaneList.Lane] = []
+        let nameTimes = nameChangedAt
         for (order, lane) in displayOrder.enumerated() {
             if lane.isClosable && !detachedIDs.contains(lane.id) {
                 let wrapper = wrapperCommand(for: lane)
@@ -1441,7 +1442,7 @@ public final class AgentLaneStore: ObservableObject {
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id],
                     sessionName: lane.sessionName, agentSessionID: lane.agentSessionID,
-                    order: order, updated: .distantPast))
+                    titleUpdated: nameTimes[lane.id], order: order, updated: .distantPast))
             } else if isStyled(lane.id) || styledOverlays.contains(lane.id) {
                 // A row this Mac styled and has since cleared still gets an
                 // entry, a bare one, so the clearing reaches the other Macs.
@@ -1451,7 +1452,7 @@ public final class AgentLaneStore: ObservableObject {
                     section: layout.assignments[lane.id].flatMap { $0.isEmpty ? nil : $0 },
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id], overlay: true,
-                    order: order, updated: .distantPast))
+                    titleUpdated: nameTimes[lane.id], order: order, updated: .distantPast))
             }
         }
         return entries
@@ -1498,10 +1499,26 @@ public final class AgentLaneStore: ObservableObject {
         collapseDuplicateLanes()
     }
 
+    /// Take the name another Mac gave a row, with the time it was given. What
+    /// the agent's session says now is settled, not a newer change: the row
+    /// follows only what the session changes after this.
+    func takeName(_ entry: SharedLaneList.Lane) {
+        setName(entry.id, to: entry.title, at: entry.titleUpdated)
+        guard let session = sessions[entry.id] else { return }
+        // A rename of this Mac that is typed, or that a background run is sending now, may
+        // still be reported by the agent: it is not a newer change than the one just taken.
+        let sending = headlessRuns[entry.id].flatMap { run in
+            run.active && run.runKey == session.runKey && run.binding == session.renameBinding ? (name: run.name, run: run.token) : nil
+        }
+        session.titleSync.nameSetElsewhere(sessionTitle: session.sessionTitle, newName: entry.title, sending: sending)
+        session.showRenameNotice(nil)
+        saveTitleSync(entry.id)
+    }
+
     /// Take the name, icon, colour, section and pin an entry carries,
     /// where they differ from `now` (the row as it stands, nil for none).
     private func applyStyle(_ entry: SharedLaneList.Lane, now: SharedLaneList.Lane?) {
-        if entry.title != now?.title, entry.title != nil || now != nil { setName(entry.id, to: entry.title) }
+        if entry.title != now?.title, entry.title != nil || now != nil { takeName(entry) }
         if entry.section != now?.section, now != nil { layout.move(entry.id, to: entry.section) }
         if (entry.pinned == true) != (now?.pinned == true) { layout.setPinned(entry.id, entry.pinned == true) }
         if entry.icon != now?.icon || entry.tint != now?.tint {
@@ -1522,7 +1539,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         guard unchanged, now.map({ !entry.sameContent(as: $0) }) ?? true else { return }
         let had = now ?? SharedLaneList.Lane(id: entry.id, backendID: entry.backendID, overlay: true)
-        if entry.title != had.title { setName(entry.id, to: entry.title) }
+        if entry.title != had.title { takeName(entry) }
         if let section = entry.section, section != had.section { layout.move(entry.id, to: section) }
         if (entry.pinned == true) != (had.pinned == true) { layout.setPinned(entry.id, entry.pinned == true) }
         if entry.icon != had.icon || entry.tint != had.tint {
@@ -2594,11 +2611,59 @@ public final class AgentLaneStore: ObservableObject {
         /// The names of the tmux sessions there.
         public var tmux: [String]
         public var at: Date
+        /// What that Mac's agents call their sessions, as last read: not as of `at`,
+        /// for a status answer without titles leaves them as they were.
+        public var titles: RemoteTitles
+        /// When each Claude session's title, and Codex's names, were read.
+        public var titleTimes: [String: Date]
+        public var codexAt: Date?
 
-        public init(records: [LaneStatus], tmux: [String] = [], at: Date) {
+        public init(records: [LaneStatus], tmux: [String] = [], at: Date, titles: RemoteTitles = RemoteTitles(),
+                    titleTimes: [String: Date]? = nil, codexAt: Date? = nil) {
             self.records = records
             self.tmux = tmux
             self.at = at
+            self.titles = titles
+            // A title given with no time of its own was read when the answer was.
+            self.titleTimes = titleTimes ?? Dictionary(uniqueKeysWithValues: titles.claude.keys.map { ($0, at) })
+            self.codexAt = codexAt ?? (titles.codex.isEmpty ? nil : at)
+        }
+
+        /// The title read for one session and when it was read.
+        func title(sessionID: String, agent: String?) -> (title: String, at: Date)? {
+            switch agent?.lowercased() {
+            case "claude": titles.claude[sessionID].flatMap { title in titleTimes[sessionID].map { (title, $0) } }
+            case "codex": titles.codex[sessionID].flatMap { title in codexAt.map { (title, $0) } }
+            default: nil
+            }
+        }
+
+        /// This reading after a newer answer: the newer records and time, and the titles
+        /// that answer read, over the ones already held. A host that was asked for a
+        /// session's title and gave none has none now.
+        func updated(by listing: HostSessionListing, at now: Date) -> HostStatusReading {
+            var next = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: now,
+                                         titles: titles, titleTimes: titleTimes, codexAt: codexAt)
+            for id in listing.titlesAskedFor where listing.titles.claude[id] == nil {
+                next.titles.claude[id] = nil
+                next.titleTimes[id] = nil
+            }
+            for (id, title) in listing.titles.claude {
+                next.titles.claude[id] = title
+                next.titleTimes[id] = now
+            }
+            if listing.codexTitlesAsked || !listing.titles.codex.isEmpty {
+                next.titles.codex = listing.titles.codex
+                next.codexAt = listing.titles.codex.isEmpty ? nil : now
+            }
+            // What is too old to be believed is not kept.
+            let cutoff = now.addingTimeInterval(-AgentLaneStore.remoteTitleKeep)
+            for (id, read) in next.titleTimes where read < cutoff {
+                next.titles.claude[id] = nil
+                next.titleTimes[id] = nil
+            }
+            if let read = next.codexAt, read < cutoff { next.titles.codex = [:]; next.codexAt = nil }
+            return next
         }
     }
 
@@ -2608,6 +2673,16 @@ public final class AgentLaneStore: ObservableObject {
     static let remoteStatusMaxAge: TimeInterval = 120
     /// How often the other Macs are read again.
     static let remoteStatusInterval: TimeInterval = 30
+    /// How often one Mac is asked for titles, at most: its status is read twice
+    /// as often without them.
+    static let remoteTitleInterval: TimeInterval = 60
+    /// How old a title read may be and still be believed, and how long one is kept.
+    static let remoteTitleMaxAge: TimeInterval = 120
+    nonisolated static let remoteTitleKeep: TimeInterval = 300
+    /// When each Mac was last asked for titles, and where in the list of its
+    /// rows' sessions the next ask starts, so that every row gets a turn.
+    var lastTitleAsk: [String: Date] = [:]
+    var titleRotation: [String: Int] = [:]
     private var statusAsksGoing: Set<String> = []
     private var remoteStatusTimer: CadenceTimer?
 
@@ -2622,8 +2697,9 @@ public final class AgentLaneStore: ObservableObject {
         guard let config = configuration.hostSessions, let hosts = listingHosts else { return }
         for host in HostSessions.askedHosts(hosts) where host.name != hosts.selfName && statusAsksGoing.insert(host.name).inserted {
             let name = host.name
+            let titles = nextTitleRequest(for: name)
             Task { @MainActor [weak self] in
-                let listing = await HostSessions.list(host: name, config: config, statusOnly: true)
+                let listing = await HostSessions.list(host: name, config: config, statusOnly: true, titles: titles)
                 self?.receivedStatus(listing, from: name)
             }
         }
@@ -2631,12 +2707,43 @@ public final class AgentLaneStore: ObservableObject {
         apply(statusFeed?.records ?? [])
     }
 
+    /// The titles to ask one Mac for in this status ask: the full session ids of
+    /// the rows shown on it, a turn of at most ``HostSessions/TitleRequest/maximumIDs``
+    /// of them, and Codex's names when a row there needs them. Nil when the Mac was
+    /// asked less than ``remoteTitleInterval`` ago or no row needs a title. With more
+    /// rows than one turn takes, the next ask starts where this one stopped.
+    func nextTitleRequest(for host: String, now: Date = Date()) -> HostSessions.TitleRequest? {
+        if let last = lastTitleAsk[host], now.timeIntervalSince(last) < Self.remoteTitleInterval { return nil }
+        var ids = Set<String>()
+        var codex = false
+        for session in sessions.values where remoteStatusHost(for: session.lane) == host {
+            guard let record = session.record else { continue }
+            switch record.agent.lowercased() {
+            case "claude": if let id = record.sessionID, HostSessions.isValidSessionID(id) { ids.insert(id) }
+            case "codex": codex = true
+            default: break
+            }
+        }
+        let sorted = ids.sorted()
+        var turn: [String] = []
+        if !sorted.isEmpty {
+            let start = (titleRotation[host] ?? 0) % sorted.count
+            let count = min(HostSessions.TitleRequest.maximumIDs, sorted.count)
+            turn = (0..<count).map { sorted[(start + $0) % sorted.count] }
+            titleRotation[host] = (start + count) % sorted.count
+        }
+        let request = HostSessions.TitleRequest(claudeIDs: turn, codex: codex)
+        guard !request.isEmpty else { return nil }
+        lastTitleAsk[host] = now
+        return request
+    }
+
     /// Take one Mac's reading, nil when it did not answer. The last good
     /// reading is kept, and believed only until it is too old.
     func receivedStatus(_ listing: HostSessionListing?, from host: String, now: Date = Date()) {
         statusAsksGoing.remove(host)
         if let listing {
-            hostStatus[host] = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: now)
+            hostStatus[host] = (hostStatus[host] ?? HostStatusReading(records: [], at: now)).updated(by: listing, at: now)
             unknownHosts.remove(host)
         } else if hostStatus[host] == nil {
             unknownHosts.insert(host)
@@ -2700,7 +2807,7 @@ public final class AgentLaneStore: ObservableObject {
         hostAsksGoing.remove(host)
         if let listing {
             if host != listingHosts?.selfName {
-                hostStatus[host] = HostStatusReading(records: listing.claude + listing.records, tmux: listing.tmux, at: Date())
+                hostStatus[host] = (hostStatus[host] ?? HostStatusReading(records: [], at: Date())).updated(by: listing, at: Date())
             }
             hostListings[host] = listing
             if host != listingHosts?.selfName, let ledger = listing.ledger { hostLedgers[host] = ledger }
@@ -2873,10 +2980,27 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
-    /// The row's name only, as a restored or duplicated lane takes it.
-    func setName(_ id: AgentLane.ID, to name: String?) {
+    /// When each row's name last changed, here or on another Mac, as the
+    /// shared list records it.
+    var nameChangedAt: [AgentLane.ID: Date] {
+        get {
+            (defaults.dictionary(forKey: keys.nameTimes) as? [String: Double] ?? [:]).mapValues { Date(timeIntervalSince1970: $0) }
+        }
+        set {
+            defaults.set(newValue.mapValues(\.timeIntervalSince1970), forKey: keys.nameTimes)
+        }
+    }
+
+    /// The row's name only, as a restored or duplicated lane takes it. `at`
+    /// is when the name was changed, for one taken from another Mac.
+    func setName(_ id: AgentLane.ID, to name: String?, at changed: Date? = nil) {
         let name = name?.trimmingCharacters(in: .whitespaces)
         let value = name?.isEmpty == false ? name : nil
+        if value != layout.names[id] {
+            var times = nameChangedAt
+            times[id] = changed ?? Date()
+            nameChangedAt = times
+        }
         sessions[id]?.customTitle = value
         if let value { layout.names[id] = value } else { layout.names.removeValue(forKey: id) }
     }
@@ -2971,10 +3095,13 @@ public final class AgentLaneStore: ObservableObject {
         var token: UUID
         var runKey: UUID
         var binding: Int
+        var name: String
         var until: Date
         var active: Bool
     }
     var headlessRuns: [AgentLane.ID: HeadlessRun] = [:]
+    /// The answer each row last took a remote title from.
+    var remoteTitleReadAt: [AgentLane.ID: Date] = [:]
 
     /// The attach that types a rename; replaced in tests.
     var headlessRun: @Sendable (TerminalLaunch, String, [String: String]) async -> Bool = { launch, command, environment in
@@ -3018,7 +3145,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], let launch = headlessRenameLaunch(for: session) else { return false }
         if let run = headlessRuns[id], run.active || (run.runKey == session.runKey && run.until > Date()) { return true }
         let token = UUID()
-        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding,
+        headlessRuns[id] = HeadlessRun(token: token, runKey: session.runKey, binding: session.renameBinding, name: name,
                                            until: .distantFuture, active: true)
         var environment = AgentLaneSession.scrubbed(ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "AGENTSMATE_LANE")
@@ -3036,10 +3163,14 @@ public final class AgentLaneStore: ObservableObject {
                 let own = self.headlessRuns[id]?.token == token
                 if own, let current = self.headlessRuns[id] {
                     let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
+                    // The limit on a late title starts only when the run with this token ends, and only for
+                    // the row object it ran for, even if the row's short id changed meanwhile. The binding
+                    // check above still guards everything else here; this looser check does nothing more.
+                    if self.sessions[id]?.runKey == current.runKey { self.sessions[id]?.titleSync.sendEnded(run: token) }
                     if renamed || !sameSession {
                         self.headlessRuns[id] = nil
                     } else {
-                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding,
+                        self.headlessRuns[id] = HeadlessRun(token: token, runKey: current.runKey, binding: current.binding, name: current.name,
                                                             until: Date().addingTimeInterval(Self.headlessRetryDelay), active: false)
                     }
                 }
@@ -3071,9 +3202,30 @@ public final class AgentLaneStore: ObservableObject {
         adopt(sessionTitle: name, for: session.id)
     }
 
+    /// The title of a session that runs on another Mac, as that Mac's last
+    /// answer gave it for exactly that session. A missing, failed or old answer
+    /// gives nothing, and the row's name is left alone.
+    func adoptRemoteTitles(now: Date = Date()) {
+        for (id, session) in sessions {
+            guard let host = session.remoteStatus?.host, let reading = hostStatus[host],
+                  now.timeIntervalSince(reading.at) <= Self.remoteStatusMaxAge,
+                  // The record the row shows must be one that answer itself gave: this Mac's
+                  // own record of a session with the same id is not what that Mac saw.
+                  let record = session.record, reading.records.contains(record),
+                  let sessionID = record.sessionID, !sessionID.isEmpty,
+                  let read = reading.title(sessionID: sessionID, agent: record.agent),
+                  now.timeIntervalSince(read.at) <= Self.remoteTitleMaxAge,
+                  // One title read is one read, however often the rows are swept, and
+                  // a newer status answer that brought none does not make it a new one.
+                  remoteTitleReadAt[id] != read.at else { continue }
+            remoteTitleReadAt[id] = read.at
+            adopt(sessionTitle: read.title, for: id)
+        }
+    }
+
     /// Take a session title read from the agent: the row follows it when it
     /// is a change the row has not already made or sent.
-    func adopt(sessionTitle title: String?, for id: AgentLane.ID) {
+    func adopt(sessionTitle title: String?, for id: AgentLane.ID, now: Date = Date()) {
         guard let session = sessions[id] else { return }
         session.update(sessionTitle: title)
         guard renamesAgentSession else { return }
@@ -3081,9 +3233,17 @@ public final class AgentLaneStore: ObservableObject {
         // Rows on one session cannot each take its title: it would paint
         // them all alike, so each keeps its own name.
         if sharesBackendSession(id) { return }
-        if let name = session.titleSync.observe(title: title, rowName: session.customTitle) { setName(id, to: name) }
+        if let name = session.titleSync.observe(title: title, rowName: session.customTitle, now: now) { setName(id, to: name) }
         if session.titleSync != before { saveTitleSync(id) }
         if before.hasPending, !session.titleSync.hasPending { session.clearRenameNotice(kind: .waiting) }
+    }
+
+    /// After a row's rename state was put back from a copy: a remembered late name that has no
+    /// end must have the run now going for this row object to end it, or it gets its full limit now.
+    func limitLateTitlesWithoutARun(_ id: AgentLane.ID, now: Date = Date()) {
+        guard let session = sessions[id] else { return }
+        let run = headlessRuns[id].flatMap { $0.active && $0.runKey == session.runKey ? $0.token : nil }
+        session.titleSync.limitEntriesWithoutARun(active: run, now: now)
     }
 
     func saveTitleSync(_ id: AgentLane.ID) {
@@ -4419,10 +4579,14 @@ public final class AgentLaneStore: ObservableObject {
     /// for files whose size or modification time changed. Skipped while the
     /// last read is still going.
     func refreshTranscripts() {
+        adoptRemoteTitles()
         flushPendingRenames()
         guard !readingTranscripts else { return }
         var wanted: [AgentLane.ID: LaneTranscriptCache.Source] = [:]
         var records: [AgentLane.ID: LaneStatus] = [:]
+        // A session on another Mac gets its title from that Mac's own answer,
+        // never from a file of the same path here, which could be an old copy.
+        let remote = Set(sessions.filter { $0.value.remoteStatus != nil }.keys)
         for (id, session) in sessions {
             if let source = LaneTranscriptCache.Source(session.record) { wanted[id] = source; records[id] = session.record }
         }
@@ -4433,7 +4597,7 @@ public final class AgentLaneStore: ObservableObject {
             var cache = cache
             let changed = cache.read(Set(wanted.values))
             var titles: [AgentLane.ID: String?] = [:]
-            for (id, source) in wanted { titles[id] = cache.title(source: source, record: records[id]) }
+            for (id, source) in wanted where !remote.contains(id) { titles[id] = cache.title(source: source, record: records[id]) }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.readingTranscripts = false
@@ -4443,6 +4607,7 @@ public final class AgentLaneStore: ObservableObject {
                 // background session, or one on another Mac) gives the name the
                 // daemon lists it under, which is the same title.
                 for (id, title) in titles { self.adopt(sessionTitle: title ?? self.sessions[id]?.polledName, for: id) }
+                self.adoptRemoteTitles()
                 self.flushPendingRenames()
                 for (id, source) in wanted {
                     guard let path = cache.path(for: source), let transcript = changed[path] else { continue }
@@ -4610,6 +4775,7 @@ public struct AgentsModeKeys: Sendable {
     public var renameAgentSession: String { prefix + "renameAgentSession" }
     /// The agent session title each row has already settled with, by lane.
     public var titleSync: String { prefix + "titleSync" }
+    public var nameTimes: String { prefix + "nameTimes" }
     public var retiredVariants: String { prefix + "retiredVariants" }
     /// The names of rows closed earlier, so a new session never takes one.
     public var retiredNames: String { prefix + "retiredNames" }
