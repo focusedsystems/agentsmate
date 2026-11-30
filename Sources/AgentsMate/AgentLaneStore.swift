@@ -3028,14 +3028,25 @@ public final class AgentLaneStore: ObservableObject {
     /// lane that is busy, asking permission, has text typed, or whose agent
     /// is not in front keeps the rename queued for the next sweep; one that
     /// cannot rename at all drops it.
-    func flushPendingRename(_ id: AgentLane.ID) {
+    func flushPendingRename(_ id: AgentLane.ID, tmuxConfirmed: Bool = false) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
+        // A terminal that is itself a tmux client never has the agent in front, so for a Codex
+        // row in a tmux session of this Mac, tmux's own answer about this exact client stands in,
+        // and only for the one flush that follows that answer.
+        let proof = tmuxProofTarget(session)
+        let viaTmux = tmuxConfirmed && proof != nil && !session.acceptsText
         let outcome = AgentRenameOutcome.decide(command: command, enabled: renamesAgentSession,
-                                                attached: session.isAttached, agentInForeground: session.acceptsText,
+                                                attached: session.isAttached,
+                                                agentInForeground: session.acceptsText || (viaTmux && session.acceptsPaste),
                                                 state: session.record?.state,
                                                 runsWhileBusy: runsRenameWhileBusy(session),
+                                                stateMustBeKnown: viaTmux,
+                                                notInFront: proof != nil ? .notConfirmed : .agentNotInForeground,
                                                 input: session.readInputLine)
+        if outcome == .notConfirmed, !tmuxConfirmed, let proof, command != nil {
+            startPaneCheck(id, session: session, target: proof, name: name)
+        }
         switch outcome {
         case .sent:
             if let command { session.typeCommand(command) }
@@ -3046,7 +3057,7 @@ public final class AgentLaneStore: ObservableObject {
             session.titleSync.rowReset(sessionTitle: session.sessionTitle)
             saveTitleSync(id)
             session.showRenameNotice(nil)
-        case .notAttached, .agentNotInForeground, .busy, .askingPermission, .inputNotEmpty, .inputUnknown:
+        case .notAttached, .agentNotInForeground, .busy, .askingPermission, .inputNotEmpty, .inputUnknown, .notConfirmed:
             if let command, startHeadlessRename(id, command: command, name: name) {
                 // One is under way, so nothing is said until it fails.
                 session.clearRenameNotice(kind: .waiting)
@@ -3191,6 +3202,73 @@ public final class AgentLaneStore: ObservableObject {
     /// Retry every queued rename.
     func flushPendingRenames() {
         for (id, session) in sessions where session.titleSync.hasPending { flushPendingRename(id) }
+    }
+
+    // MARK: Renaming through tmux
+
+    /// Asks tmux about the clients of the server it talks to. Tests replace it.
+    var tmuxPaneReader: @Sendable (String) async -> [TmuxPaneProof.Reading]? = { await TmuxPaneProof.read(tmux: $0) }
+    /// The fewest seconds between two questions about one row.
+    static let paneCheckInterval: TimeInterval = 3
+
+    /// What a question to tmux was asked about. An answer counts only while all of it still holds.
+    struct PaneCheck: Equatable {
+        var runKey: UUID
+        var binding: Int
+        var identity: AgentTerminalView.TerminalIdentity
+        var pending: String
+        var session: String
+    }
+    var paneChecks: [AgentLane.ID: PaneCheck] = [:]
+    private var paneCheckedAt: [AgentLane.ID: Date] = [:]
+
+    struct TmuxProofTarget: Equatable {
+        var tmux: String
+        var session: String
+        var identity: AgentTerminalView.TerminalIdentity
+    }
+
+    /// The tmux client and session a Codex row's rename must be proven against, or nil for a row
+    /// that is not a Codex lane in a tmux session on this Mac, whose terminal is running.
+    func tmuxProofTarget(_ session: AgentLaneSession) -> TmuxProofTarget? {
+        guard session.isAttached, session.lane.host == nil,
+              SessionIdentity.agentName(of: session.backend) == "codex",
+              session.record?.agent == "codex",
+              let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
+              let name = session.lane.sessionName ?? (session.isPresentByName ? session.presenceName : nil),
+              TmuxPaneProof.isUnambiguousSessionName(name),
+              let identity = session.view.currentIdentity() else { return nil }
+        return TmuxProofTarget(tmux: tmux.tmux, session: name, identity: identity)
+    }
+
+    private func startPaneCheck(_ id: AgentLane.ID, session: AgentLaneSession, target: TmuxProofTarget, name: String,
+                                now: Date = Date()) {
+        guard paneChecks[id] == nil,
+              now.timeIntervalSince(paneCheckedAt[id] ?? .distantPast) >= Self.paneCheckInterval else { return }
+        let check = PaneCheck(runKey: session.runKey, binding: session.renameBinding, identity: target.identity,
+                              pending: name, session: target.session)
+        paneChecks[id] = check
+        paneCheckedAt[id] = now
+        let reader = tmuxPaneReader
+        Task { [weak self] in
+            let readings = await reader(target.tmux)
+            self?.finishPaneCheck(id, check, readings)
+        }
+    }
+
+    /// tmux's answer is used only if the row, its terminal, its session and its waiting name
+    /// are still what the question was about; the rename is then decided afresh, on the spot.
+    func finishPaneCheck(_ id: AgentLane.ID, _ check: PaneCheck, _ readings: [TmuxPaneProof.Reading]?) {
+        if paneChecks[id] == check { paneChecks[id] = nil }
+        guard let session = sessions[id], let target = tmuxProofTarget(session),
+              check == PaneCheck(runKey: session.runKey, binding: session.renameBinding, identity: target.identity,
+                                 pending: session.titleSync.pending ?? "", session: target.session) else { return }
+        switch TmuxPaneProof.verdict(readings, clientPID: check.identity.pid, session: check.session, program: "codex") {
+        case .confirmed: flushPendingRename(id, tmuxConfirmed: true)
+        case .notAgent: session.showRenameNotice(AgentRenameOutcome.agentNotInForeground.notice, for: nil, kind: .waiting)
+        case .paneBusyWithMode: session.showRenameNotice(AgentRenameOutcome.inputUnknown.notice, for: nil, kind: .waiting)
+        case .unconfirmed: session.showRenameNotice(AgentRenameOutcome.notConfirmed.notice, for: nil, kind: .waiting)
+        }
     }
 
     /// A lane with no conversation file to read here (a background session,
