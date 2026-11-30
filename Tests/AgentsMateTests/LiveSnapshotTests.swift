@@ -360,11 +360,11 @@ final class LiveSnapshotBoardTests: XCTestCase {
 final class LiveSnapshotWrongLaneTests: XCTestCase {
     func testABackgroundRowIgnoresASessionTheWatcherTiedToItByFolder() throws {
         let json = snapshotJSON(hosts: ["hub-mac": (Date(), [
-            entry("claude-bg:0d4c8edf", name: "tcc", folder: "/w/tcc", state: "needs-you", lane: "row-bg", agentID: "0d4c8edf"),
-            entry("claude-bg:97a86545", name: "Munki", folder: "/w/tcc", state: "working", agentID: "97a86545"),
+            entry("claude-bg:0d4c8edf", name: "kiln", folder: "/w/kiln", state: "needs-you", lane: "row-bg", agentID: "0d4c8edf"),
+            entry("claude-bg:97a86545", name: "Orchard", folder: "/w/kiln", state: "working", agentID: "97a86545"),
         ])])
         let snap = try XCTUnwrap(LiveSessionSnapshot.decode(json))
-        var row = AgentLane(id: "row-bg", title: "Munki", directory: URL(fileURLWithPath: "/w/tcc"), backendID: "claude-bg")
+        var row = AgentLane(id: "row-bg", title: "Orchard", directory: URL(fileURLWithPath: "/w/kiln"), backendID: "claude-bg")
         row.agentSessionID = "97a86545"
         let hint = LiveSnapshotSeed.hint(for: row, backend: ClaudeBackgroundLaneBackend(), host: "hub-mac", in: snap)
         XCTAssertEqual(hint?.state, .working, "its own id, not the other session filed under its lane id")
@@ -373,7 +373,7 @@ final class LiveSnapshotWrongLaneTests: XCTestCase {
 
 final class CodexBackendAppSeesBothKindsTests: XCTestCase {
     func testACodexAppFindsItsTmuxLanesAndTheBackgroundSessions() throws {
-        let folders = ["/w/Systems/Inventory", "/w/Cloud/Vantage"]
+        let folders = ["/w/Systems/Ledger", "/w/Cloud/Meadow"]
         let codex = CommandLaneBackend.tmuxLane(
             id: "app.codex", displayName: "Codex", command: "cx", statusAgent: "codex",
             tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], isRelevant: { @Sendable session in
@@ -387,11 +387,11 @@ final class CodexBackendAppSeesBothKindsTests: XCTestCase {
         var background = ClaudeBackgroundLaneBackend(id: "app.claude-bg")
         background.isRelevant = { @Sendable session in session.isInside(anyOf: folders) }
         let json = snapshotJSON(hosts: ["hub-mac": (Date(), [
-            entry("tmux:cx-vantage", name: "cx-vantage", folder: "/w/Cloud/Vantage", state: "idle"),
-            entry("tmux:cx-vantage-2", name: "cx-vantage-2", folder: "/w/Cloud/Vantage", state: "idle"),
-            entry("claude-bg:1bca8603", kind: "background", name: "Vantage worktree",
-                  folder: "/w/Cloud/Vantage/.worktrees/x", state: "working", agentID: "1bca8603"),
-            entry("claude-bg:8ca7673e", kind: "background", name: "Inventory", folder: "/w/Systems/Inventory",
+            entry("tmux:cx-meadow", name: "cx-meadow", folder: "/w/Cloud/Meadow", state: "idle"),
+            entry("tmux:cx-meadow-2", name: "cx-meadow-2", folder: "/w/Cloud/Meadow", state: "idle"),
+            entry("claude-bg:1bca8603", kind: "background", name: "Meadow worktree",
+                  folder: "/w/Cloud/Meadow/.worktrees/x", state: "working", agentID: "1bca8603"),
+            entry("claude-bg:8ca7673e", kind: "background", name: "Ledger", folder: "/w/Systems/Ledger",
                   state: "working", agentID: "8ca7673e"),
             entry("tmux:cx-elsewhere", name: "cx-elsewhere", folder: "/w/Other", state: "idle"),
         ])])
@@ -401,7 +401,7 @@ final class CodexBackendAppSeesBothKindsTests: XCTestCase {
             DiscoveredSession.isInRepository(directory, anyOf: folders)
         })
         XCTAssertEqual(Set(found.map(\.session.name)),
-                       ["cx-vantage", "cx-vantage-2", "Vantage worktree", "Inventory"], "both kinds, in scope only")
+                       ["cx-meadow", "cx-meadow-2", "Meadow worktree", "Ledger"], "both kinds, in scope only")
         XCTAssertEqual(found.filter { $0.session.kind == "tmux" }.map(\.backendID), ["app.codex", "app.codex"])
         XCTAssertEqual(found.filter { $0.session.kind == ClaudeBackgroundLaneBackend.kind }.map(\.backendID),
                        ["app.claude-bg", "app.claude-bg"])

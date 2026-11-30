@@ -17,7 +17,7 @@ final class DuplicateLaneTests: XCTestCase {
                               defaults: UserDefaults(suiteName: "agentsmate-dups-\(UUID().uuidString)")!)
     }
 
-    private func entry(_ id: String, order: Int, variant: String? = nil, dir: String = "~/w/Munki",
+    private func entry(_ id: String, order: Int, variant: String? = nil, dir: String = "~/w/Orchard",
                        title: String? = nil, updated: Date = Date(timeIntervalSince1970: 1_000)) -> SharedLaneList.Lane {
         SharedLaneList.Lane(id: id, title: title, directory: dir, backendID: "cmd:codex-remote", command: "codex-remote",
                             variantFlag: "-n", variant: variant, order: order, updated: updated)
@@ -25,7 +25,7 @@ final class DuplicateLaneTests: XCTestCase {
 
     func testMergeKeepsTheOldestOfRowsOnOneSession() {
         let list = SharedLaneList(lanes: [entry("b", order: 2), entry("a", order: 1), entry("c", order: 3),
-                                          entry("other", order: 4, dir: "~/w/Intune"),
+                                          entry("other", order: 4, dir: "~/w/Compass"),
                                           entry("second", order: 5, variant: "2")], closed: [])
         let merged = SharedLaneList.merge([list], now: Date(timeIntervalSince1970: 2_000))
         XCTAssertEqual(merged.lanes.map(\.id), ["a", "other", "second"])
@@ -56,7 +56,7 @@ final class DuplicateLaneTests: XCTestCase {
 
     func testLoadRepairsDuplicateRowsAlreadyHere() {
         let store = store()
-        let dir = URL(fileURLWithPath: "/w/Munki")
+        let dir = URL(fileURLWithPath: "/w/Orchard")
         store.sync(lanes: ["old", "new1", "new2"].map {
             AgentLane(id: $0, title: "x", directory: dir, backendID: "cmd:codex-remote", isClosable: true)
         })
@@ -69,7 +69,7 @@ final class DuplicateLaneTests: XCTestCase {
 
     func testANewLaneInAnOccupiedFolderGetsTheNextVariant() {
         let store = store()
-        let dir = URL(fileURLWithPath: "/w/Munki")
+        let dir = URL(fileURLWithPath: "/w/Orchard")
         for id in ["a", "b", "c"] {
             store.add(AgentLane(id: id, title: id, directory: dir, backendID: "cmd:codex-remote", isClosable: true),
                       focus: false, open: false)
@@ -80,7 +80,7 @@ final class DuplicateLaneTests: XCTestCase {
 
     func testARowKeepsItsTitleWhenAnotherRowAttachesTheSameSession() {
         let store = store()
-        let dir = URL(fileURLWithPath: "/w/Munki")
+        let dir = URL(fileURLWithPath: "/w/Orchard")
         store.sync(lanes: [AgentLane(id: "a", title: "A", directory: dir, backendID: "cmd:codex-remote", isClosable: true),
                            AgentLane(id: "b", title: "B", directory: dir, backendID: "cmd:codex-remote", isClosable: true)])
         for _ in 0..<3 { store.adopt(sessionTitle: "Fix Install Errors", for: "a") }
@@ -90,24 +90,24 @@ final class DuplicateLaneTests: XCTestCase {
     }
 
     func testAGeneratedRowIsNeverCollapsedAndWinsOverAUserLane() {
-        let rows = [entry("a", order: 1), entry("repo:munki", order: 2), entry("b", order: 3)]
-        XCTAssertEqual(SharedLaneList.duplicates(in: rows, generated: ["repo:munki"]), ["a": "repo:munki", "b": "repo:munki"])
+        let rows = [entry("a", order: 1), entry("repo:orchard", order: 2), entry("b", order: 3)]
+        XCTAssertEqual(SharedLaneList.duplicates(in: rows, generated: ["repo:orchard"]), ["a": "repo:orchard", "b": "repo:orchard"])
         XCTAssertTrue(SharedLaneList.duplicates(in: [entry("repo:1", order: 1), entry("repo:2", order: 2)],
                                                 generated: ["repo:1", "repo:2"]).isEmpty)
         let merged = SharedLaneList.merge([SharedLaneList(lanes: rows, closed: [])], now: Date(timeIntervalSince1970: 2_000),
-                                          generated: ["repo:munki"])
-        XCTAssertEqual(merged.lanes.map(\.id), ["repo:munki"])
-        XCTAssertFalse(merged.closed.map(\.id).contains("repo:munki"))
+                                          generated: ["repo:orchard"])
+        XCTAssertEqual(merged.lanes.map(\.id), ["repo:orchard"])
+        XCTAssertFalse(merged.closed.map(\.id).contains("repo:orchard"))
     }
 
     func testTheStoreKeepsARowTheAppListsAndClosesTheUserLaneBesideIt() {
         let store = store()
-        let dir = URL(fileURLWithPath: "/w/Munki")
-        store.sync(lanes: [AgentLane(id: "repo:munki", title: "Munki", directory: dir, backendID: "cmd:codex-remote", isClosable: true)])
-        let list = SharedLaneList(lanes: [entry("user", order: 0, dir: "/w/Munki"), entry("repo:munki", order: 1, dir: "/w/Munki")],
-                                  closed: [.init(id: "repo:munki", at: Date(timeIntervalSince1970: 5_000))])
+        let dir = URL(fileURLWithPath: "/w/Orchard")
+        store.sync(lanes: [AgentLane(id: "repo:orchard", title: "Orchard", directory: dir, backendID: "cmd:codex-remote", isClosable: true)])
+        let list = SharedLaneList(lanes: [entry("user", order: 0, dir: "/w/Orchard"), entry("repo:orchard", order: 1, dir: "/w/Orchard")],
+                                  closed: [.init(id: "repo:orchard", at: Date(timeIntervalSince1970: 5_000))])
         store.applyShared(list, captured: [], skipping: [])
-        XCTAssertEqual(store.lanes.map(\.id), ["repo:munki"], "never closed, and the user lane is not added beside it")
+        XCTAssertEqual(store.lanes.map(\.id), ["repo:orchard"], "never closed, and the user lane is not added beside it")
         store.detachAll()
     }
 }

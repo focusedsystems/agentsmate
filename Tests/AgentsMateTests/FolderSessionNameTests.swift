@@ -2,7 +2,7 @@ import XCTest
 @testable import AgentsMate
 
 final class FolderSessionNameTests: XCTestCase {
-    private let root = "/w/AzDevOps"
+    private let root = "/w/RootDir"
 
     private func row(_ path: String, id: String? = nil) -> AgentLane {
         AgentLane(id: id ?? "row:" + path, title: (path as NSString).lastPathComponent,
@@ -20,23 +20,23 @@ final class FolderSessionNameTests: XCTestCase {
 
     func testNameFollowsTheWrapper() {
         let name = TmuxLaneSessions.folderSessionName(prefix: "cx-")
-        XCTAssertEqual(name(row("/w/AzDevOps")), "cx-azdevops")
+        XCTAssertEqual(name(row("/w/RootDir")), "cx-rootdir")
         XCTAssertEqual(name(row("/w/Some Repo.v2")), "cx-some-repo-v2")
-        var second = row("/w/Midpoint")
+        var second = row("/w/Harbor")
         second.variant = "2"
-        XCTAssertEqual(name(second), "cx-midpoint-2")
+        XCTAssertEqual(name(second), "cx-harbor-2")
         XCTAssertEqual(TmuxLaneSessions.folderSessionName()(row("/w/Cloud")), "cloud")
     }
 
     func testARowTakesItsOwnSessionByNameAndASecondLaneInTheFolderGetsItsOwnRow() {
-        let rows = [row("\(root)/Projects"), row(root), row("\(root)/Identity/Midpoint"), row("\(root)/Cloud/Vantage")]
+        let rows = [row("\(root)/Projects"), row(root), row("\(root)/Identity/Harbor"), row("\(root)/Cloud/Meadow")]
         let sessions = [
-            found("cx-projects", "\(root)/Projects"), found("cx-azdevops", root),
-            found("cx-midpoint", "\(root)/Identity/Midpoint"), found("cx-midpoint-2", "\(root)/Identity/Midpoint"),
-            found("cx-vantage", "\(root)/Cloud/Vantage"), found("cx-vantage-2", "\(root)/Cloud/Vantage"),
+            found("cx-projects", "\(root)/Projects"), found("cx-rootdir", root),
+            found("cx-harbor", "\(root)/Identity/Harbor"), found("cx-harbor-2", "\(root)/Identity/Harbor"),
+            found("cx-meadow", "\(root)/Cloud/Meadow"), found("cx-meadow-2", "\(root)/Cloud/Meadow"),
         ]
         let left = DetachedSessions.unclaimed(sessions, lanes: rows, backends: ["codex": codex()])
-        XCTAssertEqual(Set(left.map(\.session.name)), ["cx-midpoint-2", "cx-vantage-2"],
+        XCTAssertEqual(Set(left.map(\.session.name)), ["cx-harbor-2", "cx-meadow-2"],
                        "the folder row of the root does not take its children's sessions, and a second lane shows apart")
     }
 

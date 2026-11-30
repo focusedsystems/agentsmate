@@ -106,7 +106,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     }
 
     func testTheStartLineReadsTheIDClaudePrints() throws {
-        let line = ClaudeBackgroundLaneBackend.startLine(claude: "fake-claude", name: "Create 2", arguments: [])
+        let line = ClaudeBackgroundLaneBackend.startLine(claude: "fake-claude", name: "Thimble 2", arguments: [])
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("am-fake-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -137,22 +137,22 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
             LaneStatus(agent: "claude", state: .running, lane: name, directory: dir, sessionID: id,
                        message: ClaudeAgentsList.backgroundMessage, event: "claude agents", updatedAt: Date(), agentID: id)
         }
-        let records = [rec("7344ef63", "Personal - Create", "/w/create"), rec("7c4cc4bb", "create", "/w/create"),
-                       rec("5fe18022", "Port the create sidebar", "/w/create"),
-                       rec("bbbb0002", "Notes", "/w/create"), rec("cccc0003", "notes", "/w/create"),
-                       rec("eeee0005", "Twin", "/w/create"), rec("ffff0006", "Twin", "/w/create/"),
+        let records = [rec("7344ef63", "Personal - Thimble", "/w/thimble"), rec("7c4cc4bb", "thimble", "/w/thimble"),
+                       rec("5fe18022", "Port the thimble sidebar", "/w/thimble"),
+                       rec("bbbb0002", "Notes", "/w/thimble"), rec("cccc0003", "notes", "/w/thimble"),
+                       rec("eeee0005", "Twin", "/w/thimble"), rec("ffff0006", "Twin", "/w/thimble/"),
                        rec("dddd0004", "Other", "/w/elsewhere")]
         typealias B = ClaudeBackgroundLaneBackend
-        XCTAssertEqual(B.resolve(name: "create", in: "/w/create", records: records), .one("7c4cc4bb"),
+        XCTAssertEqual(B.resolve(name: "thimble", in: "/w/thimble", records: records), .one("7c4cc4bb"),
                        "the one session with exactly that name, not the two that contain it")
-        XCTAssertEqual(B.resolve(name: "CREATE", in: "/w/create/", records: records), .one("7c4cc4bb"), "case aside")
-        XCTAssertEqual(B.resolve(name: "personal - create", in: "/w/create", records: records), .one("7344ef63"))
-        XCTAssertEqual(B.resolve(name: "Twin", in: "/w/create", records: records), .several(["eeee0005", "ffff0006"]),
+        XCTAssertEqual(B.resolve(name: "THIMBLE", in: "/w/thimble/", records: records), .one("7c4cc4bb"), "case aside")
+        XCTAssertEqual(B.resolve(name: "personal - thimble", in: "/w/thimble", records: records), .one("7344ef63"))
+        XCTAssertEqual(B.resolve(name: "Twin", in: "/w/thimble", records: records), .several(["eeee0005", "ffff0006"]),
                        "two live sessions with the same name in one folder: attach neither")
-        XCTAssertEqual(B.resolve(name: "Notes", in: "/w/create", records: records), .several(["bbbb0002", "cccc0003"]),
+        XCTAssertEqual(B.resolve(name: "Notes", in: "/w/thimble", records: records), .several(["bbbb0002", "cccc0003"]),
                        "names that differ only in case are both candidates")
-        XCTAssertEqual(B.resolve(name: "Port", in: "/w/create", records: records), .none, "never part of a name")
-        XCTAssertEqual(B.resolve(name: "Other", in: "/w/create", records: records), .none, "only in the lane's folder")
+        XCTAssertEqual(B.resolve(name: "Port", in: "/w/thimble", records: records), .none, "never part of a name")
+        XCTAssertEqual(B.resolve(name: "Other", in: "/w/thimble", records: records), .none, "only in the lane's folder")
         let line = B.ambiguousLine(name: "NOTES", ids: ["bbbb0002", "cccc0003"])
         XCTAssertFalse(line.contains("claude"), "attaches nothing")
         XCTAssertTrue(line.contains("bbbb0002, cccc0003"))
@@ -169,15 +169,15 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     }
 
     private let listing = #"""
-    [{"id":"7c4cc4bb","name":"create","cwd":"/w/create","kind":"background","state":"done"},
-     {"id":"1a2b3c4d","name":"Create 2","cwd":"/w/create","kind":"interactive","status":"idle"}]
+    [{"id":"7c4cc4bb","name":"thimble","cwd":"/w/thimble","kind":"background","state":"done"},
+     {"id":"1a2b3c4d","name":"Thimble 2","cwd":"/w/thimble","kind":"interactive","status":"idle"}]
     """#
 
     func testADuplicateNeverTakesARunningSessionByName() throws {
         let (backend, dir) = try backend(listing: listing)
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "copy", title: "Create 2", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
-        lane.sessionName = "create"
+        var lane = AgentLane(id: "copy", title: "Thimble 2", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
+        lane.sessionName = "thimble"
         XCTAssertEqual(backend.resolution(for: lane), .one("7c4cc4bb"))
         lane.startsNewSession = true
         XCTAssertEqual(backend.resolution(for: lane), .none, "must start new: the name is never looked up")
@@ -191,10 +191,10 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     func testAnInteractiveSessionOrAnotherRowsSessionIsNeverBound() throws {
         let (backend, dir) = try backend(listing: listing)
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
-        lane.sessionName = "Create 2"
+        var lane = AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
+        lane.sessionName = "Thimble 2"
         XCTAssertEqual(backend.resolution(for: lane), .none, "the interactive session of that name is not a candidate")
-        lane.sessionName = "create"
+        lane.sessionName = "thimble"
         backend.holders.set(["7c4cc4bb": "other-row"])
         XCTAssertEqual(backend.resolution(for: lane), .held("7c4cc4bb"))
         XCTAssertNil(backend.attachID(for: lane), "so stop leaves it alone too")
@@ -206,18 +206,18 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     private let full = "97a86545-1111-4222-8333-444455556666"
 
     private var runningListing: String {
-        #"[{"id":"7c4cc4bb","sessionId":"97a86545-1111-4222-8333-444455556666","name":"create","cwd":"/w/create","kind":"background","state":"working"}]"#
+        #"[{"id":"7c4cc4bb","sessionId":"97a86545-1111-4222-8333-444455556666","name":"thimble","cwd":"/w/thimble","kind":"background","state":"working"}]"#
     }
 
     func testARowAttachesOnlyItsOwnLiveID() throws {
         let (backend, dir) = try backend(listing: runningListing)
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
-        lane.sessionName = "create"
+        lane.sessionName = "thimble"
         XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").arguments.last, "exec claude attach '7c4cc4bb'")
         XCTAssertEqual(backend.statusMatch(for: lane), .session("7c4cc4bb"), "never by folder or name once it has an id")
-        let other = LaneStatus(agent: "claude", state: .running, lane: "bg-lane", directory: "/w/create",
+        let other = LaneStatus(agent: "claude", state: .running, lane: "bg-lane", directory: "/w/thimble",
                                sessionID: "51cbdd11-0000-4000-8000-000000000000", event: "PreToolUse")
         XCTAssertNil(backend.statusMatch(for: lane).find(in: [other]), "a different session is never reported under the row")
     }
@@ -225,7 +225,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     func testAStoppedSessionIsNotWokenByItsRow() throws {
         let (backend, dir) = try backend(listing: "[]")
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
         XCTAssertEqual(backend.liveness(of: "7c4cc4bb"), .stopped)
         let line = backend.launch(for: lane, shell: "/bin/zsh").arguments.last ?? ""
@@ -247,11 +247,11 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     func testResumeRunsTheFullSessionIDInTheRowsOwnFolder() throws {
         let (backend, dir) = try backend(listing: runningListing)
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
         let plain = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: false)
         XCTAssertEqual(plain.arguments.last, "exec claude --resume '\(full)'")
-        XCTAssertEqual(plain.directory, "/w/create")
+        XCTAssertEqual(plain.directory, "/w/thimble")
         let here = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: true)
         let hereLine = here.arguments.last ?? ""
         XCTAssertTrue(hereLine.hasPrefix("claude stop '7c4cc4bb' || { printf '%s\\n' "), hereLine)
@@ -266,7 +266,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     func testResumeWithoutAFullIDShowsAnErrorAndStartsNothing() throws {
         let (backend, dir) = try backend(listing: "[]")
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
         for stopping in [false, true] {
             let line = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: stopping).arguments.last ?? ""
@@ -280,7 +280,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
     func testAKnownIDIsAttachedAndAnotherHostsLaneIsNotGuessedHere() throws {
         let (backend, dir) = try backend(listing: runningListing)
         defer { try? FileManager.default.removeItem(at: dir) }
-        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/create"), backendID: "claude-bg")
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "claude-bg")
         lane.agentSessionID = "7c4cc4bb"
         XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").arguments.last,
                        "exec claude attach '7c4cc4bb'")

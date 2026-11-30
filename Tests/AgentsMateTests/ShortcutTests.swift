@@ -96,20 +96,20 @@ final class DuplicateVariantTests: XCTestCase {
                                    backends: [wrapper, background], statusFeed: nil, defaults: defaults)
         defaults.set("w", forKey: store.keys.newLaneBackend)
         store.variantNumberSource = countingVariants()
-        var source = AgentLane(id: "a", title: "Create", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg",
+        var source = AgentLane(id: "a", title: "Thimble", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg",
                                section: "Areas", icon: .symbol("paintbrush"))
-        source.sessionName = "create"
+        source.sessionName = "thimble"
         source.agentSessionID = "7c4cc4bb"
         store.sync(lanes: [source])
         let copy = try XCTUnwrap(store.duplicate("a", focus: false))
-        XCTAssertEqual(copy.title, "Create 2")
+        XCTAssertEqual(copy.title, "Thimble 2")
         XCTAssertEqual(copy.lane.backendID, "w", "the app's new-lane start command, not the background backend")
         XCTAssertEqual(copy.lane.icon, .symbol("paintbrush"))
         XCTAssertEqual(store.layout.section(of: copy.lane), "Areas")
         XCTAssertNil(copy.lane.sessionName)
         XCTAssertNil(copy.lane.agentSessionID)
         let line = wrapper.launch(for: copy.lane, shell: "/bin/zsh").arguments.last ?? ""
-        XCTAssertEqual(line, "lane-wrapper -n '1000002' '/w/create'", "a new session of its own, never an attach of the source's session or the plain name")
+        XCTAssertEqual(line, "lane-wrapper -n '1000002' '/w/thimble'", "a new session of its own, never an attach of the source's session or the plain name")
         store.detachAll()
     }
 
@@ -119,12 +119,12 @@ final class DuplicateVariantTests: XCTestCase {
         let store = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil),
                                    backends: [background], statusFeed: nil, defaults: defaults)
         defaults.set("bg", forKey: store.keys.newLaneBackend)
-        var source = AgentLane(id: "a", title: "Create", directory: URL(fileURLWithPath: "/w/create"), backendID: "bg")
+        var source = AgentLane(id: "a", title: "Thimble", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         source.agentSessionID = "7c4cc4bb"
         store.sync(lanes: [source])
         let copy = store.duplicate("a", focus: false)!
         XCTAssertEqual(copy.lane.backendID, "bg")
-        XCTAssertEqual(copy.lane.sessionName, "Create 2")
+        XCTAssertEqual(copy.lane.sessionName, "Thimble 2")
         XCTAssertTrue(copy.lane.startsNewSession)
         XCTAssertNil(copy.lane.agentSessionID)
         XCTAssertFalse(background.launch(for: copy.lane, shell: "/bin/zsh").arguments.last?.contains("7c4cc4bb") == true)
