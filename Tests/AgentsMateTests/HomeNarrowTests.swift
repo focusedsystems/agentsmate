@@ -193,4 +193,101 @@ final class HomeRowLayoutTests: XCTestCase {
         XCTAssertEqual(wide.width, 700)
         XCTAssertGreaterThan(narrow.height, wide.height)
     }
+
+    private func plan(_ sizes: [CGSize], width: CGFloat, trailing: Bool = false, fieldHeight: CGFloat = 30)
+        -> (frames: [CGRect], size: CGSize) {
+        AgentHomeRowLayout.plan(count: sizes.count, width: width, spacing: 14, lineSpacing: 4, trailingLast: trailing,
+                                trailingWidth: 200, natural: { sizes[$0] },
+                                fit: { index, width in
+                                    trailing && index == sizes.count - 1
+                                        ? CGSize(width: width, height: fieldHeight)
+                                        : CGSize(width: min(sizes[index].width, width), height: sizes[index].height)
+                                })
+    }
+
+    func testItemsOfDifferentHeightsAreCentredOnOneLine() {
+        let planned = plan([CGSize(width: 50, height: 20), CGSize(width: 50, height: 40), CGSize(width: 50, height: 10)], width: 400)
+        XCTAssertEqual(planned.frames.map(\.minY), [10, 0, 15])
+        XCTAssertEqual(planned.size.height, 40)
+        XCTAssertEqual(planned.frames.map(\.minX), [0, 64, 128])
+    }
+
+    func testItemsAreCentredOnEveryWrappedLine() {
+        let sizes = [20, 40, 10, 30].map { CGSize(width: 150, height: CGFloat($0)) }
+        let planned = plan(sizes, width: 400)
+        XCTAssertEqual(planned.frames.map(\.minY), [10, 0, 54, 44])
+        XCTAssertEqual(planned.frames[2].minX, 0)
+        XCTAssertEqual(planned.size.height, 40 + 4 + 30)
+    }
+
+    func testTheFieldIsCentredBesideTheTotalsAndAtTheRightEdge() {
+        let totals = Array(repeating: CGSize(width: 80, height: 20), count: 3)
+        let tall = plan(totals + [CGSize(width: 200, height: 30)], width: 700, trailing: true, fieldHeight: 30)
+        XCTAssertEqual(tall.frames.map(\.minY), [5, 5, 5, 0])
+        XCTAssertEqual(tall.frames[3].maxX, 700)
+        let short = plan(totals + [CGSize(width: 200, height: 16)], width: 700, trailing: true, fieldHeight: 16)
+        XCTAssertEqual(short.frames.map(\.minY), [0, 0, 0, 2])
+        XCTAssertEqual(short.size.height, 20)
+    }
+
+    func testTheFieldOnALineOfItsOwnTakesTheWholeWidth() {
+        let totals = Array(repeating: CGSize(width: 80, height: 20), count: 3)
+        let planned = plan(totals + [CGSize(width: 200, height: 30)], width: 400, trailing: true, fieldHeight: 30)
+        XCTAssertEqual(planned.frames.map(\.minY), [0, 0, 0, 24])
+        XCTAssertEqual(planned.frames[3].width, 400)
+        XCTAssertEqual(planned.frames[3].minX, 0)
+        XCTAssertEqual(planned.size.height, 20 + 4 + 30)
+    }
+
+    private func headerHeight(width: CGFloat) -> CGFloat {
+        let header = AgentHomeRowLayout(trailingLast: true) {
+            Text("12 need you"); Text("8 working"); Text("30 idle or done")
+            Color.clear.frame(height: 22)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: AgentsModeMetrics.headerRowHeight)
+        return NSHostingController(rootView: header).sizeThatFits(in: CGSize(width: width, height: 600)).height
+    }
+
+    func testAHeaderWithShortTextIsTheHeightItWasOnMain() {
+        XCTAssertEqual(headerHeight(width: 860), AgentsModeMetrics.headerRowHeight)
+        XCTAssertEqual(headerHeight(width: 1400), AgentsModeMetrics.headerRowHeight)
+        XCTAssertGreaterThanOrEqual(headerHeight(width: 400), AgentsModeMetrics.headerRowHeight)
+    }
+}
+
+/// Counts how many times a column's state is made and dropped.
+private final class ProbeCounter: @unchecked Sendable {
+    var created = 0
+    var destroyed = 0
+}
+
+private final class ProbeObject: ObservableObject {
+    let counter: ProbeCounter
+    init(_ counter: ProbeCounter) { self.counter = counter; counter.created += 1 }
+    deinit { counter.destroyed += 1 }
+}
+
+private struct Probe: View {
+    @StateObject private var object: ProbeObject
+    init(_ counter: ProbeCounter) { _object = StateObject(wrappedValue: ProbeObject(counter)) }
+    var body: some View { Color.clear }
+}
+
+@MainActor
+final class HomeBoardSameViewsTests: XCTestCase {
+    func testTheColumnsKeepTheirStateWhileTheWidthCrossesTheThreshold() {
+        let counter = ProbeCounter()
+        let controller = NSHostingController(rootView: AgentHomeBoardLayout {
+            ForEach(0..<4, id: \.self) { _ in Probe(counter) }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity))
+        for width in [900, 859, 400, 396, 860, 1200, 859] as [CGFloat] {
+            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 500)
+            controller.view.layoutSubtreeIfNeeded()
+            _ = controller.sizeThatFits(in: CGSize(width: width, height: 500))
+        }
+        XCTAssertEqual(counter.created, 4, "each column's state is made once")
+        XCTAssertEqual(counter.destroyed, 0, "and none is dropped when the arrangement changes")
+        withExtendedLifetime(controller) {}
+    }
 }
