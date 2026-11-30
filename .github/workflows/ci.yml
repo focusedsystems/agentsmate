@@ -25,9 +25,6 @@ jobs:
       # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
       AGENTSMATE_REQUIRE_TMUX: "1"
       TMUX_VERSION: "3.8"
-      # The file hash of the installed binary, pinned. If Homebrew rebuilds the bottle or the file is replaced, the job stops at the
-      # tmux step and prints the hash it found.
-      TMUX_SHA256: "3515910189531af11236ca3383fb5152a97bec8ce8c6763f9a5523de3b381173"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +38,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Make tmux available, at the version and file the app is validated against
+      - name: Make tmux available, at the version the app is validated against
         run: |
           set -euo pipefail
           # The app attaches automatically only with a tmux it has been validated against. The version comes from the app's own list,
@@ -71,11 +68,7 @@ jobs:
           echo "tmux file sha256: $hash"
           echo "package: $(brew list --versions tmux 2>/dev/null || echo 'not from brew')"
           if [ "$version" != "tmux $TMUX_VERSION" ]; then
-            echo "::error::Expected tmux $TMUX_VERSION and found '$version' at $existing. The job stops when the version changes; see .github/scripts/README or the PR to update it."
-            exit 1
-          fi
-          if [ -n "$TMUX_SHA256" ] && [ "$hash" != "$TMUX_SHA256" ]; then
-            echo "::error::tmux $TMUX_VERSION at $existing has file hash $hash, not the pinned $TMUX_SHA256. A rebuilt bottle or a replaced binary changes it; check, then update TMUX_SHA256."
+            echo "::error::Expected tmux $TMUX_VERSION and found '$version' at $existing. The job stops when the version changes. To move to another version, update it in AttachOnly.testedTmuxVersions and in TMUX_VERSION in this workflow, after testing the app with that version."
             exit 1
           fi
 

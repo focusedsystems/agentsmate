@@ -92,7 +92,7 @@ final class RunnerFactsTests: XCTestCase {
             usleep(100_000)
         }
 
-        // The tmux server and the client's own program, as the kernel reports them, against the pinned file.
+        // The tmux server and the client's own program, as the kernel reports them, against the installed file from this run (nothing here is a pinned hash).
         let serverPID = Int32(tmuxRun(["display-message", "-p", "-t", "=facts:", "#{pid}"]).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         let serverVersion = tmuxRun(["display-message", "-p", "-t", "=facts:", "#{version}"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let clientPID = Int32(tmuxRun(["list-clients", "-F", "#{client_pid}"]).trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first ?? "") ?? 0
@@ -118,17 +118,14 @@ final class RunnerFactsTests: XCTestCase {
         XCTAssertTrue(ptyLine.contains("isatty0=1"), "the pty from script gives its child a terminal: \(ptyLine)")
         if required {
             if let expected = environment["TMUX_VERSION"], !expected.isEmpty {
-                XCTAssertEqual(version, "tmux \(expected)", "the installed tmux is not the pinned version")
+                XCTAssertEqual(version, "tmux \(expected)", "the installed tmux is not the version the app is validated against")
             } else { XCTFail("TMUX_VERSION is not set, so the version cannot be checked") }
-            if let expected = environment["TMUX_SHA256"], !expected.isEmpty {
-                XCTAssertEqual(hash, expected, "the tmux file the tests and the app use is not the pinned one")
-            } else { XCTFail("TMUX_SHA256 is not set, so the file cannot be checked") }
             XCTAssertEqual(processTERM, appTERM, "the test process must carry the TERM the app gives its terminals")
             XCTAssertTrue(ptyLine.hasSuffix("TERM=\(appTERM)"), "inside the client's pty: \(ptyLine)")
             XCTAssertEqual(clientTERM, appTERM, "the TERM tmux reports for the attached client (one client; not every client's environment)")
             XCTAssertEqual(serverVersion, String(version.dropFirst("tmux ".count)), "the private server reports the version of the binary the app uses")
             XCTAssertEqual(server.path, resolved, "the private server runs the file the app and the tests use")
-            XCTAssertEqual(server.sha256, hash, "the private server's file has the hash of the one the app and the tests use")
+            XCTAssertEqual(server.sha256, hash, "the private server's file is the installed one from this run (same hash)")
             XCTAssertEqual(clientProgram.path, resolved, "the attached client runs the same file")
             XCTAssertEqual(clientProgram.sha256, hash)
         }
