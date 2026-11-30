@@ -495,6 +495,18 @@ final class StatusBarDrawingTests: XCTestCase {
         }
     }
 
+    /// Where the closest whole width is one the font's width cannot hit to the
+    /// last bit (15 pixels here), an edge can land a hair past a pixel boundary.
+    func testShadedBlocksAreEvenWhereTheWidthCannotBeExact() {
+        for (size, scale) in [(CGFloat(12), CGFloat(2)), (24, 1)] {
+            let rig = makeRig(font: .monospacedSystemFont(ofSize: size, weight: .regular), scale: scale)
+            rig.view.feed(text: at(20, String(repeating: "\u{2591}", count: 12)) + at(33, String(repeating: "\u{2593}", count: 12)))
+            let rep = render(rig)
+            assertEven(rep, rig, columns: 20...31, "light shade, \(size) pt")
+            assertEven(rep, rig, columns: 33...44, "dark shade, \(size) pt")
+        }
+    }
+
     func testPaceMarkerInTheMiddleOfABarLeavesNoGapOrStripe() {
         for scale: CGFloat in [1, 2] {
             for (name, font) in fonts {
