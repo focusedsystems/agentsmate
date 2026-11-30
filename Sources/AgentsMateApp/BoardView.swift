@@ -1,14 +1,13 @@
 import SwiftUI
 import AgentsMateStatus
 
-/// Every agent on every Mac, a column each for Needs You, Working and Idle &
-/// Done (and Not Running under All). Clicking a card opens its lane in the
+/// Every agent on every Mac, a column each for Needs You, Working, Idle &
+/// Done and Not Running. Clicking a card opens its lane in the
 /// app it belongs to.
 struct BoardView: View {
     @ObservedObject var model: BoardModel
     @ObservedObject var ask: AskModel
     @Binding var selection: AgentBoard.Card.ID?
-    @AppStorage("showsAll") private var showsAll = false
     /// Only cards on this Mac; empty for every Mac.
     @AppStorage("hostFilter") private var hostFilter = ""
     /// Only cards running this agent (`claude`, `codex`); empty for any.
@@ -17,23 +16,7 @@ struct BoardView: View {
     @State private var confirmingStop: AgentBoard.Card?
 
     private var filtered: [AgentBoard.Card] {
-        let text = query.trimmingCharacters(in: .whitespaces)
-        return model.cards.filter { card in
-            guard showsAll || card.isRunning else { return false }
-            if !hostFilter.isEmpty, card.host.caseInsensitiveCompare(hostFilter) != .orderedSame { return false }
-            if !agentFilter.isEmpty, (card.agent ?? "").caseInsensitiveCompare(agentFilter) != .orderedSame { return false }
-            guard !text.isEmpty else { return true }
-            let fields = [card.title, card.sessionTitle, card.summary, card.section, card.folder, card.host,
-                          AppInfo.name(card.app)]
-            return fields.contains { $0?.localizedCaseInsensitiveContains(text) == true }
-        }
-    }
-
-    /// Whether the Active / All Lanes choice shows a card, before the chips.
-    private func visible(_ card: AgentBoard.Card) -> Bool { showsAll || card.isRunning }
-
-    private var columns: [AgentBoard.Column] {
-        showsAll ? AgentBoard.Column.allCases : [.needsYou, .working, .idleOrDone]
+        AgentBoard.filter(model.cards, query: query, host: hostFilter, agent: agentFilter) { AppInfo.name($0) }
     }
 
     var body: some View {
@@ -44,8 +27,8 @@ struct BoardView: View {
             header(cards)
             Divider()
             HStack(alignment: .top, spacing: 12) {
-                ForEach(columns) { column in
-                    ColumnView(column: column, cards: cards.filter { $0.column == column }, model: model,
+                ForEach(AgentBoard.columns(cards), id: \.column) { column in
+                    ColumnView(column: column.column, cards: column.cards, model: model,
                                selection: $selection, confirmingStop: $confirmingStop)
                 }
             }
@@ -78,24 +61,15 @@ struct BoardView: View {
             total(cards.filter { $0.column == .working }.count, "working", "bolt.fill", .blue)
             total(cards.filter { $0.column == .idleOrDone }.count, "idle or done", "moon.fill", .secondary)
             Spacer()
-            Picker("Show", selection: $showsAll) {
-                Text("Active").tag(false)
-                Text("All Lanes").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .help("Active shows running sessions; All Lanes adds stopped ones")
-            Divider().frame(height: 18)
             ForEach(["claude", "codex"], id: \.self) { agent in
-                FilterChip(title: agent.capitalized, count: model.cards.filter { visible($0) && $0.agent == agent }.count,
+                FilterChip(title: agent.capitalized, count: model.cards.filter { $0.agent == agent }.count,
                            isOn: agentFilter == agent) {
                     agentFilter = agentFilter == agent ? "" : agent
                 }
             }
             Divider().frame(height: 18)
             ForEach([model.localHost] + model.remoteHosts, id: \.self) { host in
-                FilterChip(title: host, count: model.cards.filter { visible($0) && $0.host.caseInsensitiveCompare(host) == .orderedSame }.count,
+                FilterChip(title: host, count: model.cards.filter { $0.host.caseInsensitiveCompare(host) == .orderedSame }.count,
                            isOn: hostFilter.caseInsensitiveCompare(host) == .orderedSame) {
                     hostFilter = hostFilter.caseInsensitiveCompare(host) == .orderedSame ? "" : host
                 } leading: {

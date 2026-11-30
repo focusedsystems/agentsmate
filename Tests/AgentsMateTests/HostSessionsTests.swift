@@ -353,7 +353,7 @@ final class OwnedSessionTests: XCTestCase {
     func testTheDisplayedRowNamesTheSessionItIsBoundTo() throws {
         let store = store()
         store.received(listing(live: true), from: "hub-mac", hosts: hosts)
-        store.defaults.set(false, forKey: store.keys.filterOpen)
+        store.defaults.set(false, forKey: store.keys.filterActive)
         let export = store.displayedExport()
         let row = try XCTUnwrap(export.rows.first { $0.laneID == "Juniper" }, "\(export.rows.map(\.laneID))")
         XCTAssertEqual(row.sessionID, "f4eced18", "session_id is the session the row attaches")

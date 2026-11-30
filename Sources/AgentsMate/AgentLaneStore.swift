@@ -199,8 +199,8 @@ public final class AgentLaneStore: ObservableObject {
         /// any host is asked. What the hosts then say replaces it. Nil reads
         /// nothing. The default is ``LiveSessionSnapshot/standardURL``.
         public var liveSnapshotFile: URL?
-        /// Open All Agents with only the active sessions showing: the Active
-        /// filter is turned on at each launch. One click on it shows every lane.
+        /// No longer used: All Agents always shows every lane. Kept so an
+        /// app that passes it still builds.
         public var opensActiveOnly: Bool
         /// Where the running app writes what its sidebar and All Agents
         /// board show (``DisplayedExport``), so other tools can check them
@@ -568,7 +568,6 @@ public final class AgentLaneStore: ObservableObject {
         self.expandedSiblings = Set(defaults.stringArray(forKey: keys.expandedSiblings) ?? [])
         self.mergedSessions = defaults.dictionary(forKey: keys.mergedSessions) as? [String: String] ?? [:]
         self.showingHome = configuration.showsHome && defaults.bool(forKey: keys.showingHome)
-        if configuration.showsHome, configuration.opensActiveOnly { defaults.set(true, forKey: keys.filterOpen) }
         liveSnapshot = configuration.liveSnapshotFile.flatMap { LiveSessionSnapshot.load($0) }
         liveSnapshotRead = liveSnapshot != nil
         keyboard.onChange = { [weak self] in self?.updateLanesHaveKeyboard() }
@@ -4748,7 +4747,10 @@ public struct AgentsModeKeys: Sendable {
     public let prefix: String
     public init(prefix: String) { self.prefix = prefix }
     public var selectedLane: String { prefix + "selectedLane" }
+    /// The key All Agents' Active / All Lanes switch and the sidebar's Active filter used to share.
+    /// Nothing reads it any more; the sidebar's Active filter has its own key, ``filterActive``.
     public var filterOpen: String { prefix + "filterOpen" }
+    public var filterActive: String { prefix + "filterActive" }
     public var filterRunning: String { prefix + "filterRunning" }
     public var filterWaiting: String { prefix + "filterWaiting" }
     public var filterIdle: String { prefix + "filterIdle" }

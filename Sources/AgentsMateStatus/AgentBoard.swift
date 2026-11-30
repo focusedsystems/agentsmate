@@ -90,6 +90,26 @@ public enum AgentBoard {
     }
 
     /// One session as the board shows it.
+    /// The cards the host and agent chips and the search let through. Every
+    /// card is a candidate: a stopped one is not left out.
+    public static func filter(_ cards: [Card], query: String, host: String, agent: String,
+                              appName: (String?) -> String?) -> [Card] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        return cards.filter { card in
+            if !host.isEmpty, card.host.caseInsensitiveCompare(host) != .orderedSame { return false }
+            if !agent.isEmpty, (card.agent ?? "").caseInsensitiveCompare(agent) != .orderedSame { return false }
+            guard !text.isEmpty else { return true }
+            let fields = [card.title, card.sessionTitle, card.summary, card.section, card.folder, card.host,
+                          appName(card.app)]
+            return fields.contains { $0?.localizedCaseInsensitiveContains(text) == true }
+        }
+    }
+
+    /// Every column in board order, empty ones included.
+    public static func columns(_ cards: [Card]) -> [(column: Column, cards: [Card])] {
+        Column.allCases.map { column in (column, cards.filter { $0.column == column }) }
+    }
+
     public struct Card: Identifiable, Equatable, Sendable {
         /// Where the session runs and which it is: stable across refreshes.
         public var id: String

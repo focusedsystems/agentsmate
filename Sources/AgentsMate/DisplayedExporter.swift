@@ -130,7 +130,7 @@ extension AgentLaneStore {
     /// The status chips that are on, as the sidebar and All Agents read them.
     var activeStatusFilters: Set<LaneStatusFilter> {
         var on: Set<LaneStatusFilter> = []
-        if defaults.bool(forKey: keys.filterOpen) { on.insert(.active) }
+        if defaults.bool(forKey: keys.filterActive) { on.insert(.active) }
         if defaults.bool(forKey: keys.filterRunning) { on.insert(.running) }
         if defaults.bool(forKey: keys.filterWaiting) { on.insert(.needsYou) }
         if defaults.bool(forKey: keys.filterIdle) { on.insert(.idle) }
@@ -203,10 +203,8 @@ extension AgentLaneStore {
             }
         }
         var cards: [DisplayedExport.Row] = []
-        let activeOnly = filters.contains(.active)
         if configuration.showsHome {
-            for column in AgentHomeView.columns(store: self, query: displayedHomeSearch, filters: filters,
-                                                activeOnly: activeOnly) {
+            for column in AgentHomeView.columns(store: self, query: displayedHomeSearch, filters: filters) {
                 let name: String
                 switch column.section {
                 case .needsYou: name = "needs_you"
@@ -231,7 +229,7 @@ extension AgentLaneStore {
                        build: info?["CFBundleVersion"] as? String,
                        agentsMateCommit: configuration.agentsMateCommit ?? Configuration.bundledAgentsMateCommit),
             lastDiscoveryFinishedAt: lastDiscoveryFinishedAt,
-            filter: .init(show: activeOnly ? "active" : "all",
+            filter: .init(show: "all",
                           statuses: LaneStatusFilter.allCases.filter(filters.contains).map(Self.exportName),
                           search: search.isEmpty ? nil : search, sidebarSearch: sidebarQuery.isEmpty ? nil : sidebarQuery),
             counts: .init(needsYou: totals.needsYou, working: totals.working, idleOrDone: totals.recent),

@@ -314,16 +314,6 @@ final class LiveSnapshotStoreTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("all-agents.png"))
         }
     }
-
-    func testActiveOnlyIsOnAtEveryLaunch() {
-        let defaults = UserDefaults(suiteName: "agentsmate-live-\(UUID().uuidString)")!
-        let keys = AgentsModeKeys(prefix: "agentsmate.")
-        defaults.set(false, forKey: keys.filterOpen)
-        _ = AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
-                                                sharedLanes: nil, liveSnapshotFile: nil),
-                           backends: [CommandLaneBackend.shell], statusFeed: nil, defaults: defaults)
-        XCTAssertTrue(defaults.bool(forKey: keys.filterOpen))
-    }
 }
 
 final class LiveSnapshotBoardTests: XCTestCase {
@@ -405,5 +395,86 @@ final class CodexBackendAppSeesBothKindsTests: XCTestCase {
         XCTAssertEqual(found.filter { $0.session.kind == "tmux" }.map(\.backendID), ["app.codex", "app.codex"])
         XCTAssertEqual(found.filter { $0.session.kind == ClaudeBackgroundLaneBackend.kind }.map(\.backendID),
                        ["app.claude-bg", "app.claude-bg"])
+    }
+}
+
+@MainActor
+final class AllAgentsAllColumnsTests: XCTestCase {
+    private let sections: [AgentHomeSection] = [.needsYou, .working, .recent, .notRunning]
+
+    private func lane(_ id: String, tmux: String? = nil) -> AgentLane {
+        var lane = AgentLane(id: id, title: id, directory: URL(fileURLWithPath: "/work/repo"), backendID: "shell")
+        lane.sessionName = tmux
+        return lane
+    }
+
+    private func makeStore(defaults: UserDefaults = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!,
+                           opensActiveOnly: Bool = true, lanes: Bool = true) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: opensActiveOnly)
+        config.showsHome = true
+        let store = AgentLaneStore(configuration: config, backends: [CommandLaneBackend.shell], statusFeed: nil,
+                                   defaults: defaults)
+        guard lanes else { return store }
+        store.sync(lanes: [lane("one"), lane("two"), lane("three")])
+        store.sessions["one"]?.liveHint = LiveSessionHint(state: .working, host: nil, seen: Date())
+        store.sessions["two"]?.liveHint = LiveSessionHint(state: .needsYou, host: nil, seen: Date())
+        return store
+    }
+
+    private func ids(_ columns: [(section: AgentHomeSection, items: [AgentHomeItem])]) -> [AgentHomeSection: [String]] {
+        Dictionary(uniqueKeysWithValues: columns.map { ($0.section, $0.items.map(\.id).sorted()) })
+    }
+
+    func testASavedActiveChoiceHidesNothing() {
+        let defaults = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!
+        let store = makeStore(defaults: defaults)
+        defaults.set(true, forKey: store.keys.filterOpen)
+        XCTAssertTrue(store.activeStatusFilters.isEmpty)
+        let columns = AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters)
+        XCTAssertEqual(columns.map(\.section), sections)
+        XCTAssertEqual(ids(columns)[.working], ["one"])
+        XCTAssertEqual(ids(columns)[.needsYou], ["two"])
+        XCTAssertEqual(ids(columns)[.notRunning], ["three"])
+        XCTAssertEqual(store.displayedExport().filter.show, "all")
+        XCTAssertEqual(store.displayedExport().allAgents.count, 3)
+    }
+
+    func testOpeningActiveOnlyIsIgnored() {
+        let defaults = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!
+        let store = makeStore(defaults: defaults, opensActiveOnly: true)
+        XCTAssertNil(defaults.object(forKey: store.keys.filterOpen))
+        XCTAssertNil(defaults.object(forKey: store.keys.filterActive))
+        XCTAssertEqual(AgentHomeView.columns(store: store, query: "", filters: []).flatMap(\.items).count, 3)
+    }
+
+    func testEveryColumnStaysWithNoLanes() {
+        let store = makeStore(lanes: false)
+        let columns = AgentHomeView.columns(store: store, query: "", filters: [])
+        XCTAssertEqual(columns.map(\.section), sections)
+        XCTAssertTrue(columns.allSatisfy(\.items.isEmpty))
+    }
+
+    func testSearchAndChipsNarrowTheCardsButKeepEveryColumn() {
+        let store = makeStore()
+        let searched = AgentHomeView.columns(store: store, query: "one", filters: [])
+        XCTAssertEqual(searched.map(\.section), sections)
+        XCTAssertEqual(searched.flatMap(\.items).map(\.id), ["one"])
+        let nothing = AgentHomeView.columns(store: store, query: "no such lane", filters: [])
+        XCTAssertEqual(nothing.map(\.section), sections)
+        XCTAssertTrue(nothing.allSatisfy(\.items.isEmpty))
+        let needsYou = AgentHomeView.columns(store: store, query: "", filters: [.needsYou])
+        XCTAssertEqual(needsYou.map(\.section), sections)
+        XCTAssertEqual(needsYou.flatMap(\.items).map(\.id), ["two"])
+    }
+
+    func testTheSidebarsActiveChipStillNarrowsTheBoardWhenChosen() {
+        let defaults = UserDefaults(suiteName: "agentsmate-cols-\(UUID().uuidString)")!
+        let store = makeStore(defaults: defaults)
+        defaults.set(true, forKey: store.keys.filterActive)
+        XCTAssertEqual(store.activeStatusFilters, [.active])
+        let columns = AgentHomeView.columns(store: store, query: "", filters: store.activeStatusFilters)
+        XCTAssertEqual(columns.map(\.section), sections)
+        XCTAssertFalse(columns.flatMap(\.items).map(\.id).contains("three"))
     }
 }

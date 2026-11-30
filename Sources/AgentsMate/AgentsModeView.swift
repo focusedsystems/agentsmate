@@ -77,7 +77,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         self.rowActions = rowActions
         self.accessory = accessory()
         let keys = store.keys
-        _filterAttached = AppStorage(wrappedValue: false, keys.filterOpen)
+        _filterAttached = AppStorage(wrappedValue: false, keys.filterActive)
         _filterRunning = AppStorage(wrappedValue: false, keys.filterRunning)
         _filterNeedsYou = AppStorage(wrappedValue: false, keys.filterWaiting)
         _filterIdle = AppStorage(wrappedValue: false, keys.filterIdle)

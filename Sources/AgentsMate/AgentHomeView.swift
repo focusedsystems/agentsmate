@@ -1,8 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// All Agents: every active session in the app's lanes on one board, a
-/// column each for Needs You, Working and Idle & Done. ``AgentLaneDetail``
+/// All Agents: every lane on one board, a column each for Needs You, Working,
+/// Idle & Done and Not Running. ``AgentLaneDetail``
 /// shows it in place of the terminal while ``AgentLaneStore/isHomeShown``;
 /// an app with its own layout can show it anywhere.
 ///
@@ -35,7 +35,7 @@ public struct AgentHomeView: View {
         self.labels = labels
         self.rowActions = rowActions
         let keys = store.keys
-        _filterAttached = AppStorage(wrappedValue: false, keys.filterOpen)
+        _filterAttached = AppStorage(wrappedValue: false, keys.filterActive)
         _filterRunning = AppStorage(wrappedValue: false, keys.filterRunning)
         _filterNeedsYou = AppStorage(wrappedValue: false, keys.filterWaiting)
         _filterIdle = AppStorage(wrappedValue: false, keys.filterIdle)
@@ -67,9 +67,13 @@ public struct AgentHomeView: View {
                     loadingRow(loading, progress: progress)
                     Divider()
                 }
-                if columns.allSatisfy(\.items.isEmpty) {
+                if store.homeSessions.isEmpty {
                     emptyState
                 } else {
+                    if isFiltering, columns.allSatisfy(\.items.isEmpty) {
+                        noMatchesRow
+                        Divider()
+                    }
                     board(columns)
                 }
             }
@@ -84,20 +88,15 @@ public struct AgentHomeView: View {
 
     private var sessionsByID: [AgentLane.ID: AgentLaneSession] { store.sessions }
 
-    /// Every section with every row, before search and filters: whether
-    /// anything is hidden by them.
-    private var allGroups: [(section: AgentHomeSection, items: [AgentHomeItem])] {
-        AgentHome.grouped(store.homeSessions.map(AgentLaneStore.homeItem))
-    }
-
     /// The columns with only the cards the search and the sidebar's status
     /// filters let through.
     private var displayedColumns: [(section: AgentHomeSection, items: [AgentHomeItem])] {
-        Self.columns(store: store, query: query, filters: activeFilters, activeOnly: filterAttached)
+        Self.columns(store: store, query: query, filters: activeFilters)
     }
 
-    static func columns(store: AgentLaneStore, query: String, filters: Set<LaneStatusFilter>,
-                        activeOnly: Bool) -> [(section: AgentHomeSection, items: [AgentHomeItem])] {
+    /// Every column, empty ones included, with the lanes the search and the
+    /// status filters let through.
+    static func columns(store: AgentLaneStore, query: String, filters: Set<LaneStatusFilter>) -> [(section: AgentHomeSection, items: [AgentHomeItem])] {
         let text = query.trimmingCharacters(in: .whitespaces)
         let sessions = store.homeSessions.filter { session in
             if !text.isEmpty {
@@ -108,7 +107,7 @@ public struct AgentHomeView: View {
             let state = AgentLaneSidebar<EmptyView>.filterState(session, pinned: store.layout.pinned)
             return filters.allSatisfy { $0.admits(state) }
         }
-        return AgentHome.columns(sessions.map(AgentLaneStore.homeItem), includesNotRunning: !activeOnly)
+        return AgentHome.columns(sessions.map(AgentLaneStore.homeItem), includesNotRunning: true)
     }
 
     private var activeFilters: Set<LaneStatusFilter> {
@@ -228,7 +227,6 @@ public struct AgentHomeView: View {
             total(totals.working, "working", symbol: "bolt.fill", color: .green, progress: progress)
             total(totals.recent, "idle or done", symbol: "moon.fill", color: .secondary, progress: progress)
             Spacer(minLength: 8)
-            showPicker
             searchField
         }
         .padding(.horizontal, 16)
@@ -245,20 +243,6 @@ public struct AgentHomeView: View {
         .font(.callout)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(progress.accessibleCount(count)) \(noun)")
-    }
-
-    /// Active only, the launch default, or every lane, saved lanes with
-    /// nothing running among them. The sidebar's Active filter is the same switch.
-    private var showPicker: some View {
-        Picker("Show", selection: $filterAttached) {
-            Text("Active").tag(true)
-            Text("All Lanes").tag(false)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-        .help("Show only the sessions that are running, or every lane, including saved lanes with nothing running")
-        .accessibilityLabel("Show")
     }
 
     private var searchField: some View {
@@ -310,21 +294,29 @@ public struct AgentHomeView: View {
 
     // MARK: Empty
 
+    /// The columns stay while a search or filter matches nothing; this says why they are empty.
+    private var noMatchesRow: some View {
+        HStack(spacing: 10) {
+            Text("No Matching Sessions").font(.callout).foregroundStyle(.secondary)
+            Button("Show All") { clearFilters() }
+                .controlSize(.small)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    /// Shown only when there are no lanes at all; otherwise every column stays.
     @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 10) {
             LaneIconView(icon: AgentsToolbar.agentsIcon, tint: .secondary, size: 32)
                 .accessibilityHidden(true)
-            if isFiltering, !allGroups.isEmpty {
-                Text("No Matching Sessions").font(.title3)
-                Button("Show All") { clearFilters() }
-            } else {
-                Text("No Active Sessions").font(.title3)
-                Text(store.homeLoading.isLoading ? "Still asking for sessions…"
-                     : "Pick a \(labels.laneNoun) in the sidebar, or start a new session.")
-                    .foregroundStyle(.secondary)
-                newSessionButton
-            }
+            Text("No Sessions").font(.title3)
+            Text(store.homeLoading.isLoading ? "Still asking for sessions…"
+                 : "Pick a \(labels.laneNoun) in the sidebar, or start a new session.")
+                .foregroundStyle(.secondary)
+            newSessionButton
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
