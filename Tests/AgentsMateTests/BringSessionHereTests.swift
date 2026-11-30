@@ -256,7 +256,7 @@ final class BringSessionHereTests: XCTestCase {
 
     // MARK: A reused process id
 
-    /// A stand-in process of the test's own, never one of Rod's.
+    /// A stand-in process of the test's own, never one of the person's.
     private func standIn() throws -> (Process, CodexProcessIdentity) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sleep")

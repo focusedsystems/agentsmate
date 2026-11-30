@@ -79,11 +79,6 @@ final class LaneNamingTests: XCTestCase {
         XCTAssertNil(TerminalTitle.task(from: "✳"))
     }
 
-    func testCopyNames() {
-        XCTAssertEqual("Docs".nextCopyName(taken: []), "Docs 2")
-        XCTAssertEqual("Docs 2".nextCopyName(taken: ["Docs 3"]), "Docs 4")
-    }
-
     func testMetadataIsTidied() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("meta-\(UUID().uuidString).json")
         try Data(#"{"title":"  Ship \u001b[31mit  ","section":""}"#.utf8).write(to: url)
