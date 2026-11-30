@@ -54,8 +54,9 @@ public enum AgentSessionStop {
             guard isValidClaudeID(id) else { return nil }
             let c: String = q(claude)
             let qid: String = q(id)
-            // A list counts only if `claude agents --json` exits 0 and prints, within the limit, one whole valid
-            // JSON array of objects. plutil (part of macOS) parses all of it and rewrites it one key per line, with
+            // A list counts only if `claude agents --json` exits 0 and prints, within the limit, a first character
+            // `[` (plutil also accepts an old-style `()` and XML plists) and then one whole valid array of
+            // objects. plutil (part of macOS) parses all of it and rewrites it one key per line, with
             // keys in order and every string escaped, so a name or folder cannot look like an `id` line; an entry's
             // own `id` is the line indented exactly four spaces. The check is exact: no part of an id matches.
             let awkProgram = #"""
@@ -84,6 +85,7 @@ public enum AgentSessionStop {
                 "  ( \(c) agents --json 2>/dev/null; echo $? > \"$d/rc\" ) | /usr/bin/head -c 2097153 > \"$d/raw\"",
                 "  [ \"$(/bin/cat \"$d/rc\" 2>/dev/null)\" = 0 ] || return 2",
                 "  [ \"$(/usr/bin/wc -c < \"$d/raw\" | /usr/bin/tr -d ' ')\" -le 2097152 ] || return 2",
+                "  [ \"$(/usr/bin/tr -d ' \\t\\r\\n' < \"$d/raw\" | /usr/bin/head -c 1)\" = '[' ] || return 2",
                 "  /usr/bin/plutil -convert json -r -o \"$d/pretty\" -- \"$d/raw\" >/dev/null 2>&1 || return 2",
                 "  AM_ID=\(qid) /usr/bin/awk \(awk) \"$d/pretty\"",
                 "  r=$?",
@@ -181,7 +183,7 @@ public enum AgentSessionStop {
             if process.terminationReason == .uncaughtSignal {
                 return Outcome(stopped: false, message: "It did not finish in time, so it is not known whether it took effect.")
             }
-            return Outcome(stopped: false, message: text.isEmpty ? "The session did not stop." : text)
+            return Outcome(stopped: false, message: text.isEmpty ? "The stop could not be confirmed." : text)
         }.value
     }
 }

@@ -192,6 +192,10 @@ final class StopBackgroundSessionTests: XCTestCase {
             ("an array of strings", #"["7c4cc4bb"]"#),
             ("a number before an object", "[1," + entry(id) + "]"),
             ("an array in an array", "[[" + entry(id) + "]]"),
+            ("an old-style empty plist array", "()"),
+            ("an old-style plist array", #"({id = "7c4cc4bb"; })"#),
+            ("an XML plist array", #"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array></array></plist>"#),
+            ("an XML plist array with the id", #"<?xml version="1.0"?><plist version="1.0"><array><dict><key>id</key><string>7c4cc4bb</string></dict></array></plist>"#),
             ("too large", "[" + String(repeating: entry("x1") + ",", count: 25_000) + entry(id) + "]"),
         ]
         for (name, output) in bad {
@@ -249,6 +253,7 @@ final class StopBackgroundSessionTests: XCTestCase {
             ("keys reordered", #"[{"cwd":"/w","state":"done","kind":"background","id":"7c4cc4bb","name":"x"}]"#),
             ("an escaped character", #"[{"id":"7c4cc4bb"}]"#),
             ("among others", list(entry("1a2b3c4d"), entry(id), entry("9f9f9f9f"))),
+            ("spaces and newlines before the bracket", "\n \t\r\n  " + list(entry(id))),
             ("with a number field and a null", #"[{"id":"7c4cc4bb","pid":4,"status":null}]"#),
             ("a newline between entries", "[\n" + entry("1a2b3c4d") + ",\n" + entry(id) + "\n]\n"),
         ]
@@ -283,6 +288,19 @@ final class StopBackgroundSessionTests: XCTestCase {
         XCTAssertTrue(outcome.stopped)
         XCTAssertEqual(rig.stops, 1)
         XCTAssertEqual(rig.lists, 3)
+    }
+
+    func testTextThatIsNotAJSONArrayAfterTheStopIsNeverASuccess() async throws {
+        for (name, output) in [("an old-style empty plist array", "()"),
+                               ("an XML plist array", #"<?xml version="1.0"?><plist version="1.0"><array></array></plist>"#)] {
+            let rig = try rig()
+            rig.put("list.1.out", list(entry(id)))
+            rig.put("list.default.out", output)
+            let outcome = await stop(rig)
+            XCTAssertFalse(outcome.stopped, name)
+            XCTAssertEqual(rig.stops, 1, name)
+            XCTAssertTrue(outcome.message?.contains("not known whether it took effect") == true, outcome.message ?? name)
+        }
     }
 
     func testAListFailingDuringTheWaitThenListingTheIdLastIsStillListed() async throws {

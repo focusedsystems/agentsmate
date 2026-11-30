@@ -194,7 +194,7 @@ final class BoardModel: ObservableObject {
         let title = card.title
         Task {
             let outcome = await AgentSessionStop.run(target, host: host)
-            if !outcome.stopped { stopMessage = "“\(title)” did not stop. " + (outcome.message ?? "") }
+            if !outcome.stopped { stopMessage = "Stop was not confirmed for “\(title)”. " + (outcome.message ?? "") }
             refresh(remote: true)
         }
     }
