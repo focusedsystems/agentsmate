@@ -88,6 +88,12 @@ struct LaneTranscriptCache: Sendable {
         return path(for: source).flatMap { readers[$0]?.sessionTitle }
     }
 
+    /// The name Codex shows for a thread whose id is known exactly, from its name index.
+    mutating func codexTitle(thread: String) -> String? {
+        refreshCodexNames()
+        return codexNames[thread]
+    }
+
     private mutating func refreshCodexNames() {
         let url = SessionTitle.codexIndex(environment: environment)
         let info = try? FileManager.default.attributesOfItem(atPath: url.path)

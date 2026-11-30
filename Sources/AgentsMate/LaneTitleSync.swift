@@ -146,6 +146,38 @@ struct LaneTitleSync: Equatable {
         acknowledged = nil
     }
 
+    /// The row was matched to its agent's conversation by something other than a status record's
+    /// own id (a tmux session's pane holding the thread). A name the row already has may be one the
+    /// person chose, so the first title read for the thread is settled, never taken. With no name
+    /// the title is taken as usual, and a waiting name keeps its own rules. `changed` is a match
+    /// to a different thread than before: what was settled was about the old one.
+    ///
+    /// `replacesTmuxName` is a name that is only the row's own tmux session name: with nothing waiting,
+    /// typed or late, Codex's title takes it by the normal two reads, even when it equals what was
+    /// settled before, so the settled title is forgotten for it.
+    mutating func matchedToThread(changed: Bool, rowName: String?, replacesTmuxName: Bool = false) {
+        if replacesTmuxName, pending == nil, awaiting == nil, ignoring.isEmpty {
+            acknowledged = nil
+            candidate = nil
+            learning = nil
+            learnFirst = false
+            seen = []
+            return
+        }
+        if changed {
+            acknowledged = nil
+            candidate = nil
+            learning = nil
+            learnFirst = false
+            seen = []
+        }
+        guard acknowledged == nil, pending == nil, awaiting == nil else { return }
+        guard let rowName, !rowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        learnFirst = true
+        learning = nil
+        candidate = nil
+    }
+
     /// The person sent the row back to its automatic name. The agent's own
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
