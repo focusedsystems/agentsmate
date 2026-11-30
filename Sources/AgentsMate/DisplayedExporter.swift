@@ -203,10 +203,8 @@ extension AgentLaneStore {
             }
         }
         var cards: [DisplayedExport.Row] = []
-        let activeOnly = filters.contains(.active)
         if configuration.showsHome {
-            for column in AgentHomeView.columns(store: self, query: displayedHomeSearch, filters: filters,
-                                                activeOnly: activeOnly) {
+            for column in AgentHomeView.columns(store: self, query: displayedHomeSearch, filters: filters) {
                 let name: String
                 switch column.section {
                 case .needsYou: name = "needs_you"
@@ -231,7 +229,7 @@ extension AgentLaneStore {
                        build: info?["CFBundleVersion"] as? String,
                        agentsMateCommit: configuration.agentsMateCommit ?? Configuration.bundledAgentsMateCommit),
             lastDiscoveryFinishedAt: lastDiscoveryFinishedAt,
-            filter: .init(show: activeOnly ? "active" : "all",
+            filter: .init(show: "all",
                           statuses: LaneStatusFilter.allCases.filter(filters.contains).map(Self.exportName),
                           search: search.isEmpty ? nil : search, sidebarSearch: sidebarQuery.isEmpty ? nil : sidebarQuery),
             counts: .init(needsYou: totals.needsYou, working: totals.working, idleOrDone: totals.recent),

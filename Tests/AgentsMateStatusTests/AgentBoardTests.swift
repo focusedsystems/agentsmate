@@ -76,4 +76,28 @@ final class AgentBoardTests: XCTestCase {
         XCTAssertTrue(old.send(environment: env))
         XCTAssertNil(LaneRequest.take(bundleID: "app.one", environment: env))
     }
+
+    private func card(_ title: String, column: String, host: String = "hub", agent: String? = "claude") -> AgentBoard.Card {
+        let row = DisplayedExport.Row(title: title, laneID: title, backend: "tmux", agent: agent, sessionName: title,
+                                      host: host, state: .working, column: column, ownerApp: "app.one")
+        let snap = AgentBoard.HostSnapshot(host: host, exports: [export("app.one", rows: [row])], runningApps: ["app.one"])
+        return AgentBoard.cards(from: [snap], localHost: host)[0]
+    }
+
+    func testTheBoardKeepsStoppedCardsAndEveryColumn() {
+        let cards = [card("run", column: "working"), card("stopped", column: "not_running")]
+        let kept = AgentBoard.filter(cards, query: "", host: "", agent: "") { $0 }
+        XCTAssertEqual(kept.map(\.title).sorted(), ["run", "stopped"])
+        XCTAssertEqual(AgentBoard.columns(kept).map(\.column), AgentBoard.Column.allCases)
+        XCTAssertEqual(AgentBoard.columns([]).map(\.column), AgentBoard.Column.allCases)
+    }
+
+    func testBoardSearchAndChipsNarrowCardsButNotColumns() {
+        let cards = [card("alpha", column: "working"), card("beta", column: "not_running", host: "laptop", agent: "codex")]
+        XCTAssertEqual(AgentBoard.filter(cards, query: "bet", host: "", agent: "") { $0 }.map(\.title), ["beta"])
+        XCTAssertEqual(AgentBoard.filter(cards, query: "", host: "LAPTOP", agent: "") { $0 }.map(\.title), ["beta"])
+        XCTAssertEqual(AgentBoard.filter(cards, query: "", host: "", agent: "claude") { $0 }.map(\.title), ["alpha"])
+        let none = AgentBoard.filter(cards, query: "zzz", host: "", agent: "") { $0 }
+        XCTAssertEqual(AgentBoard.columns(none).map(\.column), AgentBoard.Column.allCases)
+    }
 }

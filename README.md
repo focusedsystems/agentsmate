@@ -403,9 +403,12 @@ Launch shows it and attaches nothing until the person picks a card. Set
 launch instead, or `showsHome = false` to leave it out. The API and saved keys
 keep its first name, Home.
 
-All Agents opens with only the active sessions showing (`opensActiveOnly`,
-on by default). Its Active / All Lanes switch is the sidebar's Active filter.
-All Lanes adds a Not Running column for saved lanes with nothing running.
+All Agents always shows every lane in four columns, Needs You, Working,
+Idle & Done and Not Running, empty ones included, even with no lanes at all.
+Search and the sidebar's Show Only filters narrow the cards in the columns but
+never remove a column. The sidebar's Active filter does not apply to it:
+`opensActiveOnly` still turns Active on in the sidebar at launch, and All
+Agents shows the stopped lanes regardless.
 
 At launch the store reads a live snapshot, `LiveSessionSnapshot`, from
 `Configuration.liveSnapshotFile` (by default

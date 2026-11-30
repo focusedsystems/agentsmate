@@ -199,8 +199,9 @@ public final class AgentLaneStore: ObservableObject {
         /// any host is asked. What the hosts then say replaces it. Nil reads
         /// nothing. The default is ``LiveSessionSnapshot/standardURL``.
         public var liveSnapshotFile: URL?
-        /// Open All Agents with only the active sessions showing: the Active
-        /// filter is turned on at each launch. One click on it shows every lane.
+        /// Open the sidebar with only the active sessions showing: the Active
+        /// filter is turned on at each launch. One click on it shows every
+        /// lane. All Agents ignores that filter and always shows every lane.
         public var opensActiveOnly: Bool
         /// Where the running app writes what its sidebar and All Agents
         /// board show (``DisplayedExport``), so other tools can check them
