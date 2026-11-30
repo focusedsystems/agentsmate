@@ -3025,10 +3025,6 @@ public final class AgentLaneStore: ObservableObject {
         return outcome
     }
 
-    /// Type a queued rename into the lane's agent if it can take it now. A
-    /// lane that is busy, asking permission, has text typed, or whose agent
-    /// is not in front keeps the rename queued for the next sweep; one that
-    /// cannot rename at all drops it.
     /// An attached Codex lane in a tmux session of this Mac, confirmed as Codex by its own status or by
     /// the thread its session was matched to. Only the row's message depends on it.
     func isTmuxCodexAttached(_ session: AgentLaneSession) -> Bool {
@@ -3038,6 +3034,14 @@ public final class AgentLaneStore: ObservableObject {
         return session.record?.agent == "codex" || codexBindings[session.id] != nil
     }
 
+    /// Type a queued rename into the lane's agent if it can take it now. A
+    /// lane that is busy, asking permission, has text typed, or whose agent
+    /// is not in front keeps the rename queued for the next sweep; one that
+    /// cannot rename at all drops it.
+    ///
+    /// A match of a tmux session to a Codex thread (``codexBindings``) is never a reason to type: this
+    /// decision does not read it, only the row's message does. Whoever adds sending through a match must
+    /// first check the exact thread, since a match can change or end between two checks.
     func flushPendingRename(_ id: AgentLane.ID) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
@@ -4756,11 +4760,26 @@ public final class AgentLaneStore: ObservableObject {
             codexBindings[id] = CodexBinding(session: ask.session, thread: thread, confirmedAt: now, generation: codexBindingGeneration)
             if let session = sessions[id] {
                 let before = session.titleSync
-                session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle)
+                session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle,
+                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session))
                 if session.titleSync != before { saveTitleSync(id) }
             }
         }
         refreshTranscripts(now: now)
+    }
+
+    /// Names of rows that the shared list of lanes holds, which another Mac may have set. Tests replace it.
+    var sharedListNames: () -> Set<AgentLane.ID> = { [] }
+
+    /// Whether the row's name is exactly its own tmux session name (trimmed, same letters, no prefix
+    /// or folder or close match), so that Codex's title may replace it by the normal rules, and nothing
+    /// says another Mac chose it: the shared list holds no name for this row. A name the list holds is
+    /// kept, since it may be a newer one from another Mac and nothing here tells them apart.
+    func nameIsOnlyTheTmuxName(_ id: AgentLane.ID, session name: String) -> Bool {
+        guard let session = sessions[id], session.lane.sessionName == name,
+              session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == name else { return false }
+        let listed = sharedLanes?.base.lanes.filter { $0.id == id && $0.title != nil }.map(\.id) ?? []
+        return listed.isEmpty && !sharedListNames().contains(id)
     }
 
     /// A title read for a matched thread is taken only while that exact match is current, was confirmed
@@ -4768,7 +4787,8 @@ public final class AgentLaneStore: ObservableObject {
     func adoptBoundTitle(_ id: AgentLane.ID, binding: CodexBinding, title: String?, now: Date = Date()) {
         guard codexBindings[id] == binding, now.timeIntervalSince(binding.confirmedAt) <= Self.codexBindingMaxAge,
               codexTmuxRows()[id]?.ask.session == binding.session else { return }
-        adopt(sessionTitle: title ?? sessions[id]?.polledName, for: id, now: now)
+        // Only the matched thread's own title: another record's name is never taken through a match.
+        adopt(sessionTitle: title, for: id, now: now)
     }
 
     // MARK: Summaries

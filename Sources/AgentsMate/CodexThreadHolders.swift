@@ -315,15 +315,25 @@ enum CodexHolders {
         var arguments: [String]
     }
 
+    /// A command's whole output and how it ended.
+    struct LightResult: Equatable, Sendable {
+        var data: Data
+        var status: Int32
+    }
+
+    /// The tmux pane list the light look asks for: tab-separated, and with `-u`, because an app started
+    /// from the Dock has no UTF-8 locale and tmux then prints separators as underscores.
+    static let lightPaneFormat = "#{session_name}\t#{pane_pid}\t#{pane_current_command}"
+
     /// What the light look runs, with no shell: the lock files Codex holds open, the processes, and
     /// the tmux panes (`tmux list-panes`, which only reads a server that already runs).
     static func lightCommands(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> [LightCommand] {
         let codexHome = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
             ?? (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".codex")
         let locks = (codexHome as NSString).appendingPathComponent("thread-writer-locks")
-        let format = "#{session_name}\u{1F}#{pane_pid}\u{1F}#{pane_current_command}"
-        let panes = tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: ["list-panes", "-a", "-F", format])
-            : LightCommand(executable: "/usr/bin/env", arguments: [tmux, "list-panes", "-a", "-F", format])
+        let list = ["-u", "list-panes", "-a", "-F", lightPaneFormat]
+        let panes = tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: list)
+            : LightCommand(executable: "/usr/bin/env", arguments: [tmux] + list)
         return [LightCommand(executable: "/usr/sbin/lsof", arguments: ["-F", "pn", "+D", locks]),
                 LightCommand(executable: "/bin/ps", arguments: ["-axww", "-o", "pid=,ppid=,tty=,lstart=,command="]),
                 panes]
@@ -334,25 +344,42 @@ enum CodexHolders {
     static let lightOutputLimit = 2 << 20
 
     /// Run the light commands one after another within ``lightTimeout`` in all, never through a
-    /// shell, and read them as a snapshot. Nil when any could not be run or read in time, or the
-    /// process list is empty. `run` returns a command's output, or nil when it could not be run,
-    /// printed too much or ran out of time. Off the main thread.
+    /// shell, and read them as a snapshot. Nil, a failed look, unless all three commands ran to the
+    /// end and exited 0 (`lsof` exits 1 both for nothing open and for an error, which cannot be told
+    /// apart here, and tmux exits 1 both for no server and for an error, so each counts as a failure and
+    /// a match then simply expires), the process list is not empty, and every non-blank pane line
+    /// reads as exactly three fields. `run` returns nil for a command that could not be run, printed too
+    /// much, or ran out of time. Off the main thread.
     static func lightSnapshot(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment,
-                              run: (LightCommand, TimeInterval) -> Data?) -> CodexHostSnapshot? {
+                              run: (LightCommand, TimeInterval) -> LightResult?) -> CodexHostSnapshot? {
         let deadline = Date().addingTimeInterval(lightTimeout)
         var outputs: [String] = []
         for command in lightCommands(tmux: tmux, environment: environment) {
             let left = deadline.timeIntervalSinceNow
-            guard left > 0, let data = run(command, left) else { return nil }
-            outputs.append(String(decoding: data, as: UTF8.self))
+            guard left > 0, let result = run(command, left), result.status == 0 else { return nil }
+            outputs.append(String(decoding: result.data, as: UTF8.self))
         }
-        guard !outputs[1].isEmpty else { return nil }
-        let marks = Marks()
-        let ps = outputs[1].components(separatedBy: "\n").map { String($0.prefix(600)) }.joined(separator: "\n")
-        let text = [marks.mark("locks"), outputs[0], "", marks.mark("ps"), ps, "", marks.mark("tmux"), outputs[2], "",
-                    marks.mark("threads"), "", marks.mark("logs"), "", marks.mark("now") + " \(Int(Date().timeIntervalSince1970)) 1",
-                    marks.mark("end")].joined(separator: "\n")
-        return parse(text, marks: marks)
+        var snapshot = CodexHostSnapshot()
+        snapshot.logsKnown = false
+        var pid: Int32?
+        for line in outputs[0].components(separatedBy: "\n") {
+            if line.hasPrefix("p"), let value = Int32(line.dropFirst()) { pid = value }
+            else if line.hasPrefix("n"), let pid, let id = lockThread(inPath: String(line.dropFirst())) {
+                var list = snapshot.holders[id, default: []]
+                if !list.contains(pid) { list.append(pid) }
+                snapshot.holders[id] = list
+            }
+        }
+        for line in outputs[1].components(separatedBy: "\n") {
+            if let process = parseProcess(String(line.prefix(600))) { snapshot.processes[process.pid] = process }
+        }
+        guard !snapshot.processes.isEmpty else { return nil }
+        for line in outputs[2].components(separatedBy: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            let fields = line.components(separatedBy: "\t")
+            guard fields.count == 3, isPlainSessionName(fields[0]), let pid = Int32(fields[1]), pid > 0 else { return nil }
+            snapshot.panes.append(CodexTmuxPane(session: fields[0], pid: pid, command: fields[2]))
+        }
+        return snapshot
     }
 
     /// The light look on this Mac.
@@ -369,7 +396,8 @@ enum CodexHolders {
                 guard (try? process.run()) != nil else { return nil }
                 let data = BoundedProcessOutput.read(process, from: out, limit: lightOutputLimit, timeout: timeout)
                 // One ended by the time limit printed only part of its answer.
-                return process.terminationReason == .uncaughtSignal ? nil : data
+                guard let data, process.terminationReason == .exit else { return nil }
+                return LightResult(data: data, status: process.terminationStatus)
             }
         }.value
     }

@@ -262,31 +262,208 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
 
     // MARK: The light look
 
-    func testTheLightLookRunsThreeProgramsWithNoShellAndWithinOneTimeLimit() throws {
-        let commands = CodexHolders.lightCommands(tmux: "/opt/x/tmux", environment: ["CODEX_HOME": "/tmp/h"])
+    private let ps = "   100     1 ttys001 Mon Nov 30 10:00:00 2026 -zsh\n   101   100 ttys001 Mon Nov 30 10:00:01 2026 /bin/codex\n"
+    private var locks: String { "p101\nn/tmp/h/thread-writer-locks/\(a1).lock\n" }
+    private let environment = ["CODEX_HOME": "/tmp/h"]
+
+    private func look(_ results: [CodexHolders.LightResult?], tmux: String = "/opt/x/tmux") -> (CodexHostSnapshot?, Int) {
+        var ran = 0
+        let snapshot = CodexHolders.lightSnapshot(tmux: tmux, environment: environment) { _, _ in
+            defer { ran += 1 }
+            return results[ran]
+        }
+        return (snapshot, ran)
+    }
+
+    private func ok(_ text: String) -> CodexHolders.LightResult { .init(data: Data(text.utf8), status: 0) }
+
+    func testTheLightLookRunsThreeProgramsWithNoShellAndTmuxWithUnicodeOn() throws {
+        let commands = CodexHolders.lightCommands(tmux: "/opt/x/tmux", environment: environment)
         XCTAssertEqual(commands.count, 3, "lsof, ps and tmux: three processes a look")
         for command in commands {
             XCTAssertFalse(["/bin/sh", "/bin/zsh", "/bin/bash"].contains(command.executable))
             XCTAssertFalse(command.arguments.contains("-c") || command.arguments.contains("-lc"))
         }
-        XCTAssertEqual(commands[2].arguments.first, "list-panes")
+        XCTAssertEqual(commands[2], .init(executable: "/opt/x/tmux", arguments: ["-u", "list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_current_command}"]))
+        XCTAssertEqual(CodexHolders.lightCommands(tmux: "tmux", environment: environment)[2].arguments.prefix(2), ["tmux", "-u"])
         XCTAssertTrue(commands[0].arguments.contains("/tmp/h/thread-writer-locks"))
-        var ran = 0
         var budgets: [TimeInterval] = []
-        let pane = "cx-one\u{1F}100\u{1F}codex\n"
-        let ps = "   100     1 ttys001 Mon Nov 30 10:00:00 2026 -zsh\n   101   100 ttys001 Mon Nov 30 10:00:01 2026 /bin/codex\n"
-        let locks = "p101\nn/tmp/h/thread-writer-locks/\(a1).lock\n"
-        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: ["CODEX_HOME": "/tmp/h"]) { command, left in
-            ran += 1
+        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: environment) { command, left in
             budgets.append(left)
-            return Data([locks, ps, pane][ran - 1].utf8)
+            return self.ok([self.locks, self.ps, "cx-one\t100\tcodex\n"][budgets.count - 1])
         }
-        XCTAssertEqual(ran, 3)
+        XCTAssertEqual(budgets.count, 3)
         XCTAssertTrue(budgets.allSatisfy { $0 <= CodexHolders.lightTimeout })
         XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: try XCTUnwrap(snapshot)), ["cx-one": a1])
-        XCTAssertNil(CodexHolders.lightSnapshot(tmux: "tmux") { _, _ in nil }, "a command that failed or ran out of time")
-        XCTAssertNil(CodexHolders.lightSnapshot(tmux: "tmux") { _, _ in Data() }, "no process list is no answer")
         XCTAssertEqual(CodexHolders.lightOutputLimit, 2 << 20)
+    }
+
+    func testAFailedOrCutOffCommandIsAFailedLookWhateverItPrinted() {
+        let good: [CodexHolders.LightResult?] = [ok(locks), ok(ps), ok("cx-one\t100\tcodex\n")]
+        XCTAssertNotNil(look(good).0)
+        for index in 0..<3 {
+            var nonzero = good
+            nonzero[index] = .init(data: good[index]!.data, status: 1)
+            XCTAssertNil(look(nonzero).0, "command \(index) exited 1 with its partial output")
+            var cut = good
+            cut[index] = nil
+            XCTAssertNil(look(cut).0, "command \(index) ran out of time")
+        }
+        XCTAssertNil(look([ok(locks), ok(""), ok("")]).0, "an empty process list is not an answer")
+    }
+
+    func testAValidEmptyPaneListIsASuccessfulLookThatFoundNothing() throws {
+        let snapshot = try XCTUnwrap(look([ok(locks), ok(ps), ok("")]).0)
+        XCTAssertEqual(snapshot.panes, [])
+        XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), [:])
+    }
+
+    func testOneBadPaneLineAmongGoodOnesFailsTheWholeLook() {
+        for bad in ["cx-two\t101", "cx-two\tx\tcodex", "cx-two\t0\tcodex", "cx_two\u{1F}101\tcodex", "\t101\tcodex", "cx\ttwo\t101\tcodex", "cx-two\t101\tco\tdex"] {
+            XCTAssertNil(look([ok(locks), ok(ps), ok("cx-one\t100\tcodex\n" + bad + "\n")]).0, bad)
+        }
+    }
+
+    /// A stand-in tmux that prints tabs and U+001F as underscores unless given -u, as tmux does without a UTF-8 locale.
+    private func standInTmux() throws -> String {
+        let path = home.appendingPathComponent("tmux").path
+        let script = """
+        #!/bin/bash
+        u=0; fmt=""
+        while [ $# -gt 0 ]; do case "$1" in -u) u=1;; -F) shift; fmt="$1";; esac; shift; done
+        out="${fmt//'#{session_name}'/cx-one}"; out="${out//'#{pane_pid}'/100}"; out="${out//'#{pane_current_command}'/codex}"
+        if [ $u = 0 ]; then out="$(printf '%s' "$out" | tr '\\037\\t' '__')"; fi
+        printf '%s\\n' "$out"
+        """
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        return path
+    }
+
+    func testWithNoLocaleTheRealCommandReadsTheExactPaneBecauseOfDashU() throws {
+        let tmux = try standInTmux()
+        func runCommand(_ command: CodexHolders.LightCommand, _ left: TimeInterval) -> CodexHolders.LightResult? {
+            guard command.executable == tmux else { return ok(command.arguments.first == "-F" ? self.locks : self.ps) }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: command.executable)
+            process.arguments = command.arguments
+            process.environment = ["PATH": "/usr/bin:/bin"]
+            let out = Pipe()
+            process.standardOutput = out
+            try? process.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return .init(data: data, status: process.terminationStatus)
+        }
+        let snapshot = try XCTUnwrap(CodexHolders.lightSnapshot(tmux: tmux, environment: environment, run: runCommand))
+        XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), ["cx-one": a1])
+        // Without -u the same stand-in prints underscores: that is what the app saw before.
+        let without = CodexHolders.LightCommand(executable: tmux, arguments: ["list-panes", "-a", "-F", CodexHolders.lightPaneFormat])
+        let text = String(decoding: runCommand(without, 1)?.data ?? Data(), as: UTF8.self)
+        XCTAssertEqual(text, "cx-one_100_codex\n")
+    }
+
+    // MARK: Which title is used
+
+    func testOnlyTheMatchedThreadsOwnTitleIsEverTaken() async throws {
+        try writeIndex([(a2, "Other thread's name")])
+        let store = store()
+        let polled = LaneStatus(agent: "codex", state: .waitingForInput, lane: "A name from another record", event: ClaudeAgentsList.event)
+        store.sessions["a"]?.update(record: polled, polled: polled)
+        XCTAssertEqual(store.sessions["a"]?.polledName, "A name from another record")
+        let ask = try XCTUnwrap(store.codexTmuxRows()["a"]).ask
+        store.finishCodexThreadBinding(asked: ["a": ask], snapshot: held(a1, session: "cx-one", pane: 100), now: t0)
+        let binding = try XCTUnwrap(store.codexBindings["a"])
+        for _ in 0..<3 { store.adoptBoundTitle("a", binding: binding, title: nil, now: t0) }
+        XCTAssertNil(store.sessions["a"]?.sessionTitle)
+        XCTAssertNil(store.sessions["a"]?.customTitle)
+    }
+
+    // MARK: A name that is only the tmux session name
+
+    private func match(_ store: AgentLaneStore, thread: String = a1, now: Date) throws {
+        let ask = try XCTUnwrap(store.codexTmuxRows()["a"]).ask
+        store.finishCodexThreadBinding(asked: ["a": ask], snapshot: held(thread, session: "cx-one", pane: 100), now: now)
+    }
+
+    private func read(_ store: AgentLaneStore, _ title: String, times: Int = 2, now: Date) throws {
+        let binding = try XCTUnwrap(store.codexBindings["a"])
+        for _ in 0..<times { store.adoptBoundTitle("a", binding: binding, title: title, now: now) }
+    }
+
+    func testTheTmuxNameIsReplacedByCodexsTitleAfterTwoReadsWithOrWithoutASettledTitle() throws {
+        for settled in [nil, "Codex's own name"] {
+            try writeIndex([])
+            let store = store()
+            store.setName("a", to: "cx-one")
+            store.sessions["a"]?.titleSync = LaneTitleSync(acknowledged: settled)
+            try match(store, now: t0)
+            try read(store, "Codex's own name", times: 1, now: t0)
+            XCTAssertEqual(store.sessions["a"]?.customTitle, "cx-one", "one read is not enough: \(String(describing: settled))")
+            try read(store, "Codex's own name", times: 1, now: t0)
+            XCTAssertEqual(store.sessions["a"]?.customTitle, "Codex's own name", "\(String(describing: settled))")
+        }
+    }
+
+    func testAnyOtherNameKeepsTheSaferRule() throws {
+        for name in ["CX-ONE", "cx-one-2", "cx-", "cx-one notes", "one", "Mine"] {
+            let store = store()
+            store.setName("a", to: name)
+            try match(store, now: t0)
+            try read(store, "Codex name", times: 3, now: t0)
+            XCTAssertEqual(store.sessions["a"]?.customTitle, name, name)
+        }
+    }
+
+    func testAWaitingOrRecentlySentNameIsNotReplacedEvenIfItsTheTmuxName() throws {
+        let store = store()
+        store.rename("a", to: "cx-one")
+        XCTAssertEqual(store.sessions["a"]?.titleSync.pending, "cx-one")
+        try match(store, now: t0)
+        try read(store, "Codex name", times: 3, now: t0)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "cx-one")
+        XCTAssertEqual(store.sessions["a"]?.titleSync.pending, "cx-one", "still waiting, untouched")
+        var sent = LaneTitleSync()
+        sent.rowRenamed(to: "cx-one")
+        sent.typed(now: t0)
+        sent.matchedToThread(changed: false, rowName: "cx-one", replacesTmuxName: true)
+        XCTAssertNil(sent.observe(title: "Codex name", rowName: "cx-one", now: t0))
+        XCTAssertNil(sent.observe(title: "Codex name", rowName: "cx-one", now: t0), "a rename typed and not yet seen is not replaced")
+    }
+
+    func testANameTheSharedListHoldsIsKept() throws {
+        let store = store()
+        store.setName("a", to: "cx-one")
+        store.sharedListNames = { ["a"] }
+        try match(store, now: t0)
+        try read(store, "Codex name", times: 3, now: t0)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "cx-one", "it may be a newer name from another Mac")
+    }
+
+    func testAChangedThreadIsCheckedAgainstTheCurrentExactSessionName() throws {
+        let store = store()
+        store.setName("a", to: "cx-one")
+        try match(store, now: t0)
+        try read(store, "First thread", now: t0)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "First thread")
+        try match(store, thread: a2, now: t0.addingTimeInterval(1))
+        try read(store, "Second thread", times: 3, now: t0.addingTimeInterval(1))
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "First thread", "no longer the tmux name, so the safer rule applies")
+    }
+
+    func testAThreadMatchAloneNeverTypesAndAWaitingNameStaysWaiting() throws {
+        let store = store()
+        let session = try XCTUnwrap(store.sessions["a"])
+        var typed: [String] = []
+        session.commandSink = { typed.append($0) }
+        session.markStartedForTests()
+        session.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"))
+        store.rename("a", to: "Mine")
+        try match(store, now: t0)
+        try match(store, thread: a2, now: t0.addingTimeInterval(1))
+        store.flushPendingRenames()
+        XCTAssertEqual(typed, [], "a match, and a match to another thread, send nothing")
+        XCTAssertEqual(session.titleSync.pending, "Mine")
     }
 
     // MARK: The title logic

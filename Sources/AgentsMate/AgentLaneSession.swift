@@ -287,6 +287,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Type `command` into the agent, then Return in a write of its own a
     /// moment later, since a remote pane drops a Return sent with the text.
     func typeCommand(_ command: String) {
+        if let commandSink { commandSink(command); return }
         let target = ObjectIdentifier(view)
         view.send(txt: command)
         DispatchQueue.main.asyncAfter(deadline: .now() + LaneRename.returnDelay) { [weak self] in
@@ -296,6 +297,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
             }
         }
     }
+
+    /// Where typed commands go instead of the terminal, for tests.
+    var commandSink: ((String) -> Void)?
 
     /// Clear the row's unread mark without showing it.
     func markRead() {

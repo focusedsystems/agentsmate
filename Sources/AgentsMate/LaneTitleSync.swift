@@ -151,7 +151,19 @@ struct LaneTitleSync: Equatable {
     /// person chose, so the first title read for the thread is settled, never taken. With no name
     /// the title is taken as usual, and a waiting name keeps its own rules. `changed` is a match
     /// to a different thread than before: what was settled was about the old one.
-    mutating func matchedToThread(changed: Bool, rowName: String?) {
+    ///
+    /// `replacesTmuxName` is a name that is only the row's own tmux session name: with nothing waiting,
+    /// typed or late, Codex's title takes it by the normal two reads, even when it equals what was
+    /// settled before, so the settled title is forgotten for it.
+    mutating func matchedToThread(changed: Bool, rowName: String?, replacesTmuxName: Bool = false) {
+        if replacesTmuxName, pending == nil, awaiting == nil, ignoring.isEmpty {
+            acknowledged = nil
+            candidate = nil
+            learning = nil
+            learnFirst = false
+            seen = []
+            return
+        }
         if changed {
             acknowledged = nil
             candidate = nil
