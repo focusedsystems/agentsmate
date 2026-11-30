@@ -20,24 +20,31 @@ final class FreshVariantTests: XCTestCase {
     }
 
     func testAVariantWhoseSessionIsLiveElsewhereIsSkipped() throws {
-        let store = store { _, name, _ in name == "cx-munki-2" }
-        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "3")
+        let base = "cx-" + (store().lanes[0].path as NSString).lastPathComponent.lowercased()
+        let store = store { _, name, _ in name == "\(base)-1000002" }
+        store.variantNumberSource = countingVariants()
+        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "1000003")
         store.detachAll()
     }
 
     func testAVariantAResumeEntryStillNamesIsSkipped() throws {
-        let ledger: Set<String> = ["cx-munki-2", "cx-munki-3"]
+        let base = "cx-" + (store().lanes[0].path as NSString).lastPathComponent.lowercased()
+        let ledger: Set<String> = ["\(base)-1000002", "\(base)-1000003"]
         let store = store { _, name, host in ledger.contains(name) && host == nil }
-        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "4")
+        store.variantNumberSource = countingVariants()
+        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "1000004")
         store.detachAll()
     }
 
     func testAClosedLanesVariantIsNotReused() throws {
         let store = store()
+        // The source offers the closed lane's number again before a new one.
+        var offers = [1_000_002, 1_000_002, 1_000_003]
+        store.variantNumberSource = { offers.isEmpty ? 9_000_000 : offers.removeFirst() }
         let first = try XCTUnwrap(store.duplicate("row", focus: false))
-        XCTAssertEqual(first.lane.variant, "2")
+        XCTAssertEqual(first.lane.variant, "1000002")
         store.close(first.lane.id)
-        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "3")
+        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "1000003")
         store.detachAll()
     }
 

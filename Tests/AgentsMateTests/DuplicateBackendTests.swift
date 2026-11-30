@@ -37,23 +37,27 @@ final class DuplicateBackendTests: XCTestCase {
         store.detachAll()
     }
 
-    func testDuplicatingACodexLaneStartsTheNextCodexRemoteSessionAndBindsItByName() throws {
+    func testDuplicatingACodexLaneStartsANumberedCodexRemoteSessionAndBindsItByName() throws {
         let store = store()
+        store.variantNumberSource = countingVariants()
         let copy = try XCTUnwrap(store.duplicate("row", focus: false))
         XCTAssertEqual(copy.lane.backendID, "app.codex", "a codex-remote lane duplicates onto codex-remote")
-        XCTAssertEqual(copy.lane.variant, "2")
+        XCTAssertEqual(copy.lane.variant, "1000002", "a large number, never the plain name or a small one")
         let backend = try XCTUnwrap(store.backend(id: copy.lane.backendID) as? CommandLaneBackend)
-        XCTAssertEqual(backend.sessionName(for: copy.lane), "cx-midpoint-2")
-        XCTAssertEqual(backend.sessionName(for: store.lanes[0]), "cx-midpoint")
+        let folder = (copy.lane.path as NSString).lastPathComponent.lowercased()
+        XCTAssertEqual(backend.sessionName(for: copy.lane), "cx-\(folder)-1000002")
+        XCTAssertEqual(backend.sessionName(for: store.lanes[0]), "cx-\(folder)")
         let launch = backend.launch(for: copy.lane, shell: "/bin/zsh")
-        XCTAssertTrue(launch.arguments.joined(separator: " ").contains("codex-remote -n '2'"), "\(launch.arguments)")
+        XCTAssertTrue(launch.arguments.joined(separator: " ").contains("codex-remote -n '1000002'"), "\(launch.arguments)")
 
         let third = try XCTUnwrap(store.duplicate("row", backendID: "app.codex", focus: false))
-        XCTAssertEqual(backend.sessionName(for: third.lane), "cx-midpoint-3", "the next free number")
-        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", backendID: "app.claude", focus: false)).lane.variant, nil,
-                       "another backend in the folder starts at its own first session")
+        XCTAssertEqual(backend.sessionName(for: third.lane), "cx-\(folder)-1000003", "the next number the source gives")
+        let other = try XCTUnwrap(store.duplicate("row", backendID: "app.claude", focus: false)).lane
+        XCTAssertEqual(other.variant, "1000004", "a new session is never the plain name")
+        XCTAssertTrue(other.startsNewSession)
         store.detachAll()
     }
+
     private func storeWithClaudeBackground(host: String?) -> AgentLaneStore {
         var background = ClaudeBackgroundLaneBackend(id: "app.bg", claude: "/usr/bin/false")
         background.localHostNames = ["this-mac"]

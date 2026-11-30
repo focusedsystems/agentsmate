@@ -51,18 +51,3 @@ public struct LaneSessionMetadata: Codable, Equatable, Sendable {
         return LaneSessionMetadata(title: clean(raw.title), section: clean(raw.section))
     }
 }
-
-extension String {
-    /// "Name" → "Name 2"; "Name 2" → "Name 3", skipping names in `taken`,
-    /// whatever their case.
-    func nextCopyName(taken: Set<String>) -> String {
-        var base = self, n = 2
-        if let match = range(of: #" (\d+)$"#, options: .regularExpression), let number = Int(self[match].dropFirst()) {
-            base = String(self[..<match.lowerBound])
-            n = number + 1
-        }
-        let lowered = Set(taken.map { $0.lowercased() })
-        while lowered.contains("\(base) \(n)".lowercased()) { n += 1 }
-        return "\(base) \(n)"
-    }
-}

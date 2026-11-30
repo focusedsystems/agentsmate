@@ -240,12 +240,12 @@ struct LaneContextMenu: View {
             Menu("Duplicate") {
                 let backends = store.availableBackends.filter { shows(store.canDuplicate(lane.id, backendID: $0.id)) }
                 if shows(store.canDuplicate(lane.id)) {
-                    Button("Same Agent") { store.duplicate(lane.id) }
+                    Button("Same Agent") { store.duplicate(lane.id, origin: .person) }
                         .disabled(!store.canDuplicate(lane.id))
                     if !backends.isEmpty { Divider() }
                 }
                 ForEach(backends, id: \.id) { backend in
-                    Button(backend.displayName) { store.duplicate(lane.id, backendID: backend.id) }
+                    Button(backend.displayName) { store.duplicate(lane.id, backendID: backend.id, origin: .person) }
                         .disabled(!store.canDuplicate(lane.id, backendID: backend.id))
                 }
             }
