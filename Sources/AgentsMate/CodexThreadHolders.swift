@@ -106,7 +106,7 @@ enum CodexHolders {
 
     /// The read-only script a Mac runs to describe its Codex locks. `tmux` is
     /// quoted by the caller's choice of binary.
-    static func script(tmux: String, marks: Marks, light: Bool = false) -> String {
+    static func script(tmux: String, marks: Marks) -> String {
         let q = ShellQuote.quote
         let lockDir = "\"${CODEX_HOME:-$HOME/.codex}/thread-writer-locks\""
         let state = "\"${CODEX_HOME:-$HOME/.codex}/state_5.sqlite\""
@@ -120,10 +120,10 @@ enum CodexHolders {
             "echo; echo \(q(marks.mark("tmux")))",
             "\(q(tmux)) list-panes -a -F \"$(printf '#{session_name}\\037#{pane_pid}\\037#{pane_current_command}')\" 2>/dev/null",
             "echo; echo \(q(marks.mark("threads")))",
-            light ? "ids=" : "ids=$(/usr/sbin/lsof -F n +D \(lockDir) 2>/dev/null | sed -n 's|^n.*/\\([0-9a-fA-F-]\\{36\\}\\)\\.lock$|\\1|p' | sort -u | sed \"s/.*/'&'/\" | paste -sd, -)",
-            light ? ":" : "[ -n \"$ids\" ] && /usr/bin/sqlite3 -readonly -separator \(sep) \(state) \"select id, replace(replace(cwd,char(10),' '),char(31),' '), replace(replace(replace(title,char(10),' '),char(13),' '),char(31),' ') from threads where id in ($ids)\" 2>/dev/null",
+            "ids=$(/usr/sbin/lsof -F n +D \(lockDir) 2>/dev/null | sed -n 's|^n.*/\\([0-9a-fA-F-]\\{36\\}\\)\\.lock$|\\1|p' | sort -u | sed \"s/.*/'&'/\" | paste -sd, -)",
+            "[ -n \"$ids\" ] && /usr/bin/sqlite3 -readonly -separator \(sep) \(state) \"select id, replace(replace(cwd,char(10),' '),char(31),' '), replace(replace(replace(title,char(10),' '),char(13),' '),char(31),' ') from threads where id in ($ids)\" 2>/dev/null",
             "echo; echo \(q(marks.mark("logs")))",
-            light ? "l=1" : "/usr/bin/sqlite3 -readonly \(logs) \"select process_uuid, max(ts) from logs where ts > strftime('%s','now') - 900 group by process_uuid\" 2>/dev/null; l=$?",
+            "/usr/bin/sqlite3 -readonly \(logs) \"select process_uuid, max(ts) from logs where ts > strftime('%s','now') - 900 group by process_uuid\" 2>/dev/null; l=$?",
             "echo; echo \(q(marks.mark("now"))) $(date +%s) $l",
             "echo \(q(marks.mark("end")))",
         ]
@@ -205,9 +205,9 @@ enum CodexHolders {
 
     /// Ask a Mac, here when `host` is nil, else over ssh in batch mode. Runs
     /// off the main thread; nil means the Mac did not answer.
-    static func fetch(host: String?, tmux: String, timeout: TimeInterval = 20, light: Bool = false) async -> CodexHostSnapshot? {
+    static func fetch(host: String?, tmux: String, timeout: TimeInterval = 20) async -> CodexHostSnapshot? {
         let marks = Marks()
-        guard let command = AgentSessionStop.command(script: script(tmux: tmux, marks: marks, light: light), host: host) else { return nil }
+        guard let command = AgentSessionStop.command(script: script(tmux: tmux, marks: marks), host: host) else { return nil }
         return await Task.detached(priority: .userInitiated) { () -> CodexHostSnapshot? in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: command.executable)
@@ -275,16 +275,23 @@ enum CodexHolders {
 
     /// The one conversation each named tmux session has open, from what the kernel shows: a thread
     /// counts for a session when its lock is held by exactly one process, a Codex of its own (not an
-    /// app or a server), below a pane of exactly that session. A session whose panes hold no thread,
-    /// or more than one, or a thread that two sessions claim, gets nothing.
+    /// app or a server), below a pane of exactly that session. A pane that more than one session lists
+    /// (grouped sessions share their panes) is never used. A session whose panes hold no thread, or more
+    /// than one, or a thread that two sessions would both take, gets nothing.
     static func threads(ofSessions names: Set<String>, in snapshot: CodexHostSnapshot) -> [String: String] {
+        var sessionsOfPane: [Int32: Set<String>] = [:]
+        for pane in snapshot.panes { sessionsOfPane[pane.pid, default: []].insert(pane.session) }
+        let shared = Set(sessionsOfPane.filter { $0.value.count > 1 }.keys)
         var found: [String: String] = [:]
-        for name in names {
+        for name in names where isPlainSessionName(name) {
             var held: Set<String> = []
             for (thread, pids) in snapshot.holders {
                 guard pids.count == 1, let process = snapshot.processes[pids[0]], isInteractiveCodex(process.command),
-                      appName(for: process.command) == nil,
-                      let pane = pane(containing: process.pid, in: snapshot), pane.session == name else { continue }
+                      appName(for: process.command) == nil else { continue }
+                // The nearest pane above the process, and no other, decides which session holds it.
+                let chain = ancestry(of: process.pid, in: snapshot)
+                guard let pane = chain.lazy.compactMap({ pid in snapshot.panes.first { $0.pid == pid } }).first,
+                      !shared.contains(pane.pid), pane.session == name else { continue }
                 held.insert(thread)
             }
             if held.count == 1, let thread = held.first { found[name] = thread }
@@ -292,6 +299,79 @@ enum CodexHolders {
         var claims: [String: Int] = [:]
         for thread in found.values { claims[thread, default: 0] += 1 }
         return found.filter { claims[$0.value] == 1 }
+    }
+
+    /// A session name compared only by its exact characters: not empty, no control characters, so
+    /// nothing in a listing can run two names together or be read as another.
+    static func isPlainSessionName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 200
+            && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || $0.value == 0x1F }
+    }
+
+    // MARK: A light look
+
+    struct LightCommand: Equatable, Sendable {
+        var executable: String
+        var arguments: [String]
+    }
+
+    /// What the light look runs, with no shell: the lock files Codex holds open, the processes, and
+    /// the tmux panes (`tmux list-panes`, which only reads a server that already runs).
+    static func lightCommands(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> [LightCommand] {
+        let codexHome = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+            ?? (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".codex")
+        let locks = (codexHome as NSString).appendingPathComponent("thread-writer-locks")
+        let format = "#{session_name}\u{1F}#{pane_pid}\u{1F}#{pane_current_command}"
+        let panes = tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: ["list-panes", "-a", "-F", format])
+            : LightCommand(executable: "/usr/bin/env", arguments: [tmux, "list-panes", "-a", "-F", format])
+        return [LightCommand(executable: "/usr/sbin/lsof", arguments: ["-F", "pn", "+D", locks]),
+                LightCommand(executable: "/bin/ps", arguments: ["-axww", "-o", "pid=,ppid=,tty=,lstart=,command="]),
+                panes]
+    }
+
+    /// The most a light look may take in all, and the most each command may print.
+    static let lightTimeout: TimeInterval = 15
+    static let lightOutputLimit = 2 << 20
+
+    /// Run the light commands one after another within ``lightTimeout`` in all, never through a
+    /// shell, and read them as a snapshot. Nil when any could not be run or read in time, or the
+    /// process list is empty. `run` returns a command's output, or nil when it could not be run,
+    /// printed too much or ran out of time. Off the main thread.
+    static func lightSnapshot(tmux: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                              run: (LightCommand, TimeInterval) -> Data?) -> CodexHostSnapshot? {
+        let deadline = Date().addingTimeInterval(lightTimeout)
+        var outputs: [String] = []
+        for command in lightCommands(tmux: tmux, environment: environment) {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0, let data = run(command, left) else { return nil }
+            outputs.append(String(decoding: data, as: UTF8.self))
+        }
+        guard !outputs[1].isEmpty else { return nil }
+        let marks = Marks()
+        let ps = outputs[1].components(separatedBy: "\n").map { String($0.prefix(600)) }.joined(separator: "\n")
+        let text = [marks.mark("locks"), outputs[0], "", marks.mark("ps"), ps, "", marks.mark("tmux"), outputs[2], "",
+                    marks.mark("threads"), "", marks.mark("logs"), "", marks.mark("now") + " \(Int(Date().timeIntervalSince1970)) 1",
+                    marks.mark("end")].joined(separator: "\n")
+        return parse(text, marks: marks)
+    }
+
+    /// The light look on this Mac.
+    static func fetchLight(tmux: String) async -> CodexHostSnapshot? {
+        await Task.detached(priority: .utility) {
+            lightSnapshot(tmux: tmux) { command, timeout in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: command.executable)
+                process.arguments = command.arguments
+                let out = Pipe()
+                process.standardOutput = out
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+                guard (try? process.run()) != nil else { return nil }
+                let data = BoundedProcessOutput.read(process, from: out, limit: lightOutputLimit, timeout: timeout)
+                // One ended by the time limit printed only part of its answer.
+                return process.terminationReason == .uncaughtSignal ? nil : data
+            }
+        }.value
     }
 
     /// Who holds `thread` in `snapshot`, or nil when nothing does.

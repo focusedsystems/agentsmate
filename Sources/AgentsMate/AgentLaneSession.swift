@@ -361,7 +361,12 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         return currentDirectory.hasPrefix(home) ? "~" + currentDirectory.dropFirst(home.count) : currentDirectory
     }
 
+    /// Counts the times the row's tmux session, host or backend changed, so that an answer
+    /// asked about one of them cannot be used after the row changed and changed back.
+    private(set) var placeChanges = 0
+
     func update(lane new: AgentLane) {
+        if new.sessionName != lane.sessionName || new.host != lane.host || new.backendID != lane.backendID { placeChanges += 1 }
         lane = new
     }
 

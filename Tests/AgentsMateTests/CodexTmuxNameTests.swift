@@ -59,12 +59,6 @@ final class CodexThreadBindingTests: XCTestCase {
     func testAnEmptySnapshotGivesNothing() {
         XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: CodexHostSnapshot()), [:])
     }
-
-    func testTheLightQuestionReadsNoDatabase() {
-        let marks = CodexHolders.Marks(nonce: "n")
-        XCTAssertFalse(CodexHolders.script(tmux: "tmux", marks: marks, light: true).contains("sqlite3"))
-        XCTAssertTrue(CodexHolders.script(tmux: "tmux", marks: marks).contains("sqlite3"))
-    }
 }
 
 final class AskBox: @unchecked Sendable {
@@ -212,7 +206,7 @@ final class CodexTmuxNameTests: XCTestCase {
     func testALookForARowThatChangedMeanwhileIsIgnored() async throws {
         try writeIndex([(t1, "Name")])
         let store = store()
-        let asked = store.codexTmuxRows().mapValues(\.session)
+        let asked = store.codexTmuxRows().mapValues(\.ask)
         var lane = try XCTUnwrap(store.lanes.first)
         lane.sessionName = "cx-two"
         store.sessions["a"]?.update(lane: lane)

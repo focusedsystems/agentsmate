@@ -62,6 +62,8 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     case inputNotEmpty
     /// The input line could not be read with confidence.
     case inputUnknown
+    /// A Codex lane in a tmux session: the terminal is the tmux client, and typing through it is not safe yet.
+    case cannotSendThroughTmux
 
     /// A short line for the lane's row, or nil when nothing needs saying.
     public var notice: String? {
@@ -73,6 +75,7 @@ public enum AgentRenameOutcome: Equatable, Sendable {
         case .askingPermission: "Agent rename waits: it is asking permission"
         case .inputNotEmpty: "Agent rename waits: its input has text"
         case .inputUnknown: "Agent rename waits: input line unclear"
+        case .cannotSendThroughTmux: "Agent rename waits: can’t safely send it through tmux yet"
         }
     }
 
@@ -82,11 +85,19 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     /// while a turn is under way, as Claude Code does.
     static func decide(command: String?, enabled: Bool, attached: Bool, agentInForeground: Bool,
                        state: LaneState?, runsWhileBusy: Bool = false,
+                       notInFront: AgentRenameOutcome = .agentNotInForeground,
                        input: () -> AgentPromptLine.Reading) -> AgentRenameOutcome {
         guard command != nil else { return .notSupported }
         guard enabled else { return .disabled }
         guard attached else { return .notAttached }
-        guard agentInForeground else { return .agentNotInForeground }
+        guard agentInForeground else {
+            // Only what is said changes: a lane that is busy or asking says so before the tmux line.
+            if notInFront == .cannotSendThroughTmux {
+                if state == .running, !runsWhileBusy { return .busy }
+                if state == .permissionRequested { return .askingPermission }
+            }
+            return notInFront
+        }
         if state == .running, !runsWhileBusy { return .busy }
         if state == .permissionRequested { return .askingPermission }
         switch input() {
