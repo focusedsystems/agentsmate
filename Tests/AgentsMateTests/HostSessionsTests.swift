@@ -78,6 +78,8 @@ final class HostSessionsParseTests: XCTestCase {
         // Nor are its ledger files: the script read them, and the answer still reached its end.
         XCTAssertNotNil(listing?.ledger)
         listing?.ledger = nil
+        // Nor are its agents' titles.
+        listing?.titles = RemoteTitles()
         XCTAssertEqual(listing, HostSessionListing())
     }
 }
