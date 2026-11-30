@@ -25,12 +25,12 @@ final class FreeVariantSearchTests: XCTestCase {
         let store = store(ClaudeBackgroundLaneBackend(id: "bg", claude: "/usr/bin/false"), occupied: { $0 == "depot" })
         defer { store.detachAll() }
         let copy = try XCTUnwrap(store.duplicate("row", focus: false)).lane
-        XCTAssertEqual(copy.variant, "2")
+        XCTAssertNil(copy.variant, "a background copy is named, not numbered")
         XCTAssertTrue(copy.startsNewSession)
-        XCTAssertNotEqual(copy.sessionName, "depot")
+        XCTAssertEqual(copy.sessionName, "Depot 2")
         let backend = try XCTUnwrap(store.backend(id: "bg") as? ClaudeBackgroundLaneBackend)
         XCTAssertEqual(backend.resolution(for: copy), .none, "a copy never attaches a running session")
-        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.variant, "3")
+        XCTAssertEqual(try XCTUnwrap(store.duplicate("row", focus: false)).lane.sessionName, "Depot 3")
     }
 
     func testAnOccupiedCheckThatAlwaysSaysYesStillEnds() throws {

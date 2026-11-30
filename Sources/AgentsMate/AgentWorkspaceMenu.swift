@@ -21,7 +21,7 @@ public struct AgentWorkspaceMenu: View {
             .disabled(!store.lanes.contains(where: \.isClosable))
         Menu("Open Workspace") {
             ForEach(store.workspaces.workspaces) { workspace in
-                Button(workspace.name) { store.open(workspace: workspace) }
+                Button(workspace.name) { store.open(workspace: workspace, origin: .person) }   // the person chose it
             }
             if store.workspaces.workspaces.isEmpty { Text("No Saved Workspaces") }
         }

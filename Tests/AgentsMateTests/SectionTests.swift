@@ -197,16 +197,18 @@ final class NewLaneInSectionTests: XCTestCase {
 
     func testAReusedFolderGetsASessionOfItsOwn() async throws {
         let wrapper = CommandLaneBackend.tmuxLane(id: "agent", displayName: "Agent", command: "lane-wrapper",
-                                                  statusAgent: "claude", variantFlag: "-n")
+                                                  statusAgent: "claude", variantFlag: "-n",
+                                                  tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
         let chooser = Chooser()
         chooser.answer = URL(fileURLWithPath: "/w/a")
         let store = store(chooser, backends: [wrapper])
+        store.variantNumberSource = countingVariants()
         let firstResult = await store.newLane(in: group(store, "Work"), backendID: "agent", focus: false)
         let first = try XCTUnwrap(firstResult)
-        XCTAssertEqual(first.lane.variant, "2")
+        XCTAssertEqual(first.lane.variant, "1000002")
         let secondResult = await store.newLane(in: group(store, "Work"), backendID: "agent", focus: false)
         let second = try XCTUnwrap(secondResult)
-        XCTAssertEqual(second.lane.variant, "3")
+        XCTAssertEqual(second.lane.variant, "1000003")
         XCTAssertNotEqual(first.title, second.title)
         store.detachAll()
     }

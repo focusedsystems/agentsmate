@@ -30,8 +30,11 @@ public extension AgentLaneStore {
         var entries: [NewSessionMenuEntry] = []
         if includingMainFolder, let title = mainFolderItemTitle, canStartInMainFolder { entries.append(.mainFolder(title: title)) }
         let plan = newSessionPlan()
-        if let kind = plan.kind { entries.append(.defaultAgent(title: "Default Agent: \(kind.title)…", reason: plan.reason)) }
-        entries += availableBackends.map { .backend(id: $0.id, title: "\($0.displayName)…") }
+        if let kind = plan.kind, canStartSeparately(backendID: plan.backendID) {
+            entries.append(.defaultAgent(title: "Default Agent: \(kind.title)…", reason: plan.reason))
+        }
+        entries += availableBackends.filter { canStartSeparately(backendID: $0.id) }
+            .map { .backend(id: $0.id, title: "\($0.displayName)…") }
         if opensSessionsByID { entries.append(.openSessionByID) }
         return entries
     }
@@ -75,13 +78,13 @@ struct NewSessionMenuItems: View {
         case .defaultAgent(let title, let reason):
             Button(title) {
                 reveal()
-                Task { await store.newSessionLane(in: group) }
+                Task { await store.newSessionLane(in: group, origin: .person) }
             }
             .help(reason ?? "Pick a folder, then start the default agent there")
         case .backend(let id, let title):
             Button(title) {
                 reveal()
-                Task { await store.newLane(in: group, backendID: id) }
+                Task { await store.newLane(in: group, backendID: id, origin: .person) }
             }
         case .openSessionByID:
             Button("Open Session by ID…") {
