@@ -23,10 +23,10 @@
           "image-name" : "Front.svg",
           "name" : "Front",
           "position" : {
-            "scale" : 30,
+            "scale" : 31,
             "translation-in-points" : [
               0,
-              85
+              101
             ]
           }
         }
@@ -49,8 +49,8 @@
           "position" : {
             "scale" : 17,
             "translation-in-points" : [
-              -289,
-              -81
+              -257,
+              -66
             ]
           }
         },
@@ -62,8 +62,8 @@
           "position" : {
             "scale" : 17,
             "translation-in-points" : [
-              -75,
-              -301
+              -44,
+              -284
             ]
           }
         },
@@ -74,8 +74,8 @@
           "position" : {
             "scale" : 20,
             "translation-in-points" : [
-              270,
-              -118
+              236,
+              -90
             ]
           }
         }
