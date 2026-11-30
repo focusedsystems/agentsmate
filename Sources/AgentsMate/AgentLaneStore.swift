@@ -3163,10 +3163,9 @@ public final class AgentLaneStore: ObservableObject {
                 let own = self.headlessRuns[id]?.token == token
                 if own, let current = self.headlessRuns[id] {
                     let sameSession = self.sessions[id].map { $0.runKey == current.runKey && $0.renameBinding == current.binding } == true
-                    // Only the run that was sending a name ends the wait to see it reported late,
-                    // and only for the session it was started for.
-                    // The limit starts when the run that sent the name ends, for the row object it
-                    // ran for, even if the row's short id changed meanwhile: that is all this does.
+                    // The limit on a late title starts only when the run with this token ends, and only for
+                    // the row object it ran for, even if the row's short id changed meanwhile. The binding
+                    // check above still guards everything else here; this looser check does nothing more.
                     if self.sessions[id]?.runKey == current.runKey { self.sessions[id]?.titleSync.sendEnded(run: token) }
                     if renamed || !sameSession {
                         self.headlessRuns[id] = nil
