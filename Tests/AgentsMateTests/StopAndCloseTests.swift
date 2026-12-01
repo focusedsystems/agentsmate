@@ -872,7 +872,9 @@ final class StopAndCloseTests: XCTestCase {
         try await runAttempt(r, "a")
         let session = try XCTUnwrap(r.store.sessions["a"])
         for command in [LaneMenuCommand.switchToClaude, .switchToCodex, .bringSessionHere] {
+            session.showRenameNotice(nil)
             r.store.perform(command, on: session, openWindow: nil)
+            XCTAssertTrue(session.renameNotice?.contains("held") == true, "\(command) refuses out loud: \(session.renameNotice ?? "silent")")
         }
         XCTAssertTrue(session.startBlocked)
         XCTAssertFalse(r.store.stopHolds.isEmpty)
