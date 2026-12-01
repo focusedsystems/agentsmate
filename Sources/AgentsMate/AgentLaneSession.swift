@@ -457,9 +457,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// running session is left alone: it is already attached.
     func start(configuration: AgentLaneStore.Configuration, font: NSFont) {
         if isAttached { return }
+        var scaleHint: CGFloat?
         if isStarted {
             view.cancelPaste()
             view.removeInputHandling()
+            scaleHint = view.window?.backingScaleFactor ?? view.scaleHint
             view = AgentTerminalView(frame: view.frame)
         }
         isStarted = true
@@ -467,6 +469,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         generation += 1
         let view = self.view
         view.processDelegate = self
+        // The font goes on before the process starts, on a view no program
+        // has used, so setting it cannot reset a running one.
+        view.scaleHint = scaleHint
         view.setLaneFont(font)
         view.followAppearance()
         view.installInputHandling()

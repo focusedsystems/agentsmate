@@ -116,8 +116,8 @@ final class ScrollbackGovernorTests: XCTestCase {
         p.plain.setFrameSize(NSSize(width: 1100, height: 760))
         p.governed.setFrameSize(NSSize(width: 1100, height: 760))
         assertSame(p, "taller")
-        p.plain.font = NSFont.monospacedSystemFont(ofSize: 17, weight: .regular)
         p.governed.setLaneFont(NSFont.monospacedSystemFont(ofSize: 17, weight: .regular))
+        p.plain.font = p.governed.font
         assertSame(p, "larger text")
         feed(both, text(0..<3500, width: 200, tag: "overflow"))
         assertSame(p, "history past its limit")
@@ -469,12 +469,12 @@ final class ScrollbackGovernorTests: XCTestCase {
         let both = [p.plain, p.governed]
         feed(both, text(0..<1500, width: 140, tag: "t"))
         let menlo = NSFont(name: "Menlo", size: 16) ?? NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
-        p.plain.font = menlo
         p.governed.setLaneFont(menlo)
+        p.plain.font = p.governed.font
         assertSame(p, "larger Menlo")
         let small = NSFont.monospacedSystemFont(ofSize: 8, weight: .regular)
-        p.plain.font = small
         p.governed.setLaneFont(small)
+        p.plain.font = p.governed.font
         assertSame(p, "small text")
         feed(both, text(0..<400, width: 140, tag: "u"))
         assertSame(p, "output after")
@@ -483,8 +483,8 @@ final class ScrollbackGovernorTests: XCTestCase {
         a.scrollback.isEnabled = false
         let b = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
         for view in [a, b] { window.contentView?.addSubview(view) }
-        a.font = menlo
         b.setLaneFont(menlo)
+        a.font = b.font
         a.setScrollbackLimit(3000); b.setScrollbackLimit(3000)
         feed([a, b], text(0..<2000, width: 100, tag: "v"))
         assertSame((a, b), "start-up with another typeface")
@@ -612,7 +612,10 @@ final class ScrollbackGovernorTests: XCTestCase {
                 let (name, size) = faces[Int.random(in: 0..<faces.count, using: &rng)]
                 let f = name.flatMap { NSFont(name: $0, size: size) } ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
                 label += " font \(f.fontName) \(size)"
-                p.plain.font = f; p.governed.setLaneFont(f)
+                let current = p.governed.font
+                p.governed.setLaneFont(f)
+                // A font that is already in use is not set again, so the plain view is not either.
+                if !p.governed.font.isEqual(current) { p.plain.font = p.governed.font }
             case 3:
                 let w = p.governed.frame.width + CGFloat(Int.random(in: -3...3, using: &rng))
                 label += " nudge"

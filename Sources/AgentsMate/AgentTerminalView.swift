@@ -205,6 +205,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { scaleHint = nil }
         hideScroller()
         applyColorScheme()
     }
@@ -507,11 +508,46 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     /// Change the text size or face, first making room for the lines a larger
     /// size rewraps into.
-    public func setLaneFont(_ newFont: NSFont) {
-        guard !newFont.isEqual(font) else { font = newFont; return }
+    ///
+    /// The size drawn can differ from the one asked for by up to 4%, so that a
+    /// cell is a whole number of device pixels wide at the scale of the
+    /// display; see ``CellWidthSnap``. It is worked out from `requested` every
+    /// time, never from the font already set, and `requested` is what the
+    /// caller keeps and saves. Setting a font resets some terminal state, so a
+    /// font that is already the one in use is not set again.
+    ///
+    /// The scale is only read here. A terminal that moves to a display of
+    /// another scale keeps its size until the next call, such as a text size
+    /// change, or until a new terminal is made for the lane; the box
+    /// characters can drift again in between. Before a view has a window the
+    /// scale is a guess, see ``fontScale``.
+    public func setLaneFont(_ requested: NSFont) {
+        let newFont = CellWidthSnap.snapped(requested, scale: fontScale)
+        guard !newFont.isEqual(font) else { return }
         scrollback.willChangeFont(from: font, to: newFont, terminal: getTerminal())
         font = newFont
         scrollback.didResize(getTerminal())
+    }
+
+    /// The scale of the display the terminal is on: its window's, else the
+    /// one it replaces, else the key or main window's, else the main
+    /// screen's, else 1. A value that is not a usable scale is passed over.
+    /// Before the view is in a window this is a guess: the terminal may start
+    /// on a display of another scale, and then keeps this size until the text
+    /// size changes or the terminal is made again.
+    var fontScale: CGFloat {
+        for scale in [window?.backingScaleFactor, scaleHint, Self.fallbackScale()] {
+            if let scale, CellWidthSnap.scaleRange.contains(scale) { return scale }
+        }
+        return 1
+    }
+
+    /// The scale of the view this one replaces, for use until it has a window.
+    var scaleHint: CGFloat?
+    static var fallbackScale: @MainActor () -> CGFloat = {
+        let app: NSApplication? = NSApp
+        return app?.keyWindow?.backingScaleFactor ?? app?.mainWindow?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor ?? 1
     }
 
     /// Whether a frame of `newSize` gives the columns and rows the terminal
