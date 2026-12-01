@@ -771,7 +771,7 @@ final class StopAndCloseTests: XCTestCase {
     }
 
     func testARowTheCallbackChangedOrRemovedIsNotClosedAgain() async throws {
-        for change in 0..<3 {
+        for change in 0..<4 {
             let r = rig()
             addLane(r, "a")
             _ = keepsRow(r, .remove) { _ in
@@ -779,7 +779,8 @@ final class StopAndCloseTests: XCTestCase {
                 switch change {
                 case 0: r.store.lanes[i!].title = "Renamed by the app"
                 case 1: r.store.lanes[i!].agentSessionID = "bbbb2222"
-                default: r.store.lanes.removeAll { $0.id == "a" }
+                case 2: r.store.lanes.removeAll { $0.id == "a" }
+                default: r.store.ledgerSessions["a"] = .init(host: nil, agentID: "bbbb2222")
                 }
             }
             r.box.outcomes[id] = confirmed()
