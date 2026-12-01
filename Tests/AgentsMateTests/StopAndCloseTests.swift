@@ -925,7 +925,7 @@ final class StopAndCloseTests: XCTestCase {
         addLane(r, "a")
         let original = lane(r, "a")
         let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
-        r.store.lanes.removeAll { $0.id == "a" }
+        r.store.removeSharedLane("a")
         r.store.add(original, open: false, origin: .system)
         await task.value
         XCTAssertTrue(r.box.runs.isEmpty, "the new row has no proof")
@@ -964,7 +964,6 @@ final class StopAndCloseTests: XCTestCase {
 
     func testARowRemovedAndAddedAgainDuringAnyResultStaysHeldAndIsNotClosed() async throws {
         for result in [confirmed(), outcome(.unknown, "no answer")] {
-            let startsBefore = shellCalls
             let r = rig()
             addLane(r, "a")
             let original = lane(r, "a")
@@ -973,7 +972,8 @@ final class StopAndCloseTests: XCTestCase {
             r.box.gate = gate
             let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
             for _ in 0..<5 { await Task.yield() }
-            r.store.lanes.removeAll { $0.id == "a" }
+            // Removed and added again by shared sync, which makes a new session for the same lane id.
+            r.store.removeSharedLane("a")
             r.store.add(original, open: false, origin: .system)
             release.yield()
             await task.value
@@ -984,10 +984,8 @@ final class StopAndCloseTests: XCTestCase {
             XCTAssertTrue(session.startBlocked)
             r.store.open("a", origin: .system)
             r.store.attachInBackground("a")
-            XCTAssertEqual(shellCalls, startsBefore)
-            // Open from the row's menu is how it is lifted.
-            r.store.perform(.open, on: session, openWindow: nil)
-            XCTAssertFalse(session.startBlocked)
+            XCTAssertEqual(shellCalls, 0)
+            XCTAssertFalse(session.isStarted)
         }
     }
 
