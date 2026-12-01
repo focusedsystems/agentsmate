@@ -201,6 +201,17 @@ enum LaneStopReport {
     }
 }
 
+extension LaneStopReport {
+    /// Tells the person a Stop and Close left the row open, and what is known.
+    static func notClosed(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "“\(title)” was not closed"
+        alert.informativeText = message
+        alert.runModal()
+    }
+}
+
 /// Runs a command without waiting for it, for stopping a lane.
 public enum LaneCommand {
     public static func run(_ arguments: [String]) {

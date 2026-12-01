@@ -12,7 +12,7 @@ import AppKit
 public enum LaneMenuCommand: String, CaseIterable, Sendable {
     case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, switchToClaude, switchToCodex, detach, message, markRead
     case changeIcon, rename, automaticName, pin
-    case close, stop
+    case close, stop, stopAndClose
     case copyBranch, copyPath, copySummary, copyLastPrompt, showInFinder, copySessionName
 
     /// The name the menu shows, for a lane in this state.
@@ -40,6 +40,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         // session outlives its terminal keeps running.
         case .close: state.keepsRunningWhenDetached ? "Close (Keep Running)" : "Close"
         case .stop: "Stop Agent…"
+        case .stopAndClose: "Stop and Close…"
         case .copyBranch: "Copy Branch Name"
         case .copyPath: "Copy Path"
         case .copySummary: "Copy Summary"
@@ -87,6 +88,8 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
             state.isDetached
                 ? "End the agent's process; this row goes with it"
                 : "End the agent's process, after asking. Its conversation resumes when the lane is opened again."
+        case .stopAndClose:
+            "Stop this Claude session, then close the row once Claude no longer lists it. The conversation is kept."
         default: nil
         }
     }
@@ -130,6 +133,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var hasCustomName = false
     public var isClosable = true
     public var canStop = false
+    /// The app offers Stop and Close for this lane, which takes the place of Stop Agent… in every menu.
+    public var offersStopAndClose = false
     public var canResume = false
     /// A Claude can list this lane's folder, for Open Past Session….
     public var canResumeSession = false
@@ -201,7 +206,11 @@ public enum LaneMenuPlan {
         // hidden, and an app's own row has its terminal ended. The session
         // keeps running; Stop Agent… is what ends it.
         items += [.divider, .command(.close)]
-        if s.canStop { items.append(.command(.stop)) }
+        if s.offersStopAndClose {
+            items.append(.command(.stopAndClose))
+        } else if s.canStop {
+            items.append(.command(.stop))
+        }
         return items
     }
 
@@ -248,6 +257,7 @@ extension AgentLaneStore {
         state.hasCustomName = session.customTitle != nil
         state.isClosable = lane.isClosable
         state.canStop = canStop(lane.id)
+        state.offersStopAndClose = offersStopAndClose(lane.id)
         state.canResume = canResumeBackground(lane.id)
         state.canResumeSession = canResumeSession(lane.id)
         state.canBringSession = canBringSession(lane.id)
@@ -287,6 +297,7 @@ extension AgentLaneStore {
         // Retired: no menu lists it, and an old binding must find it off.
         case .detach: return false
         case .stop: return canStop(id)
+        case .stopAndClose: return canStopAndClose(id)
         case .copySummary: return !(session.summary?.isEmpty ?? true)
         case .copyLastPrompt: return !session.recentPrompts.isEmpty
         default: return true
@@ -296,6 +307,8 @@ extension AgentLaneStore {
     /// Run a menu command on a lane. Stop only asks: the person confirms it.
     func perform(_ command: LaneMenuCommand, on session: AgentLaneSession, openWindow: OpenWindowAction?) {
         let lane = session.lane
+        // A row held after Stop and Close is opened only by a command that says so; the others refuse and say why.
+        guard allowsCommandOnHeldRow(command, id: lane.id) else { return }
         switch command {
         case .open: open(lane.id, origin: .person)
         case .reattach: reattach(lane.id, origin: .person)
@@ -315,6 +328,7 @@ extension AgentLaneStore {
         case .pin: setPinned(lane.id, !layout.pinned.contains(lane.id))
         case .close: close(lane.id, origin: .person)
         case .stop: menus.pendingStop = .init(id: lane.id, title: session.title)
+        case .stopAndClose: askStopAndClose(lane.id)
         case .copyBranch: if let branch = session.rowMetadata.branch { Self.copyToPasteboard(branch) }
         case .copyPath: Self.copyToPasteboard(session.currentDirectory)
         case .copySummary: copySummary(of: lane.id)

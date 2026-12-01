@@ -27,7 +27,33 @@ public enum AgentSessionStop {
         /// last read, or start a replacement under another id.
         public var stopped: Bool
         public var message: String?
+        /// What is known, apart from `stopped`: separate answers for an id that is still listed, one that was
+        /// never listed, one listed twice, and everything that leaves it unknown.
+        public var result: Result = .unknown
+
+        public init(stopped: Bool, message: String?, result: Result? = nil) {
+            self.stopped = stopped
+            self.message = message
+            self.result = result ?? (stopped ? .confirmed : .unknown)
+        }
     }
+
+    /// What a Claude background stop proved. Only ``confirmed`` means the id is gone from a valid list.
+    public enum Result: Equatable, Sendable {
+        /// The id was in a valid list before the stop was sent, and a valid list read after no longer has it.
+        case confirmed
+        /// The stop was sent, and valid lists kept showing the id until the wait ended.
+        case stillListed
+        /// A valid list read first did not have the id, so no stop was sent.
+        case notListedBefore
+        /// A valid list read first had the id more than once, so no stop was sent.
+        case ambiguous
+        /// An error, a non-zero exit, a timeout, an unreadable or invalid list, or an unreachable host.
+        case unknown
+    }
+
+    /// The exit statuses and last lines the Claude script uses to say which of those it was.
+    static let goneMessage = "Claude no longer lists that session."
 
     /// A Claude short id: letters, digits and dashes, not starting with a dash.
     public static func isValidClaudeID(_ id: String) -> Bool {
@@ -46,8 +72,12 @@ public enum AgentSessionStop {
 
     /// The script that stops `target`. For a Claude background session it exits 0 only when a valid list read
     /// after the stop no longer includes the id; for tmux, when the session is gone.
+    /// With `requiresUnique` (strict mode, for Stop and Close), a list that has the id more than once sends no stop, the
+    /// exit status of `claude stop` is saved at once and only 0 can be confirmed (any other is unknown, even when the id
+    /// has left the list), and each failure has an exit status of its own so the caller can tell them apart. Plain Stop
+    /// keeps every status and message it had.
     public static func script(for target: Target, claude: String = "claude", tmux: String = "tmux",
-                              wait: Int = 10) -> String? {
+                              wait: Int = 10, requiresUnique: Bool = false) -> String? {
         let q = ShellWords.quote
         switch target {
         case .claudeBackground(let id):
@@ -66,14 +96,20 @@ public enum AgentSessionStop {
             /^$/ { next }
             /^  [{]$/ { next }
             /^  [}],?$/ { next }
-            /^    "id" : "/ { v = $0; sub(/^    "id" : "/, "", v); sub(/",?$/, "", v); if (v == ENVIRON["AM_ID"]) found = 1; next }
+            /^    "id" : "/ { v = $0; sub(/^    "id" : "/, "", v); sub(/",?$/, "", v); if (v == ENVIRON["AM_ID"]) found++; next }
             /^  [^ ]/ { bad = 1 }
-            END { if (bad || !closed) exit 2; exit found ? 0 : 1 }
+            END { if (bad || !closed) exit 2; if (found > 1 && ENVIRON["AM_UNIQUE"] == "1") exit 3; exit found ? 0 : 1 }
             """#
             let awk: String = q(awkProgram)
             let unreadable: String = q("Claude's list of sessions could not be read there, so no stop was sent.")
             let notListed: String = q("Claude does not list session \(id) there, so no stop was sent.")
-            let gone: String = q("Claude no longer lists that session.")
+            let gone: String = q(goneMessage)
+            let twice: String = q("Claude lists session \(id) more than once there, so no stop was sent.")
+            let unique = requiresUnique ? "1" : "0"
+            let exitNotListed = requiresUnique ? 4 : 1
+            let exitTwice = requiresUnique ? 5 : 1
+            let exitStill = requiresUnique ? 3 : 1
+            let stopFailed = "Claude's stop command did not report success (exit status $sc), so it is not known that it stopped the session."
             let stillListed: String = q("Claude still lists session \(id), so the stop could not be confirmed.")
             let lostList: String = q("Claude's list of sessions could not be read after the stop was sent, so it is not known whether it took effect.")
             let noFolder: String = q("A temporary folder could not be made, so no stop was sent.")
@@ -87,23 +123,29 @@ public enum AgentSessionStop {
                 "  [ \"$(/usr/bin/wc -c < \"$d/raw\" | /usr/bin/tr -d ' ')\" -le 2097152 ] || return 2",
                 "  [ \"$(/usr/bin/tr -d ' \\t\\r\\n' < \"$d/raw\" | /usr/bin/head -c 1)\" = '[' ] || return 2",
                 "  /usr/bin/plutil -convert json -r -o \"$d/pretty\" -- \"$d/raw\" >/dev/null 2>&1 || return 2",
-                "  AM_ID=\(qid) /usr/bin/awk \(awk) \"$d/pretty\"",
+                "  AM_UNIQUE=\(unique) AM_ID=\(qid) /usr/bin/awk \(awk) \"$d/pretty\"",
                 "  r=$?",
-                "  [ \"$r\" -le 1 ] || return 2",
+                "  [ \"$r\" -le 1 ] || [ \"$r\" -eq 3 ] || return 2",
                 "  return \"$r\"",
                 "}",
                 "list; r=$?",
                 "if [ \"$r\" -eq 2 ]; then echo \(unreadable); exit 1; fi",
-                "if [ \"$r\" -eq 1 ]; then echo \(notListed); exit 1; fi",
+                "if [ \"$r\" -eq 1 ]; then echo \(notListed); exit \(exitNotListed); fi",
+                "if [ \"$r\" -eq 3 ]; then echo \(twice); exit \(exitTwice); fi",
                 "\(c) stop \(qid) >/dev/null 2>&1",
+                "sc=$?",
                 "i=0",
                 "r=2",
                 "while [ $i -lt \(wait) ]; do",
                 "  list; r=$?",
-                "  if [ \"$r\" -eq 1 ]; then echo \(gone); exit 0; fi",
+                "  if [ \"$r\" -eq 1 ]; then",
+                "    if [ \(unique) = 1 ] && [ \"$sc\" -ne 0 ]; then echo \"\(stopFailed)\"; exit 6; fi",
+                "    echo \(gone); exit 0",
+                "  fi",
                 "  sleep 1; i=$((i+1))",
                 "done",
-                "if [ \"$r\" -eq 0 ]; then echo \(stillListed); else echo \(lostList); fi",
+                "if [ \"$r\" -eq 0 ] || [ \"$r\" -eq 3 ]; then echo \(stillListed); exit \(exitStill); fi",
+                "echo \(lostList)",
                 "exit 1",
             ]
             return lines.joined(separator: "\n")
@@ -135,6 +177,18 @@ public enum AgentSessionStop {
         }
     }
 
+    /// What a failing Claude script's exit status and last line say. A status alone is not trusted: the line the
+    /// script prints with it must be there too.
+    static func classify(status: Int32, lastLine: String?) -> Result? {
+        guard let lastLine else { return nil }
+        switch status {
+        case 3 where lastLine.hasPrefix("Claude still lists session "): return .stillListed
+        case 4 where lastLine.hasPrefix("Claude does not list session "): return .notListedBefore
+        case 5 where lastLine.hasPrefix("Claude lists session "): return .ambiguous
+        default: return nil
+        }
+    }
+
     /// The process that runs `script`: in a login shell here when `host` is
     /// nil, else the same over `ssh` in batch mode.
     public static func command(script: String, host: String?, shell: String = "/bin/zsh",
@@ -154,8 +208,8 @@ public enum AgentSessionStop {
     /// Stop `target` on `host` (nil for this Mac) and report the result. `shell`, `ssh` and `wait` are for tests.
     public static func run(_ target: Target, host: String?, claude: String = "claude", tmux: String = "tmux",
                            timeout: TimeInterval = 40, shell: String = "/bin/zsh", ssh: String = "/usr/bin/ssh",
-                           wait: Int = 10) async -> Outcome {
-        guard let script = script(for: target, claude: claude, tmux: tmux, wait: wait),
+                           wait: Int = 10, requiresUnique: Bool = false) async -> Outcome {
+        guard let script = script(for: target, claude: claude, tmux: tmux, wait: wait, requiresUnique: requiresUnique),
               let command = command(script: script, host: host, shell: shell, ssh: ssh) else {
             return Outcome(stopped: false, message: "That session cannot be named safely, so it was not stopped.")
         }
@@ -175,7 +229,16 @@ public enum AgentSessionStop {
             // Only a script that ran to its end and exited 0 counts: one killed by a signal, such as after the
             // timeout, never does.
             if process.terminationReason == .exit, process.terminationStatus == 0 {
+                // A Claude stop is confirmed only by the script's own last line, so a login shell's noise cannot
+                // stand in for it.
+                if case .claudeBackground = target, text.split(separator: "\n").last.map(String.init) != goneMessage {
+                    return Outcome(stopped: true, message: text.isEmpty ? nil : text, result: .unknown)
+                }
                 return Outcome(stopped: true, message: text.isEmpty ? nil : text)
+            }
+            if case .claudeBackground = target, process.terminationReason == .exit,
+               let result = classify(status: process.terminationStatus, lastLine: text.split(separator: "\n").last.map(String.init)) {
+                return Outcome(stopped: false, message: text, result: result)
             }
             if host != nil, process.terminationStatus == 255 {
                 return Outcome(stopped: false, message: "\(host!) did not answer over ssh.")

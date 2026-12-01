@@ -36,10 +36,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// Replaced on reattach, so a fresh process gets a fresh screen.
     @Published public private(set) var view: AgentTerminalView
-    @Published public private(set) var isStarted = false {
+    @Published public internal(set) var isStarted = false {
         didSet { if isStarted != oldValue { onAttachmentChange?(self) } }
     }
-    @Published public private(set) var hasExited = false {
+    @Published public internal(set) var hasExited = false {
         didSet { if hasExited != oldValue { onAttachmentChange?(self) } }
     }
     /// What the program calls itself: Claude's session name, or the shell's title.
@@ -219,6 +219,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// only attaches a running session. If it fails, the terminal ends and
     /// the row shows Reattach, and nothing else runs.
     var attachOnlyLaunch: TerminalLaunch?
+    /// Set while a Stop and Close is running, and after one that did not end in the row closing, until the person
+    /// opens the row: nothing else may start this row's process, whatever asks.
+    var startBlocked = false
 
     /// The person's login shell, which runs every lane's command.
     nonisolated static var loginShell: String {
@@ -456,7 +459,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Start the backend's process, or start it again after it ended. A
     /// running session is left alone: it is already attached.
     func start(configuration: AgentLaneStore.Configuration, font: NSFont) {
-        if isAttached { return }
+        if isAttached || startBlocked { return }
         var scaleHint: CGFloat?
         if isStarted {
             view.cancelPaste()

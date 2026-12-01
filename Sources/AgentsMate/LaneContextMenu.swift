@@ -16,6 +16,8 @@ final class LaneMenuPresentation: ObservableObject {
     @Published var newSectionLane: AgentLane.ID?
     /// The lane Stop Agent… is asking about.
     @Published var pendingStop: PendingStop?
+    /// The lane Stop and Close… is asking about, and the exact session it was asked about.
+    @Published var pendingStopAndClose: PendingStopAndClose?
     /// Open Session by ID… is asking for an id, to open in this section.
     @Published var openingSessionIn: SessionTarget?
     @Published var sessionIDText = ""
@@ -29,6 +31,13 @@ final class LaneMenuPresentation: ObservableObject {
     struct PendingStop: Equatable {
         var id: AgentLane.ID
         var title: String
+    }
+
+    struct PendingStopAndClose: Equatable {
+        var id: AgentLane.ID
+        var title: String
+        var agentID: String
+        var hostKey: String
     }
 
     struct PendingSwitch: Equatable {
@@ -101,6 +110,19 @@ struct LaneMenuSheets: ViewModifier {
             } message: {
                 Text("This ends the agent's process. Its conversation is kept, and opening the lane again resumes it. Close leaves the agent running instead.")
             }
+            .alert("Stop and close \(presentation.pendingStopAndClose?.title ?? "this agent")?",
+                   isPresented: Binding(get: { presentation.pendingStopAndClose != nil },
+                                        set: { if !$0 { presentation.pendingStopAndClose = nil } })) {
+                // Cancel answers Return, so the destructive button is never the default.
+                Button("Cancel", role: .cancel) {}
+                    .keyboardShortcut(.defaultAction)
+                Button("Stop and Close", role: .destructive) {
+                    if let p = presentation.pendingStopAndClose { store.confirmStopAndClose(p) }
+                }
+                .accessibilityLabel("Stop this Claude session and close the row")
+            } message: {
+                Text("This stops this Claude session. The row closes only once Claude no longer lists it, and its conversation is kept. If the app can't confirm that, the row stays.")
+            }
             .alert("Open Session by ID", isPresented: Binding(get: { presentation.openingSessionIn != nil },
                                                               set: { if !$0 { presentation.openingSessionIn = nil } })) {
                 TextField("Session ID", text: $presentation.sessionIDText)
@@ -172,7 +194,7 @@ struct LaneContextMenu: View {
         // A lane already open here has nothing to reattach. The contextual
         // menu leaves the item out; the menu bar's Agent menu keeps it so
         // its shortcut still answers.
-        let hidden = hidesUnavailable && session.isAttached ? hiding.union([.reattach]) : hiding
+        let hidden = Self.hiddenCommands(hiding, hidesUnavailable: hidesUnavailable, isAttached: session.isAttached)
         let items = Self.visible(LaneMenuPlan.items(state), hiding: hidden) { item in
             !hidesUnavailable || isAvailable(item)
         }
@@ -198,6 +220,14 @@ struct LaneContextMenu: View {
         case .appItems: return rowActions.contains { $0.isEnabled(lane) }
         default: return true
         }
+    }
+
+    /// The commands a menu leaves out. Stop and Close takes Stop Agent…'s place, so a menu that leaves that out
+    /// leaves this out too.
+    static func hiddenCommands(_ hiding: Set<LaneMenuCommand>, hidesUnavailable: Bool, isAttached: Bool) -> Set<LaneMenuCommand> {
+        var hidden = hidesUnavailable && isAttached ? hiding.union([.reattach]) : hiding
+        if hidden.contains(.stop) { hidden.insert(.stopAndClose) }
+        return hidden
     }
 
     /// The plan without the hidden commands, without the items `include`

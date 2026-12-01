@@ -48,6 +48,8 @@ extension AgentLaneStore {
         let lane = Self.lane(attaching: record, shortID: short, backendID: backend.id, section: section)
         layout.move(lane.id, to: section)
         guard add(lane, origin: .person) != nil else { return .notFound(id) }
+        // The person gave this id and this Mac's own list has it: the row's session, exactly.
+        recordExactSession(laneID: lane.id, host: nil, id: short)
         return .opened(lane.id)
     }
 
