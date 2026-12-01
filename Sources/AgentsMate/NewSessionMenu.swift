@@ -10,6 +10,9 @@ public enum NewSessionMenuEntry: Equatable, Sendable {
     /// usage moved it, when it did.
     case defaultAgent(title: String, reason: String?)
     case backend(id: String, title: String)
+    /// Choose a conversation from the folder of the lane the list shows as
+    /// selected (``AgentLaneStore/pastSessionTarget(in:)``); off when none.
+    case openPastSession
     case openSessionByID
 }
 
@@ -35,6 +38,7 @@ public extension AgentLaneStore {
         }
         entries += availableBackends.filter { canStartSeparately(backendID: $0.id) }
             .map { .backend(id: $0.id, title: "\($0.displayName)…") }
+        if listsPastSessions { entries.append(.openPastSession) }
         if opensSessionsByID { entries.append(.openSessionByID) }
         return entries
     }
@@ -47,21 +51,25 @@ struct NewSessionMenuItems: View {
     @ObservedObject var store: AgentLaneStore
     let group: LaneGroup
     var includingMainFolder = true
+    /// Whose folder Open Past Session… lists: the selected lane's, when this
+    /// menu is for the whole list or for the group that holds it.
+    var pastSessionScope: PastSessionScope = .wholeList
     var reveal: () -> Void = {}
 
     var body: some View {
         let entries = store.newSessionMenuEntries(includingMainFolder: includingMainFolder)
         ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
-            if index > 0, divides(entries[index - 1], entry) { Divider() }
+            if index > 0, Self.divides(entries[index - 1], entry) { Divider() }
             item(entry)
         }
     }
 
-    private func divides(_ previous: NewSessionMenuEntry, _ next: NewSessionMenuEntry) -> Bool {
+    static func divides(_ previous: NewSessionMenuEntry, _ next: NewSessionMenuEntry) -> Bool {
         switch (previous, next) {
         case (.backend, .backend): false
         case (.mainFolder, .defaultAgent): false
-        case (_, .backend), (_, .openSessionByID), (.defaultAgent, _): true
+        case (.openPastSession, .openSessionByID): false
+        case (_, .backend), (_, .openPastSession), (_, .openSessionByID), (.defaultAgent, _): true
         default: false
         }
     }
@@ -86,6 +94,14 @@ struct NewSessionMenuItems: View {
                 reveal()
                 Task { await store.newLane(in: group, backendID: id, origin: .person) }
             }
+        case .openPastSession:
+            let target = store.pastSessionTarget(in: pastSessionScope)
+            Button(PastSessionMenu.title) {
+                reveal()
+                store.openPastSessionList(in: pastSessionScope)
+            }
+            .disabled(target == nil)
+            .help(PastSessionMenu.help(for: target, scope: pastSessionScope))
         case .openSessionByID:
             Button("Open Session by ID…") {
                 reveal()

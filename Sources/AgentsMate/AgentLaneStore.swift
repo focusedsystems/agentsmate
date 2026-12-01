@@ -691,7 +691,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Whether Go to Lane… is showing.
     @Published public var paletteVisible = false
-    /// The lane whose folder's conversations Resume Session… is listing.
+    /// The lane whose folder's conversations Open Past Session… is listing.
     @Published var resumePickerLane: AgentLane.ID?
 
     /// The dialogs a lane's menu asks for. One for the store, so the menu bar
@@ -2309,7 +2309,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Point a saved row at the session of a found row, for the case the
     /// matching could not settle. The found row folds into it; the session
     /// the row had is never stopped, and is listed again (or reached from
-    /// Resume Session…) now that nothing owns it. An open terminal of the
+    /// Open Past Session…) now that nothing owns it. An open terminal of the
     /// row moves to the new session.
     public func merge(_ foundID: AgentLane.ID, into laneID: AgentLane.ID) {
         guard detachedIDs.contains(foundID), mergeTargets[foundID]?.contains(laneID) == true,
@@ -4221,7 +4221,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Hide a row and end its terminal here. Never ends the agent's
     /// session: a session that outlives its terminal (tmux, a Claude
     /// background session) keeps running, and stays hidden, across refreshes,
-    /// until the person opens it again (Resume Session…, Open Session by ID).
+    /// until the person opens it again (Open Past Session…, Open Session by ID).
     /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
     /// opened is taken away; a lane the app lists stays, its terminal ended.
     public func close(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
@@ -4915,7 +4915,7 @@ public final class AgentLaneStore: ObservableObject {
 /// Who made a change to which lanes are open here. The open-lane coordinator records only the person's.
 ///
 /// `person` is an explicit command of the person's: a click or key on a row, a menu or shortcut, the palette, the
-/// dashboard, Bring Session Here, Resume Session, Duplicate, New Lane, a notification he opened. `system` is
+/// dashboard, Bring Session Here, Open Past Session, Duplicate, New Lane, a notification he opened. `system` is
 /// everything else: restore at launch, a sync from another Mac, the single-lane auto-open, adopting a found
 /// session, folding or merging rows, filters, teardown, quit, an update, recovery after a crash, a process
 /// exiting, an app opening or closing rows for its own reasons. Every caller chooses; there is no default.

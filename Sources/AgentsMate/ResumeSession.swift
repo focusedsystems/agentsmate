@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import AgentsMateStatus
 
-/// One Claude Code background session in a folder, as Resume Session… lists it.
+/// One Claude Code background session in a folder, as Open Past Session… lists it.
 struct ResumableSession: Identifiable, Equatable, Sendable {
     /// The conversation's full session id.
     var id: String
@@ -77,6 +77,35 @@ enum ResumableSessions {
     }
 }
 
+/// Whose folder a New Session menu's Open Past Session… lists.
+enum PastSessionScope: Equatable {
+    /// The + above the list, its empty space and the Agent menu: the selected lane.
+    case wholeList
+    /// A section's + and its menu: the selected lane, only if it is in the section.
+    case group(LaneGroup)
+}
+
+/// The lane an Open Past Session… list is for, its folder and the Mac it runs on (nil for this one).
+struct PastSessionTarget: Equatable {
+    var laneID: AgentLane.ID
+    var folder: String
+    var host: String?
+}
+
+/// The item's name and help, shared by every menu that shows it.
+enum PastSessionMenu {
+    static let title = "Open Past Session…"
+
+    static func help(for target: PastSessionTarget?, scope: PastSessionScope) -> String {
+        guard let target else {
+            if case .group = scope { return "Select a lane in this section to list the past sessions of its folder" }
+            return "Select a lane to list the past sessions of its folder"
+        }
+        let name = (target.folder as NSString).lastPathComponent
+        return "List the past sessions in \(name), the selected lane's folder. Nothing opens until you choose one."
+    }
+}
+
 extension AgentLaneStore {
     private var claudeBackgroundBackend: ClaudeBackgroundLaneBackend? {
         availableBackends.compactMap { $0 as? ClaudeBackgroundLaneBackend }.first
@@ -95,9 +124,31 @@ extension AgentLaneStore {
         return host
     }
 
-    /// Whether Resume Session… has a Claude to ask for this lane.
+    /// Whether Open Past Session… has a Claude to ask for this lane.
     func canResumeSession(_ id: AgentLane.ID) -> Bool {
         sessions[id] != nil && claudeBackgroundBackend != nil
+    }
+
+    /// Whether a New Session menu offers Open Past Session…: a Claude is there to list folders.
+    var listsPastSessions: Bool { claudeBackgroundBackend != nil }
+
+    /// The lane whose folder, and Mac, Open Past Session… lists, and that
+    /// folder. One rule for every New Session menu: the lane the list shows
+    /// as selected, never Home's stale selection, never a guess. A menu for
+    /// one group counts only when that group holds the selected lane. Nil,
+    /// and the item off, when there is no such lane or no Claude to ask.
+    func pastSessionTarget(in scope: PastSessionScope) -> PastSessionTarget? {
+        guard !isHomeShown, let id = selectedID, let session = sessions[id], canResumeSession(id) else { return nil }
+        if case .group(let group) = scope, !group.lanes.contains(where: { $0.id == id }) { return nil }
+        return PastSessionTarget(laneID: id, folder: session.lane.path, host: remoteAgentHost(for: session))
+    }
+
+    /// Show the past sessions of ``pastSessionTarget(in:)``'s folder. Only
+    /// shows the list: nothing is attached, resumed or started until a row
+    /// is chosen in it.
+    func openPastSessionList(in scope: PastSessionScope) {
+        guard let target = pastSessionTarget(in: scope) else { return }
+        chooseSessionToResume(in: target.laneID)
     }
 
     /// Show the lane's conversations to pick one from.
@@ -106,7 +157,7 @@ extension AgentLaneStore {
         resumePickerLane = id
     }
 
-    /// What picking a row of Resume Session… does: a running session is
+    /// What picking a row of Open Past Session… does: a running session is
     /// attached, a stopped one is resumed in a new row. Nothing is stopped.
     @discardableResult
     func resume(_ choice: ResumableSession, from origin: AgentLane.ID) -> AgentLane.ID? {
@@ -206,7 +257,7 @@ extension AgentLaneStore {
     }
 }
 
-/// Resume Session…: the conversations in a lane's folder, running ones
+/// Open Past Session…: the conversations in a lane's folder, running ones
 /// marked. Type to filter, arrow keys to move, Return to choose, Escape to
 /// close, as in Go to Lane….
 struct ResumeSessionPicker: View {

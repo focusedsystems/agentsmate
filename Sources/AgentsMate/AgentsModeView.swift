@@ -374,7 +374,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             Spacer(minLength: 4)
             if store.canAddLane(to: group) {
                 Menu {
-                    newLaneItems(group)
+                    newLaneItems(group, scope: .group(group))
                 } label: {
                     Label("New \(labels.laneNoun.capitalized) in \(title)", systemImage: "plus")
                         .labelStyle(.iconOnly)
@@ -392,7 +392,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 Button("Look for Detached Sessions Again") { store.sweepForDetachedSessions() }
                 Divider()
             } else {
-                Menu("New \(labels.laneNoun.capitalized) in Section") { newLaneItems(group) }
+                Menu("New \(labels.laneNoun.capitalized) in Section") { newLaneItems(group, scope: .group(group)) }
                 Divider()
                 if movable, let name = group.section {
                     Button("Rename Section") { beginRenaming(name) }
@@ -417,8 +417,8 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     /// The New Session menu for `group`, the same one the empty space's
     /// context menu and the Agent menu show.
     @ViewBuilder
-    private func newLaneItems(_ group: LaneGroup) -> some View {
-        NewSessionMenuItems(store: store, group: group)
+    private func newLaneItems(_ group: LaneGroup, scope: PastSessionScope = .wholeList) -> some View {
+        NewSessionMenuItems(store: store, group: group, pastSessionScope: scope)
     }
 
     private var selectionBinding: Binding<AgentLane.ID?> {
@@ -841,12 +841,22 @@ struct LaneTerminalPane: View {
     }
 }
 
-/// Adopt ▸ No Section, then each section: the same submenu on a Detached
-/// row and in the menu bar.
+/// Keep in Section ▸ No Section, then each section: the same submenu on a
+/// found (Detached) row and in the menu bar. It saves a running session the
+/// app found as one of the person's own lanes.
 struct DetachedAdoptMenu: View {
     @ObservedObject var store: AgentLaneStore
     let id: AgentLane.ID?
-    var title = "Adopt Into Section"
+    var title = DetachedAdoptMenu.title
+
+    static let title = "Keep in Section"
+    static let help = "Save this running session, which the app found, as a lane of your own in a section"
+    static let accessibilityHint = "Saves this running session, which the app found, as one of your own lanes in the section you choose"
+
+    /// Only a found row can be kept; a saved lane is already one of the person's own.
+    static func isAvailable(_ id: AgentLane.ID?, in store: AgentLaneStore) -> Bool {
+        id.map { store.isDetached($0) } ?? false
+    }
 
     var body: some View {
         Menu(title) {
@@ -856,8 +866,9 @@ struct DetachedAdoptMenu: View {
                 Button(name) { if let id { store.adopt(id, into: name) } }
             }
         }
-        .disabled(id.map { !store.isDetached($0) } ?? true)
-        .help("Keep this session as a lane of your own, in a section")
+        .disabled(!Self.isAvailable(id, in: store))
+        .help(Self.help)
+        .accessibilityHint(Self.accessibilityHint)
     }
 }
 

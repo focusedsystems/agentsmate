@@ -319,7 +319,7 @@ final class FoundRowCleanupTests: XCTestCase {
         reopened.agentSessionID = otherShort
         again.store.add(reopened, open: false)
         XCTAssertFalse(again.defaults.stringArray(forKey: again.store.keys.hiddenSessions)?.contains("id:" + otherShort) ?? false,
-                       "opening the session again, as Resume Session… does, shows it again")
+                       "opening the session again, as Open Past Session… does, shows it again")
     }
 
     func testClosingASavedLaneKeepsItsRunningSessionHidden() async throws {
