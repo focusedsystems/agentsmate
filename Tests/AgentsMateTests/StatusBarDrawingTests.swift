@@ -98,6 +98,35 @@ final class CellWidthSnapTests: XCTestCase {
         XCTAssertGreaterThan(snapped, kept, "most sizes can be made exact: \(snapped) adjusted, \(kept) kept")
     }
 
+    /// The lane text is 14 pt by default and one point larger for some users.
+    func testFourteenAndFifteenPointsGetExactCellsAtScaleTwo() {
+        for size: CGFloat in [14, 15] {
+            let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            let result = CellWidthSnap.snapped(font, scale: 2)
+            let measured = width(result)
+            print("MEASURED system \(size) pt at scale 2: advance \(width(font)) -> \(result.pointSize) pt, \(measured) pt, \(measured * 2) px")
+            XCTAssertFalse(result.isEqual(font), "\(size) pt is adjusted")
+            XCTAssertTrue(CellWidthSnap.edgesAreExact(width: measured, scale: 2, pixels: (measured * 2).rounded()), "\(size) pt has exact edges")
+            XCTAssertLessThanOrEqual(abs(result.pointSize / size - 1), 0.04)
+        }
+    }
+
+    /// Fractional sizes, as app scaling can give. Which of them are adjusted is
+    /// reported, not expected: it depends on the font's measurements.
+    func testEveryQuarterPointFromThirteenToSixteenIsKeptOrMadeExact() {
+        for scale: CGFloat in [1, 2] {
+            var fixed: [String] = [], kept: [String] = []
+            var size: CGFloat = 13
+            while size <= 16 {
+                let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                check(font, scale: scale, "system \(size) at \(scale)")
+                (CellWidthSnap.snapped(font, scale: scale).isEqual(font) ? { kept.append("\(size)") } : { fixed.append("\(size)") })()
+                size += 0.25
+            }
+            print("MEASURED scale \(scale): adjusted \(fixed.joined(separator: " ")); kept \(kept.joined(separator: " "))")
+        }
+    }
+
     func testTheDefaultSizeIsAdjustedAtBothScales() {
         for scale: CGFloat in [1, 2] {
             let result = CellWidthSnap.snapped(mono13, scale: scale)
@@ -424,6 +453,7 @@ final class StatusBarDrawingTests: XCTestCase {
 
     private let fonts: [(String, NSFont)] = [
         ("system 13", .monospacedSystemFont(ofSize: 13, weight: .regular)),
+        ("system 14", .monospacedSystemFont(ofSize: 14, weight: .regular)),
         ("system 15", .monospacedSystemFont(ofSize: 15, weight: .regular)),
         ("system 16", .monospacedSystemFont(ofSize: 16, weight: .regular)),
     ]
