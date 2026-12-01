@@ -89,8 +89,13 @@ final class StopAndCloseTests: XCTestCase {
             }
         }
         let store = AgentLaneStore(configuration: config, backends: [backend] + extra, statusFeed: nil,
-                                   defaults: UserDefaults(suiteName: suite)!)
+                                   defaults: UserDefaults(suiteName: suite)!, preferencesDomain: suite)
         stores.append(store)
+        // A made-up registry, so the store never reads the real hosts files.
+        store.setAgentHostsForTesting(AgentHosts(hosts: [.init(name: "made-up-hub", role: .hub, platform: "mac"),
+                                                         .init(name: "other-mac", role: .client, platform: "mac")], selfName: "made-up-hub"))
+        // A store that looks for found sessions has finished its first look.
+        if finds { store.firstSweepFinished = true }
         let sync = SharedLaneSync(store: store, transport: NoTransport(), cacheFile: nil)
         store.sharedLanes = sync
         store.stopRunner = { target, host, claude in
@@ -263,6 +268,8 @@ final class StopAndCloseTests: XCTestCase {
         XCTAssertNil(r.store.stopAndCloseTarget(for: "two"))
         let s = rig()
         addLane(s, "here"); addLane(s, "there", host: "other-mac")
+        XCTAssertNil(s.store.stopAndCloseTarget(for: "there"), "another Mac's listing has not been read")
+        s.store.hostListings["other-mac"] = HostSessionListing()
         XCTAssertNotNil(s.store.stopAndCloseTarget(for: "here"))
         XCTAssertEqual(s.store.stopAndCloseTarget(for: "there")?.host, "other-mac")
     }
@@ -609,16 +616,52 @@ final class StopAndCloseTests: XCTestCase {
         XCTAssertNil(s.store.stopAndCloseTarget(for: "a"), "listed as another row's other session")
     }
 
-    func testAnAttachedPaneWhoseSessionIsNotKnownRefuses() throws {
+    func testAnAttachedTerminalIsNeverOfferedWhateverItsRecordSays() throws {
+        // Whoever is in the terminal could switch the conversation without any record naming another job, so no
+        // record, an old one, a matching one or a conflicting one makes an attached row eligible.
+        for state in ["none", "noID", "old", "match", "conflict"] {
+            let r = rig()
+            addLane(r, "a")
+            let session = try XCTUnwrap(r.store.sessions["a"])
+            switch state {
+            case "noID": session.update(record: LaneStatus(agent: "claude", state: .running, lane: "x", directory: dir.path, event: "agents"))
+            case "old": setRecord(r, "a", agentID: "0ld00000")
+            case "match": setRecord(r, "a", agentID: id)
+            case "conflict": setRecord(r, "a", agentID: "bbbb2222")
+            default: break
+            }
+            session.isStarted = true
+            XCTAssertTrue(session.isAttached)
+            XCTAssertNil(r.store.stopAndCloseTarget(for: "a"), state)
+            XCTAssertFalse(r.store.offersStopAndClose("a"), state)
+            XCTAssertTrue(LaneMenuPlan.commands(r.store.menuState(for: session)).contains(.stop), "\(state): Stop Agent… stays")
+            session.isStarted = false
+        }
+        // Not attached, with a matching record: offered.
         let r = rig()
         addLane(r, "a")
-        let session = try XCTUnwrap(r.store.sessions["a"])
-        session.isStarted = true
-        defer { session.isStarted = false }
-        XCTAssertTrue(session.isAttached)
-        XCTAssertNil(r.store.stopAndCloseTarget(for: "a"), "an attached pane with no known session id could show another one")
         setRecord(r, "a", agentID: id)
-        XCTAssertNotNil(r.store.stopAndCloseTarget(for: "a"), "its own record names the same session")
+        XCTAssertNotNil(r.store.stopAndCloseTarget(for: "a"))
+    }
+
+    func testARowAttachedAgainWhileTheStopRunsStaysOpen() async throws {
+        let r = rig()
+        addLane(r, "a")
+        r.box.outcomes[id] = confirmed()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        r.box.gate = gate
+        let session = try XCTUnwrap(r.store.sessions["a"])
+        let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
+        for _ in 0..<5 { await Task.yield() }
+        session.isStarted = true
+        release.yield()
+        await task.value
+        session.isStarted = false
+        noCloseRecord(r, "a")
+        XCTAssertEqual(r.box.reports.count, 1)
+        XCTAssertTrue(r.box.reports.first?.1.contains("changed") == true, r.box.reports.first?.1 ?? "no report")
+        XCTAssertFalse(r.box.reports.first?.1.contains("app kept") == true)
+        XCTAssertNotNil(r.store.stopHolds["a"], "a changed row stays held")
     }
 
     func testAConflictAtAnyStageStopsTheAttemptBeforeOrKeepsTheRowAfter() async throws {
@@ -789,22 +832,229 @@ final class StopAndCloseTests: XCTestCase {
             XCTAssertTrue(r.store.hiddenSessions.isEmpty, "change \(change)")
             XCTAssertTrue(r.store.stopClosedTombstones.isEmpty, "change \(change)")
             XCTAssertEqual(shellCalls, 0)
+            let text = r.box.reports.first?.1 ?? ""
+            if change == 2 {
+                XCTAssertTrue(text.contains("removed by something else"), text)
+            } else {
+                XCTAssertTrue(text.contains("changed while it was being closed"), "change \(change): \(text)")
+            }
+            XCTAssertFalse(text.contains("app kept"), "change \(change): \(text)")
         }
     }
 
     // MARK: Fix 5: the hold survives a restart
 
-    func testTheHoldIsSavedBeforeTheStopAndAFailedSaveSendsNoStop() async throws {
+    func testTheHoldIsSavedBeforeTheStopAndAFailedSaveSendsNoStopAndDoesNotEndTheTerminal() async throws {
         let r = rig()
         addLane(r, "a")
         r.box.outcomes[id] = confirmed()
-        r.store.holdWriter = { _, _, _ in false }
+        var calls = 0
+        // The first save fails; the put-back of the earlier (empty) state works.
+        r.store.holdWriter = { _, _, _, _ in calls += 1; return calls > 1 }
+        let session = try XCTUnwrap(r.store.sessions["a"])
+        session.isStarted = false
         try await runAttempt(r, "a")
         XCTAssertTrue(r.box.runs.isEmpty, "no stop without a saved hold")
         XCTAssertEqual(r.box.reports.count, 1)
         noCloseRecord(r, "a")
-        XCTAssertFalse(try XCTUnwrap(r.store.sessions["a"]).startBlocked, "nothing was sent, so nothing stays held")
+        XCTAssertFalse(session.startBlocked, "nothing was sent and the earlier state was put back, so nothing stays held")
+        XCTAssertTrue(r.store.stopHolds.isEmpty)
         XCTAssertTrue(r.store.stopAndCloseAttempts.isEmpty)
+    }
+
+    func testAFailedSaveWhoseEarlierStateCannotBePutBackKeepsTheRowBlocked() async throws {
+        let r = rig()
+        addLane(r, "a")
+        r.store.holdWriter = { _, _, _, _ in false }
+        try await runAttempt(r, "a")
+        XCTAssertTrue(r.box.runs.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(r.store.sessions["a"]).startBlocked, "the earlier value could not be checked, so it stays blocked")
+        XCTAssertTrue(r.box.reports.first?.1.contains("stays blocked") == true, r.box.reports.first?.1 ?? "no report")
+    }
+
+    func testANewAttemptNeverRemovesAnOlderHold() async throws {
+        let r = rig()
+        addLane(r, "a")
+        r.box.outcomes[id] = outcome(.unknown, "no answer")
+        try await runAttempt(r, "a")
+        let old = try XCTUnwrap(r.store.stopHolds["a"])
+        let session = try XCTUnwrap(r.store.sessions["a"])
+        XCTAssertTrue(session.startBlocked)
+        // Each result that proves no stop was sent, a changed row, a failed save and a failed put-back.
+        for result in [AgentSessionStop.Result.notListedBefore, .ambiguous] {
+            r.box.outcomes[id] = outcome(result)
+            try await runAttempt(r, "a")
+            XCTAssertEqual(r.store.stopHolds["a"], old, "\(result)")
+            XCTAssertTrue(session.startBlocked, "\(result)")
+        }
+        r.store.holdWriter = { _, _, _, _ in false }
+        try await runAttempt(r, "a")
+        XCTAssertEqual(r.store.stopHolds["a"], old)
+        XCTAssertTrue(session.startBlocked, "a failed save leaves the older hold")
+        r.store.holdWriter = AgentLaneStore.saveHolds
+        // Removed between confirming and the stop.
+        let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
+        r.store.lanes.removeAll { $0.id == "a" }
+        await task.value
+        XCTAssertEqual(r.store.stopHolds["a"], old)
+        XCTAssertTrue(r.store.stopAndCloseAttempts.isEmpty, "no old attempt left behind")
+        // A new store made from the same preferences still blocks the row.
+        let later = rig(suite: suites[0])
+        addLane(later, "a", exact: false)
+        XCTAssertTrue(try XCTUnwrap(later.store.sessions["a"]).startBlocked)
+        later.store.open("a", origin: .system)
+        XCTAssertEqual(shellCalls, 0)
+    }
+
+    func testAFreshRowsOwnHoldGoesWhenNoStopWasSent() async throws {
+        for result in [AgentSessionStop.Result.notListedBefore, .ambiguous] {
+            let r = rig()
+            addLane(r, "a")
+            r.box.outcomes[id] = outcome(result)
+            try await runAttempt(r, "a")
+            XCTAssertFalse(try XCTUnwrap(r.store.sessions["a"]).startBlocked, "\(result)")
+            XCTAssertTrue(r.store.stopHolds.isEmpty, "\(result)")
+            let later = rig(suite: suites.last!)
+            addLane(later, "a", exact: false)
+            XCTAssertFalse(try XCTUnwrap(later.store.sessions["a"]).startBlocked, "\(result)")
+        }
+    }
+
+    func testARowReplacedBetweenConfirmingAndTheStopSendsNothingAndKeepsEarlierState() async throws {
+        let r = rig()
+        addLane(r, "a")
+        let original = lane(r, "a")
+        let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
+        r.store.lanes.removeAll { $0.id == "a" }
+        r.store.add(original, open: false, origin: .system)
+        await task.value
+        XCTAssertTrue(r.box.runs.isEmpty, "the new row has no proof")
+        XCTAssertTrue(r.store.stopAndCloseAttempts.isEmpty)
+        XCTAssertFalse(try XCTUnwrap(r.store.sessions["a"]).startBlocked, "it was not held before")
+    }
+
+    func testTheDefaultSaveReadsTheNamedDomainBackAndNothingElse() {
+        let suite = "agentsmate-stop-close-writer-\(UUID().uuidString)"
+        suites.append(suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        XCTAssertTrue(AgentLaneStore.saveHolds(["a": "x"], defaults: defaults, key: "holds", domain: suite))
+        XCTAssertFalse(AgentLaneStore.saveHolds(["a": "x"], defaults: defaults, key: "holds", domain: "unrelated-\(UUID().uuidString)"),
+                       "a read of another domain does not give the value back")
+        XCTAssertFalse(AgentLaneStore.saveHolds(["a": "x"], defaults: defaults, key: "holds", domain: nil))
+        XCTAssertTrue(AgentLaneStore.saveHolds([:], defaults: defaults, key: "holds", domain: suite))
+    }
+
+    func testAHoldThatCannotBeRemovedStaysBlockedNowAndAfterARestart() async throws {
+        let r = rig()
+        addLane(r, "a")
+        r.box.outcomes[id] = outcome(.unknown, "no answer")
+        try await runAttempt(r, "a")
+        let session = try XCTUnwrap(r.store.sessions["a"])
+        r.store.holdWriter = { _, _, _, _ in false }
+        r.store.perform(.open, on: session, openWindow: nil)
+        XCTAssertTrue(session.startBlocked)
+        XCTAssertFalse(session.isStarted)
+        XCTAssertNotNil(r.store.stopHolds["a"])
+        XCTAssertTrue(session.renameNotice?.contains("stays blocked") == true, session.renameNotice ?? "silent")
+        let later = rig(suite: suites[0])
+        addLane(later, "a", exact: false)
+        XCTAssertTrue(try XCTUnwrap(later.store.sessions["a"]).startBlocked)
+        XCTAssertEqual(shellCalls, 0)
+    }
+
+    func testARowRemovedAndAddedAgainDuringAnyResultStaysHeldAndIsNotClosed() async throws {
+        for result in [confirmed(), outcome(.unknown, "no answer")] {
+            let startsBefore = shellCalls
+            let r = rig()
+            addLane(r, "a")
+            let original = lane(r, "a")
+            r.box.outcomes[id] = result
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            r.box.gate = gate
+            let task = try XCTUnwrap(r.store.confirmStopAndClose(try pending(r, "a")))
+            for _ in 0..<5 { await Task.yield() }
+            r.store.lanes.removeAll { $0.id == "a" }
+            r.store.add(original, open: false, origin: .system)
+            release.yield()
+            await task.value
+            XCTAssertTrue(r.store.lanes.contains { $0.id == "a" }, "the new row is not closed by the old attempt")
+            XCTAssertNil(r.sync.pendingClosed["a"])
+            XCTAssertNotNil(r.store.stopHolds["a"])
+            let session = try XCTUnwrap(r.store.sessions["a"])
+            XCTAssertTrue(session.startBlocked)
+            r.store.open("a", origin: .system)
+            r.store.attachInBackground("a")
+            XCTAssertEqual(shellCalls, startsBefore)
+            // Open from the row's menu is how it is lifted.
+            r.store.perform(.open, on: session, openWindow: nil)
+            XCTAssertFalse(session.startBlocked)
+        }
+    }
+
+    // MARK: Fix 2: sources that load later
+
+    private func withBindings(_ state: Int) -> Rig {
+        let r = rig()
+        addLane(r, "a")
+        var hostSessions = HostSessionsConfiguration(bindingsCommand: "/usr/bin/false", ssh: "/usr/bin/false")
+        hostSessions.claude = root.appendingPathComponent("no-claude").path
+        r.store.configuration.hostSessions = hostSessions
+        switch state {
+        case 1: r.store.bindingsFailing = [""]; r.store.knownBindings[""] = [:]
+        case 2: r.store.knownBindings[""] = [:]
+        case 3: r.store.knownBindings[""] = [hostSessions.bindingKey(lane(r, "a")): id]
+        case 4: r.store.knownBindings[""] = [hostSessions.bindingKey(lane(r, "a")): "bbbb2222"]
+        default: break
+        }
+        return r
+    }
+
+    func testBindingsThatAreNotLoadedOrFailedAreNotAgreement() {
+        XCTAssertNil(withBindings(0).store.stopAndCloseTarget(for: "a"), "never read")
+        XCTAssertNil(withBindings(1).store.stopAndCloseTarget(for: "a"), "the latest read failed")
+        XCTAssertNotNil(withBindings(2).store.stopAndCloseTarget(for: "a"), "read, and no binding for the row")
+        XCTAssertNotNil(withBindings(3).store.stopAndCloseTarget(for: "a"), "read, and it names the same session")
+        XCTAssertNil(withBindings(4).store.stopAndCloseTarget(for: "a"), "read, and it names another session")
+        let notUsed = rig()
+        addLane(notUsed, "a")
+        XCTAssertNotNil(notUsed.store.stopAndCloseTarget(for: "a"), "an app with no bindings is not blocked by them")
+    }
+
+    func testALedgerThatHasNotBeenReadOrIsEmptyIsNotAgreement() {
+        func ledgerRig(sweepDone: Bool, jobs: Bool, configured: Bool = true) -> Rig {
+            let r = rig()
+            addLane(r, "a")
+            if configured {
+                r.store.configuration.sessionLedger = SessionLedgerSource(folderPatterns: [root.appendingPathComponent("made-up-ledger").path], jobsFolder: nil)
+            }
+            r.store.firstSweepFinished = sweepDone
+            if jobs { r.store.ledger.jobs["zzzz9999"] = SessionLedger.Job(short: "zzzz9999") }
+            return r
+        }
+        XCTAssertNil(ledgerRig(sweepDone: false, jobs: false).store.stopAndCloseTarget(for: "a"), "not read yet")
+        XCTAssertNil(ledgerRig(sweepDone: true, jobs: false).store.stopAndCloseTarget(for: "a"), "an empty read cannot be told from a failed one")
+        XCTAssertNotNil(ledgerRig(sweepDone: true, jobs: true).store.stopAndCloseTarget(for: "a"), "read, with jobs, and none of them this row's")
+        XCTAssertNotNil(ledgerRig(sweepDone: false, jobs: false, configured: false).store.stopAndCloseTarget(for: "a"), "an app with no ledger is not blocked")
+    }
+
+    func testARowOnAnotherMacNeedsThatMacsListingAndItsLedgerWhenOneIsUsed() {
+        let r = rig()
+        addLane(r, "a", host: "other-mac")
+        XCTAssertNil(r.store.stopAndCloseTarget(for: "a"))
+        r.store.unknownHosts = ["other-mac"]
+        r.store.hostListings["other-mac"] = HostSessionListing()
+        XCTAssertNil(r.store.stopAndCloseTarget(for: "a"), "that Mac did not answer")
+        r.store.unknownHosts = []
+        XCTAssertNotNil(r.store.stopAndCloseTarget(for: "a"))
+        r.store.configuration.sessionLedger = SessionLedgerSource(folderPatterns: [root.appendingPathComponent("made-up-ledger").path], jobsFolder: nil)
+        r.store.firstSweepFinished = true
+        XCTAssertNil(r.store.stopAndCloseTarget(for: "a"), "no ledger from that Mac")
+        r.store.hostLedgers["other-mac"] = SessionLedger()
+        XCTAssertNil(r.store.stopAndCloseTarget(for: "a"), "an empty ledger from that Mac")
+        var ledger = SessionLedger()
+        ledger.jobs["zzzz9999"] = SessionLedger.Job(short: "zzzz9999")
+        r.store.hostLedgers["other-mac"] = ledger
+        XCTAssertNotNil(r.store.stopAndCloseTarget(for: "a"))
     }
 
     func testAStoreMadeFromTheSamePreferencesDuringOrAfterTheStopStartsNothing() async throws {

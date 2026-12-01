@@ -16,7 +16,7 @@ public final class AgentLaneStore: ObservableObject {
         /// just before the stop runs, so keep it quick and free of side effects. **Return false for every lane the app
         /// protects**, and for any lane whose ``AgentLaneStore/willCloseLane`` would keep the row: it is not
         /// called to decide this. Only closable Claude background rows whose session id this app recorded itself
-        /// are ever eligible, whatever this returns.
+        /// are ever eligible, whatever this returns, and only while no terminal is attached to the row.
         public var offersStopAndClose: ((AgentLane) -> Bool)?
         /// `TERM_PROGRAM` for every lane.
         public var termProgram: String
@@ -564,7 +564,10 @@ public final class AgentLaneStore: ObservableObject {
     private var usageSubscription: AnyCancellable?
 
     public init(configuration: Configuration, backends: [any LaneBackend],
-                statusFeed: LaneStatusFeed? = LaneStatusFeed(), defaults: UserDefaults = .standard) {
+                statusFeed: LaneStatusFeed? = LaneStatusFeed(), defaults: UserDefaults = .standard,
+                preferencesDomain: String? = nil) {
+        // Holds are read back from the domain they were written to; a suite's name must be given for a suite.
+        self.preferencesDomain = preferencesDomain ?? (defaults === UserDefaults.standard ? Bundle.main.bundleIdentifier : nil)
         // A live test of open lanes is asked for by a launch argument, for this launch only; without it this does nothing.
         OpenLaneSync.applyLaunchArguments()
         self.configuration = configuration
@@ -1717,7 +1720,7 @@ public final class AgentLaneStore: ObservableObject {
     var openLaneKeyResolutions = 0
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
-    @Published private(set) var firstSweepFinished = false
+    @Published var firstSweepFinished = false
     /// The shortest wait between sweeps the status feed asks for.
     static let liveSweepSpacing: TimeInterval = 20
 
@@ -1743,7 +1746,7 @@ public final class AgentLaneStore: ObservableObject {
     /// session is the row's own and never also a found row.
     var ownedSessionIDs: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// What the ledger files said at the last sweep (``Configuration/sessionLedger``).
-    private(set) var ledger = SessionLedger()
+    var ledger = SessionLedger()
     /// The live Claude session each row owns by the ledger, by short id: the
     /// row's own file first, then the file for its session name, then the
     /// one live session started for its lane name. Only sessions the status
@@ -1751,9 +1754,9 @@ public final class AgentLaneStore: ObservableObject {
     /// id is stale keeps what it has.
     var ledgerSessions: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// What each other Mac's ledger files and job records said at its last answer.
-    private(set) var hostLedgers: [String: SessionLedger] = [:]
+    var hostLedgers: [String: SessionLedger] = [:]
     /// The hosts whose latest answer could not say which lanes are bound.
-    private(set) var bindingsFailing: Set<String> = []
+    var bindingsFailing: Set<String> = []
     /// The session the person merged each row into (Merge Into), by short
     /// id. It outranks the bindings and the ledger.
     var mergedSessions: [AgentLane.ID: String] = [:]
@@ -1773,10 +1776,21 @@ public final class AgentLaneStore: ObservableObject {
     /// aimed at, kept in this store's own preferences so a restart does not start them.
     var stopHolds: [AgentLane.ID: String] = [:]
     /// Saves the holds and reads them back; false when they were not saved. Replaced by tests.
-    var holdWriter: ([String: String], UserDefaults, String) -> Bool = { holds, defaults, key in
+    var holdWriter: ([String: String], UserDefaults, String, String?) -> Bool = AgentLaneStore.saveHolds
+
+    /// Save the holds in `defaults`, flush them, and read them again from the persistent domain named `domain`, which
+    /// must be the domain `defaults` writes to (the bundle's for `.standard`, the suite's for a suite). False when the
+    /// domain is not known, the flush failed, or the second read does not give back exactly `holds`. This is a flush to
+    /// the preferences system's own storage, not a promise about a sudden power loss.
+    static func saveHolds(_ holds: [String: String], defaults: UserDefaults, key: String, domain: String?) -> Bool {
+        guard let domain, !domain.isEmpty else { return false }
         defaults.set(holds, forKey: key)
-        return (defaults.dictionary(forKey: key) as? [String: String]) == holds
+        guard defaults.synchronize() else { return false }
+        let saved = defaults.persistentDomain(forName: domain)?[key] as? [String: String]
+        return (saved ?? [:]) == holds && (!holds.isEmpty || defaults.persistentDomain(forName: domain) != nil)
     }
+    /// The persistent domain `defaults` writes to, for reading the holds back; nil when it is not known.
+    let preferencesDomain: String?
     /// Runs the stop. Replaced by tests; the app runs ``AgentSessionStop``.
     var stopRunner: @Sendable (AgentSessionStop.Target, String?, String) async -> AgentSessionStop.Outcome = { target, host, claude in
         await AgentSessionStop.run(target, host: host, claude: claude, requiresUnique: true)
@@ -2567,9 +2581,9 @@ public final class AgentLaneStore: ObservableObject {
     // MARK: Lane hosts
 
     /// What each lane host had running when asked at launch, by host name.
-    @Published public private(set) var hostListings: [String: HostSessionListing] = [:]
+    @Published public internal(set) var hostListings: [String: HostSessionListing] = [:]
     /// Lane hosts that did not answer: their sessions are unknown, not gone.
-    @Published public private(set) var unknownHosts: Set<String> = []
+    @Published public internal(set) var unknownHosts: Set<String> = []
     /// The lane launch shows, waiting for its host to answer so its session
     /// can be attached. Cleared when anything else opens a lane.
     @Published private(set) var launchAttachPending: AgentLane.ID?
@@ -2584,7 +2598,7 @@ public final class AgentLaneStore: ObservableObject {
     /// True from the first ask until every host asked has answered or timed
     /// out once. Until then a sweep adds no found rows, so a session a lane
     /// turns out to own is never shown apart and then taken away.
-    private(set) var awaitingFirstBindings = false
+    var awaitingFirstBindings = false
     private var lastHostAsk = Date.distantPast
     /// The shortest wait between asks after the first, so a busy status
     /// feed does not run the listing on every host each sweep.
@@ -4292,31 +4306,43 @@ public final class AgentLaneStore: ObservableObject {
         var onRemoved: (() -> Void)?
     }
 
-    /// ``close(_:origin:)``. Returns whether the row was removed.
+    /// What ``performClose(_:origin:options:)`` did.
+    enum CloseResult: Equatable {
+        /// The row was removed.
+        case removed
+        /// The app's ``willCloseLane`` chose to keep the row (or the row cannot be closed): its terminal is ended.
+        case keptByApp
+        /// Stop and Close only: the row, its session or its proof changed while it was being closed, so nothing was removed.
+        case changed
+        /// There was no such row.
+        case notFound
+    }
+
+    /// ``close(_:origin:)``.
     @discardableResult
-    func performClose(_ id: AgentLane.ID, origin: LaneChangeOrigin, options: CloseOptions = CloseOptions()) -> Bool {
+    func performClose(_ id: AgentLane.ID, origin: LaneChangeOrigin, options: CloseOptions = CloseOptions()) -> CloseResult {
         automaticViewOperations.removeValue(forKey: id)
         let deferred = options.verify != nil
         if origin == .person, !deferred { openLaneCoordinator?.personClosed(id) }
-        if detachedIDs.contains(id) { closeFound(id); return true }
-        guard var index = lanes.firstIndex(where: { $0.id == id }) else { return false }
+        if detachedIDs.contains(id) { closeFound(id); return .removed }
+        guard var index = lanes.firstIndex(where: { $0.id == id }) else { return .notFound }
         guard lanes[index].isClosable else {
             sessions[id]?.detach()
-            return false
+            return .keptByApp
         }
         let before = lanes[index]
         let sessionBefore = sessions[id]
         let decision = willCloseLane?(lanes[index], sessions[id]?.isAttached == true) ?? .remove
         if deferred {
             // The callback may have closed, replaced or changed the row: it is closed only if it is still this row.
-            guard let now = lanes.firstIndex(where: { $0.id == id }), lanes[now] == before, sessions[id] === sessionBefore,
-                  options.verify?() == true else { return false }
+            guard let now = lanes.firstIndex(where: { $0.id == id }) else { return .notFound }
+            guard lanes[now] == before, sessions[id] === sessionBefore, options.verify?() == true else { return .changed }
             index = now
             if decision == .keepRow {
                 // The app keeps the row: its terminal stays ended, nothing is recreated, and nothing is recorded.
                 sessions[id]?.detach()
                 didCloseLane?(before, .keepRow)
-                return false
+                return .keptByApp
             }
             if origin == .person { openLaneCoordinator?.personClosed(id) }
         } else if decision == .keepRow {
@@ -4326,7 +4352,7 @@ public final class AgentLaneStore: ObservableObject {
             makeSession(for: lanes[index])
             apply(statusFeed?.records ?? [])
             didCloseLane?(lanes[index], .keepRow)
-            return false
+            return .keptByApp
         }
         let closed = lanes[index]
         retireVariant(of: closed)
@@ -4350,7 +4376,7 @@ public final class AgentLaneStore: ObservableObject {
             selectedID = neighbour?.id == splitID ? lanes.first { $0.id != splitID }?.id : neighbour?.id
             selected?.wantsFocus = true
         }
-        return true
+        return .removed
     }
 
     public func cycle(by offset: Int) {
