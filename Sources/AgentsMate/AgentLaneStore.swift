@@ -1782,7 +1782,7 @@ public final class AgentLaneStore: ObservableObject {
     /// must be the domain `defaults` writes to (the bundle's for `.standard`, the suite's for a suite). False when the
     /// domain is not known, the flush failed, or the second read does not give back exactly `holds`. This is a flush to
     /// the preferences system's own storage, not a promise about a sudden power loss.
-    static func saveHolds(_ holds: [String: String], defaults: UserDefaults, key: String, domain: String?) -> Bool {
+    nonisolated static func saveHolds(_ holds: [String: String], defaults: UserDefaults, key: String, domain: String?) -> Bool {
         guard let domain, !domain.isEmpty else { return false }
         defaults.set(holds, forKey: key)
         guard defaults.synchronize() else { return false }

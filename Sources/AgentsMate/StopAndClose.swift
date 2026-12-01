@@ -202,8 +202,9 @@ extension AgentLaneStore {
         var next = stopHolds
         next[id] = Self.exactRecord(hostKey: attempt.hostKey, id: attempt.agentID)
         guard holdWriter(next, defaults, keys.stopHolds, preferencesDomain) else {
-            abortBeforeStop(attempt, title: title, rewrite: true,
-                            message: "The app could not save that this row is being stopped, so it did not send the stop and did not end the terminal. The row stays and nothing was started.")
+            abortBeforeStop(attempt, title: title,
+                            message: "The app could not save that this row is being stopped, so it did not send the stop and did not end the terminal. The row stays and nothing was started.",
+                            rewrite: true)
             return nil
         }
         stopHolds = next
