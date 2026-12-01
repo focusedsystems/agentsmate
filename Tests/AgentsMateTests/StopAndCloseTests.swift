@@ -485,11 +485,12 @@ final class StopAndCloseTests: XCTestCase {
 
     func testAnOldCachedListDoesNotBringTheRowOrAGhostBackAndARealRunningSessionIsFoundAgain() async throws {
         let r = rig(finds: true)
-        // An earlier plain Close of a row on this id hid it; that must not hide it now.
-        addLane(r, "old")
+        addLane(r, "a")
+        // A plain Close of another row on this id hid it; that must not hide it now.
+        addLane(r, "old", exact: false)
         r.store.close("old", origin: .person)
         XCTAssertFalse(r.store.hiddenSessions.isEmpty)
-        addLane(r, "a")
+        XCTAssertNotNil(r.store.stopAndCloseTarget(for: "a"))
         let session = DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Row a", directory: dir.path,
                                         sessionID: "7c4cc4bb-0000-4000-8000-000000000001", agentID: id)
         let found = DetachedSessions.Found(backendID: "bg", session: session)
