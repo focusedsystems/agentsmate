@@ -205,6 +205,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { scaleHint = nil }
         hideScroller()
         applyColorScheme()
     }
@@ -518,7 +519,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// The scale is only read here. A terminal that moves to a display of
     /// another scale keeps its size until the next call, such as a text size
     /// change, or until a new terminal is made for the lane; the box
-    /// characters can drift again in between.
+    /// characters can drift again in between. Before a view has a window the
+    /// scale is a guess, see ``fontScale``.
     public func setLaneFont(_ requested: NSFont) {
         let newFont = CellWidthSnap.snapped(requested, scale: fontScale)
         guard !newFont.isEqual(font) else { return }
@@ -528,14 +530,25 @@ open class AgentTerminalView: LocalProcessTerminalView {
     }
 
     /// The scale of the display the terminal is on: its window's, else the
-    /// one it replaces, else the window being used, else the main screen's.
+    /// one it replaces, else the key or main window's, else the main
+    /// screen's, else 1. A value that is not a usable scale is passed over.
+    /// Before the view is in a window this is a guess: the terminal may start
+    /// on a display of another scale, and then keeps this size until the text
+    /// size changes or the terminal is made again.
+    var fontScale: CGFloat {
+        for scale in [window?.backingScaleFactor, scaleHint, Self.fallbackScale()] {
+            if let scale, CellWidthSnap.scaleRange.contains(scale) { return scale }
+        }
+        return 1
+    }
+
+    /// The scale of the view this one replaces, for use until it has a window.
     var scaleHint: CGFloat?
     static var fallbackScale: @MainActor () -> CGFloat = {
         let app: NSApplication? = NSApp
         return app?.keyWindow?.backingScaleFactor ?? app?.mainWindow?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 1
     }
-    var fontScale: CGFloat { window?.backingScaleFactor ?? scaleHint ?? Self.fallbackScale() }
 
     /// Whether a frame of `newSize` gives the columns and rows the terminal
     /// already has, with room to spare either side, so that the resize is a
@@ -569,22 +582,11 @@ open class AgentTerminalView: LocalProcessTerminalView {
     public override init(frame: NSRect) {
         super.init(frame: frame)
         routeSwiftTermLinks()
-        drawsBlocksAcrossPixels()
     }
 
     public required init?(coder: NSCoder) {
         super.init(coder: coder)
         routeSwiftTermLinks()
-        drawsBlocksAcrossPixels()
-    }
-
-    /// SwiftTerm snaps a shaded block outward to whole pixels unless this is
-    /// on, so a cell edge a hair past a pixel boundary makes two neighbours
-    /// overlap by a pixel, and the overlap shows as a stripe. A cell that is
-    /// a whole number of pixels wide has its edges on the boundaries, where
-    /// this draws exactly what the snapping would.
-    private func drawsBlocksAcrossPixels() {
-        antiAliasCustomBlockGlyphs = true
     }
 
     /// The link at a visible cell: the cell's OSC 8 hyperlink, else a plain

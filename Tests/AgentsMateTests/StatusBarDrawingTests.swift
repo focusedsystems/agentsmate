@@ -40,7 +40,7 @@ final class ResizeCounter: TerminalViewDelegate, @unchecked Sendable {
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
 }
 
-private var fractional: NSFont { .monospacedSystemFont(ofSize: 12.5, weight: .regular) }
+private var fractional: NSFont { .monospacedSystemFont(ofSize: 15, weight: .regular) }
 private var mono13: NSFont { .monospacedSystemFont(ofSize: 13, weight: .regular) }
 
 private func width(_ font: NSFont) -> CGFloat { CellWidthSnap.cellWidth(of: font) }
@@ -59,20 +59,16 @@ final class CellWidthSnapTests: XCTestCase {
     private let sizes: [CGFloat] = [8, 9.5, 11, 12, 13, 13.37, 14, 18, 24, 36]
     private let scales: [CGFloat] = [1, 1.5, 2]
 
-    private func check(_ font: NSFont, scale: CGFloat, _ label: String, mustAdjust: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+    /// The rule: the requested font, or one within 4% whose cell is a whole
+    /// number of pixels with every edge exact.
+    private func check(_ font: NSFont, scale: CGFloat, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
         let before = font.pointSize
         let result = CellWidthSnap.snapped(font, scale: scale)
         XCTAssertEqual(font.pointSize, before, "the requested font is not changed: \(label)", file: file, line: line)
-        let pixels = width(font) * scale
-        let nearest = max(1, pixels.rounded())
-        let change = abs(nearest - pixels) / pixels
-        if wholePixels(font, scale: scale) {
-            XCTAssertTrue(result.isEqual(font), "already whole: \(label)", file: file, line: line)
-        } else if mustAdjust, change <= 0.035 {
-            XCTAssertFalse(result.isEqual(font), "should be adjusted: \(label), \(pixels) px", file: file, line: line)
-        }
         if !result.isEqual(font) {
-            XCTAssertTrue(wholePixels(result, scale: scale), "whole pixels: \(label): \(width(result) * scale)", file: file, line: line)
+            let measured = width(result)
+            XCTAssertTrue(CellWidthSnap.edgesAreExact(width: measured, scale: scale, pixels: (measured * scale).rounded()),
+                          "exact edges: \(label): \(measured * scale)", file: file, line: line)
             XCTAssertLessThanOrEqual(abs(result.pointSize / before - 1), 0.04 + 1e-9, "within 4%: \(label)", file: file, line: line)
             XCTAssertGreaterThanOrEqual(result.pointSize, 1, label, file: file, line: line)
         }
@@ -82,10 +78,24 @@ final class CellWidthSnapTests: XCTestCase {
     func testSystemMonospacedFontAtSeveralSizesAndScales() {
         for size in sizes {
             for scale in scales {
-                check(.monospacedSystemFont(ofSize: size, weight: .regular), scale: scale, "system \(size) at \(scale)", mustAdjust: scale != 1.5)
+                check(.monospacedSystemFont(ofSize: size, weight: .regular), scale: scale, "system \(size) at \(scale)")
                 check(.monospacedSystemFont(ofSize: size, weight: .bold), scale: scale, "system bold \(size) at \(scale)")
             }
         }
+    }
+
+    func testEverySizeFromEightToThirtySixIsKeptOrMadeExact() {
+        var kept = 0, snapped = 0
+        var size: CGFloat = 8
+        while size <= 36 {
+            for scale: CGFloat in [1, 2] {
+                let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                check(font, scale: scale, "system \(size) at \(scale)")
+                if CellWidthSnap.snapped(font, scale: scale).isEqual(font) { kept += 1 } else { snapped += 1 }
+            }
+            size += 0.5
+        }
+        XCTAssertGreaterThan(snapped, kept, "most sizes can be made exact: \(snapped) adjusted, \(kept) kept")
     }
 
     func testTheDefaultSizeIsAdjustedAtBothScales() {
@@ -171,6 +181,7 @@ final class LaneFontRouteTests: XCTestCase {
                 XCTAssertEqual(requested.pointSize, size)
                 let expected = CellWidthSnap.snapped(requested, scale: scale)
                 XCTAssertTrue(view.font.isEqual(expected), "\(size) at \(scale)")
+                XCTAssertFalse(view.antiAliasCustomBlockGlyphs, "block characters keep SwiftTerm's pixel alignment")
                 XCTAssertLessThanOrEqual(abs(view.font.pointSize / size - 1), 0.04 + 1e-9)
             }
         }
@@ -193,10 +204,24 @@ final class LaneFontRouteTests: XCTestCase {
         hinted.setLaneFont(requested)
         XCTAssertTrue(hinted.font.isEqual(at2), "no window: the replaced view's scale")
 
-        let inWindow = makeView(in: window(2))
+        let inWindow = makeView(in: nil)
         inWindow.scaleHint = 1
+        window(2).contentView!.addSubview(inWindow)
+        XCTAssertEqual(inWindow.fontScale, 2, "a window beats the hint")
         inWindow.setLaneFont(requested)
         XCTAssertTrue(inWindow.font.isEqual(at2), "a window beats the hint")
+        XCTAssertNil(inWindow.scaleHint, "the hint is dropped once the view has a window")
+
+        for invalid: CGFloat in [0, -2, .nan, .infinity, 0.1, 50] {
+            let view = makeView(in: nil)
+            view.scaleHint = invalid
+            XCTAssertEqual(view.fontScale, 1, "an unusable hint \(invalid) is passed over")
+        }
+        AgentTerminalView.fallbackScale = { .nan }
+        let none = makeView(in: nil)
+        XCTAssertEqual(none.fontScale, 1, "with nothing usable the scale is 1")
+        none.scaleHint = 2
+        XCTAssertEqual(none.fontScale, 2)
     }
 
     func testAFontThatIsAlreadySetIsNotSetAgain() {
@@ -271,7 +296,7 @@ final class LaneFontRouteTests: XCTestCase {
             view.setLaneFont(font)
         }
         XCTAssertTrue(view.font.isEqual(CellWidthSnap.snapped(font, scale: 2)))
-        XCTAssertEqual(font.pointSize, 12.5)
+        XCTAssertEqual(font.pointSize, 15)
     }
 
     func testAFreshViewGetsItsFontBeforeAnyProgramStarts() throws {
@@ -294,6 +319,7 @@ final class LaneFontRouteTests: XCTestCase {
 final class StatusBarDrawingTests: XCTestCase {
     private let columns = 130
     private var windows: [ScaledWindow] = []
+    private var blockQualityForcesAntiAlias = false
 
     override func tearDown() {
         windows.forEach { $0.close() }
@@ -398,8 +424,8 @@ final class StatusBarDrawingTests: XCTestCase {
 
     private let fonts: [(String, NSFont)] = [
         ("system 13", .monospacedSystemFont(ofSize: 13, weight: .regular)),
+        ("system 15", .monospacedSystemFont(ofSize: 15, weight: .regular)),
         ("system 16", .monospacedSystemFont(ofSize: 16, weight: .regular)),
-        ("system 12.5", .monospacedSystemFont(ofSize: 12.5, weight: .regular)),
     ]
 
     // MARK: Cell data
@@ -495,18 +521,6 @@ final class StatusBarDrawingTests: XCTestCase {
         }
     }
 
-    /// Where the closest whole width is one the font's width cannot hit to the
-    /// last bit (15 pixels here), an edge can land a hair past a pixel boundary.
-    func testShadedBlocksAreEvenWhereTheWidthCannotBeExact() {
-        for (size, scale) in [(CGFloat(12), CGFloat(2)), (24, 1)] {
-            let rig = makeRig(font: .monospacedSystemFont(ofSize: size, weight: .regular), scale: scale)
-            rig.view.feed(text: at(20, String(repeating: "\u{2591}", count: 12)) + at(33, String(repeating: "\u{2593}", count: 12)))
-            let rep = render(rig)
-            assertEven(rep, rig, columns: 20...31, "light shade, \(size) pt")
-            assertEven(rep, rig, columns: 33...44, "dark shade, \(size) pt")
-        }
-    }
-
     func testPaceMarkerInTheMiddleOfABarLeavesNoGapOrStripe() {
         for scale: CGFloat in [1, 2] {
             for (name, font) in fonts {
@@ -542,6 +556,126 @@ final class StatusBarDrawingTests: XCTestCase {
             let range = (cell(100, rig).lowerBound - rig.cell)...(cell(100, rig).upperBound + rig.cell)
             assertInside(extent(rep, rig, within: range) { self.red($0) > 0.3 }, cell(100, rig), rig, "separator after wide text, scale \(scale)")
         }
+    }
+
+    // MARK: Full and partial blocks compared with SwiftTerm on its own
+
+    private typealias Part = (x0: Int, x1: Int, y0: Int, y1: Int, alpha: Double)
+
+    /// SwiftTerm's rectangles, in eighths of a cell from the top left, for the
+    /// block characters used below.
+    private static let blockParts: [Character: [Part]] = {
+        let ul: Part = (0, 4, 0, 4, 1), ur: Part = (4, 8, 0, 4, 1), ll: Part = (0, 4, 4, 8, 1), lr: Part = (4, 8, 4, 8, 1)
+        var map: [Character: [Part]] = [
+            "\u{259B}": [ul, ur, ll], "\u{259C}": [ul, ur, lr], "\u{2599}": [ul, ll, lr], "\u{259E}": [ur, ll], "\u{259A}": [ul, lr],
+            "\u{258C}": [(0, 4, 0, 8, 1)], "\u{2590}": [(4, 8, 0, 8, 1)], "\u{2594}": [(0, 8, 0, 1, 1)], "\u{2584}": [(0, 8, 4, 8, 1)],
+            "\u{2588}": [(0, 8, 0, 8, 1)], "\u{2591}": [(0, 8, 0, 8, 0.25)], "\u{2592}": [(0, 8, 0, 8, 0.5)], "\u{2593}": [(0, 8, 0, 8, 0.75)],
+        ]
+        for (i, scalar) in (0x2581...0x2587).enumerated() { map[Character(UnicodeScalar(scalar)!)] = [(0, 8, 7 - i, 8, 1)] }
+        return map
+    }()
+
+    private let blockRows = [
+        "\u{259B}\u{259C}\u{2599}\u{259E}\u{259A}\u{258C}\u{2590}\u{2594}\u{2584}\u{2588}",
+        "\u{2594}\u{2584}\u{258C}\u{2590}\u{2588}\u{259B}\u{259C}\u{2599}\u{259E}\u{259A}",
+        "\u{2591}\u{2592}\u{2593}\u{2588}\u{2593}\u{2592}\u{2591}\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588}",
+        "\u{2584}\u{2594}\u{2584}\u{2594}\u{2588}\u{2588}\u{2588}\u{2584}\u{2594}",
+    ]
+
+    private struct BlockQuality { var holes = 0, bleeds = 0, meanError = 0.0 }
+
+    /// Draws the block rows and compares each pixel inside a cell with the
+    /// coverage its characters ought to give. A hole is a pixel that should be
+    /// solid and is not; a bleed is one that should be empty and is not.
+    private func blockQuality(font: NSFont, scale: CGFloat, adjusted: Bool) -> BlockQuality {
+        let window = ScaledWindow(scale: scale)
+        windows.append(window)
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        window.contentView!.addSubview(view)
+        if adjusted { view.setLaneFont(font) } else { view.font = font }
+        if blockQualityForcesAntiAlias { view.antiAliasCustomBlockGlyphs = true }
+        let rig = Rig(view: view, scale: scale)
+        view.setFrameSize(NSSize(width: rig.cell * 40 + 1, height: rig.rowHeight * 4))
+        for (index, row) in blockRows.enumerated() { view.feed(text: "\u{1B}[\(index + 1);6H\u{1B}[38;2;255;0;0m" + row) }
+        let rep = render(rig)
+        let background = pixel(rep, rep.pixelsWide - 2, rep.pixelsHigh - 2)
+        func away(_ p: Pixel) -> CGFloat { abs(p.r - background.r) + abs(p.g - background.g) + abs(p.b - background.b) }
+        let solid = away(Pixel(r: 1, g: 0, b: 0))
+        let cellWidth = rig.cell * scale, cellHeight = rig.rowHeight * scale
+        var quality = BlockQuality(), counted = 0.0
+        for (row, text) in blockRows.enumerated() {
+            for (offset, glyph) in text.enumerated() {
+                let column = 5 + offset
+                let parts = Self.blockParts[glyph] ?? []
+                for y in Int((CGFloat(row) * cellHeight).rounded(.up)) + 1 ..< Int((CGFloat(row + 1) * cellHeight).rounded(.down)) - 1 {
+                    for x in Int((CGFloat(column) * cellWidth).rounded(.up)) + 1 ..< Int((CGFloat(column + 1) * cellWidth).rounded(.down)) - 1 {
+                        var ideal = 0.0
+                        for part in parts {
+                            let left = CGFloat(column) * cellWidth + CGFloat(part.x0) * cellWidth / 8
+                            let right = CGFloat(column) * cellWidth + CGFloat(part.x1) * cellWidth / 8
+                            let top = CGFloat(row) * cellHeight + CGFloat(part.y0) * cellHeight / 8
+                            let bottom = CGFloat(row) * cellHeight + CGFloat(part.y1) * cellHeight / 8
+                            let across = max(0, min(CGFloat(x + 1), right) - max(CGFloat(x), left))
+                            let down = max(0, min(CGFloat(y + 1), bottom) - max(CGFloat(y), top))
+                            ideal += Double(across * down) * part.alpha
+                        }
+                        ideal = min(1, ideal)
+                        let actual = Double(away(pixel(rep, x, y)) / solid)
+                        if ideal >= 0.999 && actual < 0.95 { quality.holes += 1 }
+                        if ideal <= 0.001 && actual > 0.05 { quality.bleeds += 1 }
+                        quality.meanError += abs(actual - ideal)
+                        counted += 1
+                    }
+                }
+            }
+        }
+        quality.meanError /= max(counted, 1)
+        return quality
+    }
+
+    func testFullAndPartialBlocksAreNoWorseThanSwiftTermOnItsOwn() {
+        var exactCases = 0
+        let fonts: [(String, NSFont)] = [9, 10, 11, 12, 13, 14, 15, 16, 20].map { ("system \($0)", .monospacedSystemFont(ofSize: $0, weight: .regular)) }
+            + [("Menlo 6.2, a size that stays as asked", NSFont(name: "Menlo", size: 6.2)!), ("Menlo 13", NSFont(name: "Menlo", size: 13)!)]
+        for scale: CGFloat in [1, 2] {
+            for (name, font) in fonts {
+                let before = blockQuality(font: font, scale: scale, adjusted: false)
+                let after = blockQuality(font: font, scale: scale, adjusted: true)
+                let label = "\(name) at \(scale): before \(before), after \(after)"
+                XCTAssertLessThanOrEqual(after.holes, before.holes, label)
+                XCTAssertLessThanOrEqual(after.bleeds, before.bleeds, label)
+                XCTAssertLessThanOrEqual(after.meanError, before.meanError + 1e-6, label)
+                if !CellWidthSnap.snapped(font, scale: scale).isEqual(font) {
+                    exactCases += 1
+                    XCTAssertEqual(after.holes, 0, label)
+                    XCTAssertEqual(after.bleeds, 0, label)
+                }
+            }
+        }
+        XCTAssertGreaterThan(exactCases, 10, "most of these sizes are adjusted")
+    }
+
+    func testAntiAliasingIsLeftOffBecauseItLeavesSeamsInPartialBlocks() {
+        for scale: CGFloat in [1, 2] {
+            for size: CGFloat in [11, 13, 15] {
+                let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                XCTAssertFalse(makeRig(font: font, scale: scale).view.antiAliasCustomBlockGlyphs)
+            }
+        }
+        // Where an edge of a quadrant falls inside a pixel, two anti-aliased
+        // parts of one character leave a fainter line between them.
+        let odd = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+        let off = blockQuality(font: odd, scale: 1, adjusted: true)
+        XCTAssertEqual(off.holes, 0)
+        let smoothed = smoothedBlockQuality(font: odd, scale: 1)
+        XCTAssertGreaterThan(smoothed.holes, 0, "this is why anti-aliasing stays off")
+    }
+
+    private func smoothedBlockQuality(font: NSFont, scale: CGFloat) -> BlockQuality {
+        let rigSaved = blockQualityForcesAntiAlias
+        blockQualityForcesAntiAlias = true
+        defer { blockQualityForcesAntiAlias = rigSaved }
+        return blockQuality(font: font, scale: scale, adjusted: true)
     }
 
     func testAPartialRedrawOfALineMatchesTheFullOne() {
