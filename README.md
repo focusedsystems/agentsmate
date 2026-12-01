@@ -353,15 +353,23 @@ The row's menu names them apart, Close (Keep Running) and Stop Agent…, and
 every app shows the same menu, defined once in `LaneMenuPlan`; an app adds its
 own items after the shared ones through `rowActions`. The menu bar's Agent menu
 lists the selected lane's same commands. `Configuration.closeStopsLane` is no
-longer used: closing never stops a session.
+longer used: closing never stops a session. There is no Detach command: Close
+(Keep Running) is the way to leave a session running without its terminal.
+
+**Open Past Session…** is in every New Session menu (the list's +, a section's
++, the empty space's menu and the Agent menu), not in a row's menu. It lists
+the conversations in the folder of the lane the list shows as selected, on the
+Mac that lane runs on; a section's menu counts only a lane in that section.
+With no such lane, or while All Agents shows, it is off. Opening the list
+attaches, resumes and starts nothing: that happens only when a row is chosen.
 
 A Detached row's menu, and the Agent menu for the selected one:
 
 - **Reattach** attaches the session in place; the row stays in Detached.
   Clicking the row does the same.
-- **Adopt Into Section** moves it into a section, attaches it, and keeps it
-  as a lane of the person's own, so the restore snapshot and workspaces
-  record it with its session's name (`AgentLane.sessionName`).
+- **Keep in Section** saves it as a lane of the person's own: it moves into a
+  section, attaches, and the restore snapshot and workspaces record it with
+  its session's name (`AgentLane.sessionName`).
 - **Stop Agent…** ends it, where the backend can (tmux by name, `claude stop`).
 
 Detached rows are left out of the restore snapshot and workspaces; the next

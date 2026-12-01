@@ -119,11 +119,11 @@ final class ResumeSessionTests: XCTestCase {
         XCTAssertFalse(ssh.contains("claude stop"))
     }
 
-    func testTheMenuOffersResumeSessionWhereAClaudeCanListTheFolder() {
+    func testNoRowMenuOffersPastSessionsAndItsNameIsTheNewOne() {
         var state = LaneMenuState()
         XCTAssertFalse(LaneMenuPlan.commands(state).contains(.resumeSession))
         state.canResumeSession = true
-        XCTAssertTrue(LaneMenuPlan.commands(state).contains(.resumeSession))
-        XCTAssertEqual(LaneMenuCommand.resumeSession.title(for: state), "Resume Session…")
+        XCTAssertFalse(LaneMenuPlan.commands(state).contains(.resumeSession), "it is in the New Session menus now")
+        XCTAssertEqual(LaneMenuCommand.resumeSession.title(for: state), "Open Past Session…")
     }
 }

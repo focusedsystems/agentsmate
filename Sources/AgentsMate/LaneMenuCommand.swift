@@ -4,6 +4,11 @@ import AppKit
 /// A command on a lane's menu. One definition of each command's name,
 /// shortcut and action serves the row's contextual menu and the menu bar's
 /// Agent menu, so both list the same thing in every app.
+///
+/// ``detach`` and ``resumeSession`` are retired from every menu and kept only
+/// so an app or saved setting that names them still compiles and decodes:
+/// ``LaneMenuPlan`` never lists them, ``detach`` does nothing, and Open Past
+/// Session… now lives in the New Session menus.
 public enum LaneMenuCommand: String, CaseIterable, Sendable {
     case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, switchToClaude, switchToCodex, detach, message, markRead
     case changeIcon, rename, automaticName, pin
@@ -19,7 +24,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .reattach: state.keepsRunningWhenDetached ? "Reattach" : "Start Again"
         case .resume: "Resume"
         case .resumeHere: "Resume Here (Stop Background)"
-        case .resumeSession: "Resume Session…"
+        case .resumeSession: "Open Past Session…"
         case .bringSessionHere: "Bring Session Here…"
         // Both sit at the top of the Switch Agent submenu.
         case .switchToClaude: "Claude"
@@ -73,7 +78,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
             "Run this lane on the other agent. The session it was on keeps running."
         case .reattach:
             state.keepsRunningWhenDetached ? "Attach this session here" : "End this terminal and start the lane again"
-        case .detach: "Close the terminal here and leave the agent running"
+        case .detach: nil
         case .close:
             state.keepsRunningWhenDetached
                 ? "Take the row away and close its terminal here. The agent keeps running, and the row stays away until you open it again."
@@ -126,11 +131,11 @@ public struct LaneMenuState: Equatable, Sendable {
     public var isClosable = true
     public var canStop = false
     public var canResume = false
-    /// Resume Session… has a Claude to list this lane's folder with.
+    /// A Claude can list this lane's folder, for Open Past Session….
     public var canResumeSession = false
     /// A Codex lane is on the lock screen: its conversation is open elsewhere.
     public var canBringSession = false
-    /// The lane's session outlives its terminal, so closing or detaching leaves it running.
+    /// The lane's session outlives its terminal, so closing it leaves it running.
     public var keepsRunningWhenDetached = true
     public var hasReopenChoices = false
     public var hasRunOnHosts = false
@@ -165,9 +170,8 @@ public enum LaneMenuPlan {
         // A found session open here has nothing to reattach.
         if !s.isDetached { items.append(.command(.reattach)) }
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
-        if s.canResumeSession { items.append(.command(.resumeSession)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
-        items += [.command(.detach), .divider]
+        items.append(.divider)
 
         items.append(.command(.message))
         if s.needsAttention { items.append(.command(.markRead)) }
@@ -179,7 +183,7 @@ public enum LaneMenuPlan {
 
         items.append(.command(.rename))
         if s.hasCustomName { items.append(.command(.automaticName)) }
-        // A found session becomes a lane of the person's own by adopting it.
+        // A found session becomes a lane of the person's own by keeping it in a section.
         items += [.command(.changeIcon), .command(.pin), .submenu(s.isDetached ? .adopt : .moveToSection)]
         if s.isDetached, s.canMerge { items.append(.submenu(.mergeInto)) }
         items.append(.divider)
@@ -208,7 +212,6 @@ public enum LaneMenuPlan {
     private static func detachedItems(_ s: LaneMenuState) -> [LaneMenuItem] {
         var items: [LaneMenuItem] = [.command(.reattach)]
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
-        if s.canResumeSession { items.append(.command(.resumeSession)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.submenu(.adopt))
         if s.canMerge { items.append(.submenu(.mergeInto)) }
@@ -279,10 +282,10 @@ extension AgentLaneStore {
         case .resumeHere: return isBackgroundLive(id)
         case .resumeSession: return canResumeSession(id)
         case .bringSessionHere: return canBringSession(id)
-        // Detaching a lane whose session ends with its terminal would end it.
         case .switchToClaude: return canSwitch(id, to: .claude)
         case .switchToCodex: return canSwitch(id, to: .codex)
-        case .detach: return session.isAttached && session.backend.keepsRunningWhenDetached
+        // Retired: no menu lists it, and an old binding must find it off.
+        case .detach: return false
         case .stop: return canStop(id)
         case .copySummary: return !(session.summary?.isEmpty ?? true)
         case .copyLastPrompt: return !session.recentPrompts.isEmpty
@@ -302,7 +305,8 @@ extension AgentLaneStore {
         case .bringSessionHere: startBringSession(lane.id)
         case .switchToClaude: switchAgent(lane.id, to: .claude)
         case .switchToCodex: switchAgent(lane.id, to: .codex)
-        case .detach: detach(lane.id, origin: .person)
+        // Retired: a saved or custom binding to it does nothing.
+        case .detach: break
         case .message: if let openWindow { _ = showMessageAgent(to: lane.id, openWindow: openWindow) }
         case .markRead: markRead(lane.id)
         case .changeIcon: menus.choosingIcon = lane.id

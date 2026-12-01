@@ -44,7 +44,7 @@ final class LaneMenuTests: XCTestCase {
 
     func testTheMenuListsTheSameItemsInTheSameOrder() {
         XCTAssertEqual(LaneMenuPlan.items(full()), [
-            .command(.open), .command(.reattach), .command(.resume), .command(.resumeHere), .command(.detach),
+            .command(.open), .command(.reattach), .command(.resume), .command(.resumeHere),
             .divider, .command(.message), .command(.markRead), .submenu(.switchAgent), .submenu(.runOn), .submenu(.duplicate),
             .divider, .command(.rename), .command(.automaticName), .command(.changeIcon), .command(.pin), .submenu(.moveToSection),
             .divider, .submenu(.pullRequests), .ports, .command(.copyBranch), .command(.copyPath),
@@ -113,7 +113,7 @@ final class LaneMenuTests: XCTestCase {
         s.canStop = true
         s.canResumeSession = true
         XCTAssertEqual(LaneMenuPlan.items(s), [
-            .command(.reattach), .command(.resumeSession), .submenu(.adopt), .divider, .command(.close), .command(.stop), .divider,
+            .command(.reattach), .submenu(.adopt), .divider, .command(.close), .command(.stop), .divider,
             .command(.copyPath), .command(.showInFinder), .command(.copySessionName),
         ])
     }
@@ -127,7 +127,7 @@ final class LaneMenuTests: XCTestCase {
         s.hasDirectory = true
         let commands = LaneMenuPlan.items(s)
         XCTAssertFalse(commands.contains(.command(.reattach)))
-        XCTAssertTrue(commands.contains(.command(.resumeSession)))
+        XCTAssertFalse(commands.contains(.command(.resumeSession)), "Open Past Session… is in the New Session menus")
         XCTAssertTrue(commands.contains(.submenu(.duplicate)))
         XCTAssertTrue(commands.contains(.command(.rename)))
         XCTAssertTrue(commands.contains(.command(.stop)))
@@ -246,7 +246,7 @@ final class LaneMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testDetachIsOnlyOfferedWhereTheSessionOutlivesItsTerminal() {
+    func testDetachIsOfferedNowhere() {
         var spy = SpyBackend()
         spy.keepsRunningWhenDetached = false
         let store = store(spy)
