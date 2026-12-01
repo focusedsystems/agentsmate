@@ -163,6 +163,16 @@ final class StopAndCloseScriptTests: XCTestCase {
         XCTAssertFalse(second.stopped)
     }
 
+    func testAnExitZeroWithoutTheScriptsOwnLastLineIsNotConfirmed() async throws {
+        // A shell stand-in that ignores the script, prints something else and exits 0.
+        let rig = try rig()
+        rig.put("zsh", "#!/bin/sh\necho something else\nexit 0\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rig.root.appendingPathComponent("zsh").path)
+        let outcome = await run(rig)
+        XCTAssertEqual(outcome.result, .unknown)
+        XCTAssertEqual(rig.stops, 0)
+    }
+
     func testAnExitStatusAloneIsNeverTrusted() {
         XCTAssertNil(AgentSessionStop.classify(status: 3, lastLine: "something else"))
         XCTAssertNil(AgentSessionStop.classify(status: 4, lastLine: nil))
