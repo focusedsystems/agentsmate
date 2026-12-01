@@ -36,10 +36,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// Replaced on reattach, so a fresh process gets a fresh screen.
     @Published public private(set) var view: AgentTerminalView
-    @Published public private(set) var isStarted = false {
+    @Published public internal(set) var isStarted = false {
         didSet { if isStarted != oldValue { onAttachmentChange?(self) } }
     }
-    @Published public private(set) var hasExited = false {
+    @Published public internal(set) var hasExited = false {
         didSet { if hasExited != oldValue { onAttachmentChange?(self) } }
     }
     /// What the program calls itself: Claude's session name, or the shell's title.

@@ -43,7 +43,9 @@ final class StopAndCloseScriptTests: XCTestCase {
             [ -f "$f.out" ] && cat "$f.out"
             [ -f "$f.rc" ] && exit "$(cat "$f.rc")"
             exit 0 ;;
-          stop) exit 0 ;;
+          stop)
+            [ -f "$d/stop.rc" ] && exit "$(cat "$d/stop.rc")"
+            exit 0 ;;
         esac
         exit 0
         """
@@ -177,5 +179,50 @@ final class StopAndCloseScriptTests: XCTestCase {
         XCTAssertNil(AgentSessionStop.classify(status: 3, lastLine: "something else"))
         XCTAssertNil(AgentSessionStop.classify(status: 4, lastLine: nil))
         XCTAssertEqual(AgentSessionStop.classify(status: 3, lastLine: "Claude still lists session x, so the stop could not be confirmed."), .stillListed)
+    }
+
+    // MARK: A failed `claude stop` never confirms
+
+    func testAFailedStopWhoseIdLeavesTheListAnywayIsUnknownInStrictModeOnly() async throws {
+        for code in ["1", "2", "127"] {
+            let rig = try rig()
+            rig.put("stop.rc", code)
+            rig.put("list.1.out", list(entry(id)))
+            rig.put("list.default.out", list())
+            let strict = await run(rig)
+            XCTAssertEqual(strict.result, .unknown, "exit \(code)")
+            XCTAssertFalse(strict.stopped, "exit \(code)")
+            XCTAssertFalse(strict.message?.contains("no longer lists") == true, strict.message ?? "")
+            XCTAssertEqual(rig.stops, 1)
+
+            // Plain Stop keeps today's behaviour and text.
+            let plainRig = try self.rig()
+            plainRig.put("stop.rc", code)
+            plainRig.put("list.1.out", list(entry(id)))
+            plainRig.put("list.default.out", list())
+            let plain = await run(plainRig, unique: false)
+            XCTAssertTrue(plain.stopped, "plain, exit \(code)")
+            XCTAssertEqual(plain.message, "Claude no longer lists that session.")
+        }
+    }
+
+    func testAFailedStopWhoseIdStaysListedIsStillListedWithoutSayingItWorked() async throws {
+        let rig = try rig()
+        rig.put("stop.rc", "1")
+        rig.put("list.default.out", list(entry(id)))
+        let outcome = await run(rig)
+        XCTAssertEqual(outcome.result, .stillListed)
+        XCTAssertFalse(outcome.stopped)
+    }
+
+    func testPlainModeKeepsTheStoppedValueAndMessageForEveryFailureBeforeAndAfter() async throws {
+        let cases: [(String, String?)] = [("[]", nil), ("", nil), (list(entry(id)), nil)]
+        for (body, _) in cases {
+            let a = try rig(), b = try rig()
+            for r in [a, b] { r.put("list.default.out", body) }
+            let strict = await run(a), plain = await run(b, unique: false)
+            XCTAssertEqual(strict.stopped, plain.stopped, body)
+            XCTAssertEqual(strict.message, plain.message, body)
+        }
     }
 }

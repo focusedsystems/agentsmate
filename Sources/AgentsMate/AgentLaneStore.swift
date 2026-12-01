@@ -1733,11 +1733,11 @@ public final class AgentLaneStore: ObservableObject {
     var discovered: [DetachedSessions.Found] = []
     /// The agent session ids each row holds, as of the last status update,
     /// so a session a row attaches leaves Detached whatever it is named.
-    private var heldSessionIDs: [AgentLane.ID: [String]] = [:]
+    var heldSessionIDs: [AgentLane.ID: [String]] = [:]
     /// The Claude session each row owns by the bindings, by short id
     /// (``ownedSession(for:)``), as of the last status update. An owned
     /// session is the row's own and never also a found row.
-    private(set) var ownedSessionIDs: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
+    var ownedSessionIDs: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// What the ledger files said at the last sweep (``Configuration/sessionLedger``).
     private(set) var ledger = SessionLedger()
     /// The live Claude session each row owns by the ledger, by short id: the
@@ -1745,14 +1745,14 @@ public final class AgentLaneStore: ObservableObject {
     /// one live session started for its lane name. Only sessions the status
     /// list or the last sweep shows running are here, so a row whose ledger
     /// id is stale keeps what it has.
-    private(set) var ledgerSessions: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
+    var ledgerSessions: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// What each other Mac's ledger files and job records said at its last answer.
     private(set) var hostLedgers: [String: SessionLedger] = [:]
     /// The hosts whose latest answer could not say which lanes are bound.
     private(set) var bindingsFailing: Set<String> = []
     /// The session the person merged each row into (Merge Into), by short
     /// id. It outranks the bindings and the ledger.
-    private(set) var mergedSessions: [AgentLane.ID: String] = [:]
+    var mergedSessions: [AgentLane.ID: String] = [:]
     /// Sessions the person closed that keep running, hidden until they open
     /// one again: `id:<short id>` or `key:<found key>`, oldest first.
     private(set) var hiddenSessions: [String] = []
@@ -1765,6 +1765,14 @@ public final class AgentLaneStore: ObservableObject {
     var stopAndCloseHeld: Set<AgentLane.ID> = []
     /// Sessions a Stop and Close closed, by host and short id, and when: a sweep that began before is not believed.
     var stopClosedTombstones: [String: Date] = [:]
+    /// The rows held against starting after a Stop and Close, by lane id: the host and the short id the stop was
+    /// aimed at, kept in this store's own preferences so a restart does not start them.
+    var stopHolds: [AgentLane.ID: String] = [:]
+    /// Saves the holds and reads them back; false when they were not saved. Replaced by tests.
+    var holdWriter: ([String: String], UserDefaults, String) -> Bool = { holds, defaults, key in
+        defaults.set(holds, forKey: key)
+        return (defaults.dictionary(forKey: key) as? [String: String]) == holds
+    }
     /// Runs the stop. Replaced by tests; the app runs ``AgentSessionStop``.
     var stopRunner: @Sendable (AgentSessionStop.Target, String?, String) async -> AgentSessionStop.Outcome = { target, host, claude in
         await AgentSessionStop.run(target, host: host, claude: claude, requiresUnique: true)
@@ -1772,10 +1780,10 @@ public final class AgentLaneStore: ObservableObject {
     /// Tells the person why a Stop and Close left the row open. Replaced by tests.
     var reportStopAndClose: @MainActor (String, String) -> Void = { LaneStopReport.notClosed($0, $1) }
     /// The owner each row's session resolved to (``SessionIdentity/resolve(_:)``).
-    private(set) var resolvedOwners: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
+    var resolvedOwners: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// Each lane's other live sessions by short id: those started for the same
     /// lane name that the lane does not show first.
-    private(set) var laneSiblings: [AgentLane.ID: [DetachedSessions.OwnedSession]] = [:]
+    var laneSiblings: [AgentLane.ID: [DetachedSessions.OwnedSession]] = [:]
     /// The found rows of those sessions, by lane.
     private(set) var siblingRows: [AgentLane.ID: [AgentLane.ID]] = [:]
     /// Lanes whose other sessions are listed under them; the rest are
@@ -2578,7 +2586,7 @@ public final class AgentLaneStore: ObservableObject {
     /// The last bindings each host gave that were known, by host name ("" is
     /// this Mac with no registry). Kept when a later ask fails, so a lane's
     /// ownership does not come and go with one host's answer.
-    private var knownBindings: [String: [String: String]] = [:]
+    var knownBindings: [String: [String: String]] = [:]
 
     /// Ask every hub and lane host in the registry what it has running, or
     /// only this Mac when there is no registry.
@@ -2909,7 +2917,7 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// The session the hosts' bindings tie a lane to.
-    private func boundSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
+    func boundSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
         guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false else { return nil }
         let host: String
         if let hosts = listingHosts {
@@ -5008,6 +5016,7 @@ public struct AgentsModeKeys: Sendable {
     /// until the person opens one again.
     public var hiddenSessions: String { prefix + "hiddenSessions" }
     public var exactSessions: String { prefix + "exactSessions" }
+    public var stopHolds: String { prefix + "stopHolds" }
     /// The session each saved lane was merged into, by lane id.
     public var mergedSessions: String { prefix + "mergedSessions" }
     /// The lanes whose other sessions the person left expanded in the list.
