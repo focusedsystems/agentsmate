@@ -72,7 +72,10 @@ public enum AgentSessionStop {
 
     /// The script that stops `target`. For a Claude background session it exits 0 only when a valid list read
     /// after the stop no longer includes the id; for tmux, when the session is gone.
-    /// With `requiresUnique`, a list that has the id more than once sends no stop: the id names no one session.
+    /// With `requiresUnique` (strict mode, for Stop and Close), a list that has the id more than once sends no stop, the
+    /// exit status of `claude stop` is saved at once and only 0 can be confirmed (any other is unknown, even when the id
+    /// has left the list), and each failure has an exit status of its own so the caller can tell them apart. Plain Stop
+    /// keeps every status and message it had.
     public static func script(for target: Target, claude: String = "claude", tmux: String = "tmux",
                               wait: Int = 10, requiresUnique: Bool = false) -> String? {
         let q = ShellWords.quote
@@ -103,6 +106,10 @@ public enum AgentSessionStop {
             let gone: String = q(goneMessage)
             let twice: String = q("Claude lists session \(id) more than once there, so no stop was sent.")
             let unique = requiresUnique ? "1" : "0"
+            let exitNotListed = requiresUnique ? 4 : 1
+            let exitTwice = requiresUnique ? 5 : 1
+            let exitStill = requiresUnique ? 3 : 1
+            let stopFailed = "Claude's stop command did not report success (exit status $sc), so it is not known that it stopped the session."
             let stillListed: String = q("Claude still lists session \(id), so the stop could not be confirmed.")
             let lostList: String = q("Claude's list of sessions could not be read after the stop was sent, so it is not known whether it took effect.")
             let noFolder: String = q("A temporary folder could not be made, so no stop was sent.")
@@ -123,17 +130,21 @@ public enum AgentSessionStop {
                 "}",
                 "list; r=$?",
                 "if [ \"$r\" -eq 2 ]; then echo \(unreadable); exit 1; fi",
-                "if [ \"$r\" -eq 1 ]; then echo \(notListed); exit 4; fi",
-                "if [ \"$r\" -eq 3 ]; then echo \(twice); exit 5; fi",
+                "if [ \"$r\" -eq 1 ]; then echo \(notListed); exit \(exitNotListed); fi",
+                "if [ \"$r\" -eq 3 ]; then echo \(twice); exit \(exitTwice); fi",
                 "\(c) stop \(qid) >/dev/null 2>&1",
+                "sc=$?",
                 "i=0",
                 "r=2",
                 "while [ $i -lt \(wait) ]; do",
                 "  list; r=$?",
-                "  if [ \"$r\" -eq 1 ]; then echo \(gone); exit 0; fi",
+                "  if [ \"$r\" -eq 1 ]; then",
+                "    if [ \(unique) = 1 ] && [ \"$sc\" -ne 0 ]; then echo \"\(stopFailed)\"; exit 6; fi",
+                "    echo \(gone); exit 0",
+                "  fi",
                 "  sleep 1; i=$((i+1))",
                 "done",
-                "if [ \"$r\" -eq 0 ] || [ \"$r\" -eq 3 ]; then echo \(stillListed); exit 3; fi",
+                "if [ \"$r\" -eq 0 ] || [ \"$r\" -eq 3 ]; then echo \(stillListed); exit \(exitStill); fi",
                 "echo \(lostList)",
                 "exit 1",
             ]

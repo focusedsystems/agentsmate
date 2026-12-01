@@ -11,6 +11,8 @@ struct StopAndCloseAttempt: Equatable {
     var hostKey: String
     var agentID: String
     var session: ObjectIdentifier
+    /// The host exactly as the row had it, which a hidden entry may have been made with.
+    var rawHost: String?
 }
 
 /// The one session a row may stop and close, proved by ``AgentLaneStore/stopAndCloseTarget(for:)``.
@@ -59,12 +61,55 @@ extension AgentLaneStore {
         }
         let hostKey = host ?? ""
         guard exactSessions[id] == Self.exactRecord(hostKey: hostKey, id: agentID) else { return nil }
-        let sameSession = lanes.filter { other in
-            guard other.agentSessionID == agentID else { return false }
-            return (backend.isRemote(other.host) ? backend.remoteHost(for: other) ?? other.host : nil) ?? "" == hostKey
+        let key = Self.exactRecord(hostKey: hostKey, id: agentID)
+        // Every source that can name the session the row shows must name this one, or nothing.
+        guard session.attachOnlyLaunch == nil,
+              sessionClaims(of: lane, session: session, backend: backend).allSatisfy({ $0 == key }),
+              !(session.isAttached && session.record == nil && session.polledRecord == nil) else { return nil }
+        // The row's own other sessions are siblings: separate sessions it does not show, never attached or stopped by
+        // this. The target being one of them means the row shows something else.
+        if (laneSiblings[id] ?? []).contains(where: { Self.exactRecord(hostKey: $0.host ?? "", id: $0.agentID) == key }) { return nil }
+        // No other row, found or saved, may use the same session through any source, or have it as a sibling.
+        for other in lanes where other.id != id {
+            let otherSession = sessions[other.id]
+            let otherBackend = backends[other.backendID] as? ClaudeBackgroundLaneBackend
+            if sessionClaims(of: other, session: otherSession, backend: otherBackend).contains(key) { return nil }
+            if (laneSiblings[other.id] ?? []).contains(where: { Self.exactRecord(hostKey: $0.host ?? "", id: $0.agentID) == key }) { return nil }
         }
-        guard sameSession.count == 1 else { return nil }
         return StopAndCloseTarget(laneID: id, host: host, hostKey: hostKey, agentID: agentID)
+    }
+
+    /// Every session (host and short id) a row is shown or claimed to use, from every source the app has: the id the
+    /// row holds, a merge, the hosts' bindings, the ledger, the resolved owner and the owner the status shows, the ids
+    /// the row's status holds, the status records of the running or attached session, the id its own start wrote, and
+    /// the row's own id when it was made from a found session. `resolvedOwners` is only one of them: it can be out of
+    /// date, so the raw sources are read as well.
+    func sessionClaims(of lane: AgentLane, session: AgentLaneSession?, backend: ClaudeBackgroundLaneBackend?) -> Set<String> {
+        var claims = Set<String>()
+        func add(_ host: String?, _ id: String) { claims.insert(Self.exactRecord(hostKey: host ?? "", id: id)) }
+        let ownHost: String?
+        if let backend {
+            ownHost = backend.isRemote(lane.host) ? (backend.remoteHost(for: lane) ?? lane.host) : nil
+        } else {
+            ownHost = lane.host.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        if let held = lane.agentSessionID { add(ownHost, held) }
+        if let merged = mergedSessions[lane.id] { add(nil, merged) }
+        if let bound = boundSession(for: lane) { add(bound.host, bound.agentID) }
+        if let ledger = ledgerSessions[lane.id] { add(ledger.host, ledger.agentID) }
+        if let owner = resolvedOwners[lane.id] { add(owner.host, owner.agentID) }
+        if let owned = ownedSessionIDs[lane.id] { add(owned.host, owned.agentID) }
+        if let own = DetachedSessions.ownSession(ofLaneID: lane.id) { add(own.host, own.id) }
+        // Read only for a row that has not bound its start's id yet.
+        if lane.agentSessionID == nil || lane.startsNewSession, let started = backend?.startedID(for: lane) { add(nil, started) }
+        for record in [session?.record, session?.polledRecord] { if let id = record?.agentID { add(ownHost, id) } }
+        // Ids the row's status holds may be full ids; one that is not this session's is another session.
+        for held in heldSessionIDs[lane.id] ?? [] {
+            let same = lane.agentSessionID.map { DetachedSessions.sameSession(held, $0) } ?? false
+                || lane.agentConversationID.map { DetachedSessions.sameSession(held, $0) } ?? false
+            if !same { add(ownHost, held) }
+        }
+        return claims
     }
 
     /// Whether the row's menu offers Stop and Close in place of Stop Agent… (the attempt running is not counted, so
@@ -93,47 +138,110 @@ extension AgentLaneStore {
               target.agentID == pending.agentID, target.hostKey == pending.hostKey,
               let session = sessions[id], let backend = session.backend as? ClaudeBackgroundLaneBackend else { return nil }
         let attempt = StopAndCloseAttempt(laneID: id, host: target.host, hostKey: target.hostKey, agentID: target.agentID,
-                                          session: ObjectIdentifier(session))
+                                          session: ObjectIdentifier(session), rawHost: lanes.first { $0.id == id }?.host)
         stopAndCloseAttempts[id] = attempt
-        // Nothing starts this row's process from here until the person opens it again.
+        // Nothing starts this row's process from here until a person's explicit command lifts the hold.
         stopAndCloseHeld.insert(id)
         session.startBlocked = true
         let binary = target.host == nil ? (backend.claude.isEmpty ? "claude" : backend.claude) : "claude"
         let title = session.title
         return Task { @MainActor [weak self] in
-            guard let run = self?.beginStopRun(attempt, session: session, binary: binary) else { return }
+            guard let run = self?.beginStopRun(attempt, session: session, title: title, binary: binary) else { return }
             // Nothing here keeps the store alive: if it has gone, nothing is closed.
             let outcome = await run()
             self?.finishStopAndClose(attempt, title: title, outcome: outcome, backend: backend)
         }
     }
 
-    /// Just before the stop: asked again, the terminal here ends, and the stop is handed back to run. Nil, with
-    /// nothing done, when the row or the app no longer allows it.
-    private func beginStopRun(_ attempt: StopAndCloseAttempt, session: AgentLaneSession,
+    /// Just before the stop: the row is proved again, the hold is saved and read back (no stop runs if it was not
+    /// saved), the terminal here ends, and the stop is handed back to run. Nil, with nothing sent, when the row or the
+    /// app no longer allows it.
+    private func beginStopRun(_ attempt: StopAndCloseAttempt, session: AgentLaneSession, title: String,
                               binary: String) -> (@Sendable () async -> AgentSessionStop.Outcome)? {
         let target = stopAndCloseTarget(for: attempt.laneID)
         guard stopAndCloseAttempts[attempt.laneID] == attempt, target?.agentID == attempt.agentID,
               target?.hostKey == attempt.hostKey else {
-            endStopAndCloseAttempt(attempt, keepingHold: false)
+            endStopAndCloseAttempt(attempt)
+            releaseStopAndCloseHold(attempt.laneID)
             return nil
         }
+        var next = stopHolds
+        next[attempt.laneID] = Self.exactRecord(hostKey: attempt.hostKey, id: attempt.agentID)
+        guard holdWriter(next, defaults, keys.stopHolds) else {
+            // Nothing was sent, so nothing stays held.
+            endStopAndCloseAttempt(attempt)
+            releaseStopAndCloseHold(attempt.laneID)
+            reportStopAndClose(title, "The app could not save that this row is being stopped, so it did not send the stop. The row stays and nothing was started.")
+            return nil
+        }
+        stopHolds = next
         // The terminal here ends before the stop; the session is not touched by that.
         session.detach()
         let runner = stopRunner, id = attempt.agentID, host = attempt.host
         return { await runner(.claudeBackground(id: id), host, binary) }
     }
 
-    private func endStopAndCloseAttempt(_ attempt: StopAndCloseAttempt, keepingHold: Bool) {
+    private func endStopAndCloseAttempt(_ attempt: StopAndCloseAttempt) {
         guard stopAndCloseAttempts[attempt.laneID] == attempt else { return }
         stopAndCloseAttempts.removeValue(forKey: attempt.laneID)
-        if !keepingHold { releaseStopAndCloseHold(attempt.laneID) }
     }
 
-    /// The person opened the row, which lifts the hold, unless an attempt is still running.
+    /// Lift the hold on a row: in memory, in the saved preferences, and on its terminal. Never while an attempt runs.
     func releaseStopAndCloseHold(_ id: AgentLane.ID) {
-        guard stopAndCloseAttempts[id] == nil, stopAndCloseHeld.remove(id) != nil else { return }
+        guard stopAndCloseAttempts[id] == nil else { return }
+        stopAndCloseHeld.remove(id)
         sessions[id]?.startBlocked = false
+        guard stopHolds[id] != nil else { return }
+        var next = stopHolds
+        next.removeValue(forKey: id)
+        stopHolds = next
+        defaults.set(next, forKey: keys.stopHolds)
+    }
+
+    /// What a held row does with each deliberate command. Returns false when the command must not go on.
+    /// Open, Reattach, Resume and Resume Here are the commands that start this very row, and lift the hold on
+    /// purpose. Switching agent and Bring Session Here would act on the row without opening it, so they refuse and
+    /// say why. Every other command, and every row without a hold, is as before.
+    func allowsCommandOnHeldRow(_ command: LaneMenuCommand, id: AgentLane.ID) -> Bool {
+        guard stopAndCloseHeld.contains(id) else { return true }
+        switch command {
+        case .open, .reattach, .resume, .resumeHere:
+            guard stopAndCloseAttempts[id] == nil else {
+                sessions[id]?.showRenameNotice("Stop and Close is still running for this row, so it was not started.")
+                return false
+            }
+            if command == .resume, isBackgroundLive(id) {
+                sessions[id]?.showRenameNotice("Claude may still list this session. Use Resume Here, which stops it first, or wait until it is gone.")
+                return false
+            }
+            releaseStopAndCloseHold(id)
+            return true
+        case .switchToClaude, .switchToCodex, .bringSessionHere:
+            sessions[id]?.showRenameNotice("This row is held after Stop and Close. Choose Open from its menu first; nothing was changed.")
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// Keep the records in step with the rows. A proof is deleted when its row is removed, inserted again (a restore,
+    /// a shared copy or a reused lane id may be a different row), or has its id, host or agent changed, even if it is
+    /// changed back. A hold is lifted when its row is really removed.
+    func reconcileStopAndClose(old: [AgentLane]) {
+        guard !exactSessions.isEmpty || !stopHolds.isEmpty else { return }
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let now = Dictionary(lanes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for laneID in Array(exactSessions.keys) {
+            guard let new = now[laneID], let was = before[laneID], was.agentSessionID == new.agentSessionID,
+                  was.host == new.host, was.backendID == new.backendID else {
+                forgetExactSession(laneID: laneID)
+                continue
+            }
+        }
+        for laneID in Array(stopHolds.keys) where before[laneID] != nil && now[laneID] == nil {
+            stopAndCloseAttempts.removeValue(forKey: laneID)
+            releaseStopAndCloseHold(laneID)
+        }
     }
 
     /// The result is in. Only a confirmed stop of the very same row closes it.
@@ -142,37 +250,44 @@ extension AgentLaneStore {
         let id = attempt.laneID
         // A newer attempt, or none, means this result is no longer the one asked for.
         guard stopAndCloseAttempts[id] == attempt else { return }
-        let sameSession = stopAndCloseTarget(for: id).map { $0.agentID == attempt.agentID && $0.hostKey == attempt.hostKey } ?? false
-        let sameRow = sessions[id].map { ObjectIdentifier($0) == attempt.session } ?? false
-        let same = sameSession && sameRow
-        guard same else {
-            endStopAndCloseAttempt(attempt, keepingHold: true)
+        func stillSame() -> Bool {
+            let target = stopAndCloseTarget(for: id)
+            let sameSession = target.map { $0.agentID == attempt.agentID && $0.hostKey == attempt.hostKey } ?? false
+            let sameRow = sessions[id].map { ObjectIdentifier($0) == attempt.session } ?? false
+            return sameSession && sameRow
+        }
+        guard stillSame() else {
+            // The hold stays: a changed row is not proof that nothing was stopped.
+            endStopAndCloseAttempt(attempt)
             if sessions[id] != nil {
                 reportStopAndClose(title, "The row changed while Claude was asked to stop it, so it was left open and nothing was started.")
             }
             return
         }
         guard outcome.result == .confirmed else {
-            endStopAndCloseAttempt(attempt, keepingHold: true)
+            endStopAndCloseAttempt(attempt)
             reportStopAndClose(title, Self.stopAndCloseMessage(outcome))
             return
         }
-        // Confirmed: the id was in a valid list before and is missing from a valid list now. The row closes as the
-        // person's close, and its session is not hidden: Claude can run a stopped job again under the same id.
+        // Confirmed: `claude stop` exited 0, the id was in a valid list before, and a valid list after no longer has it.
+        // The row closes as the person's close, and its session is not hidden. Nothing is changed in the shared list file.
         let host = attempt.host
-        let key = attempt.hostKey + "\u{1}" + attempt.agentID
-        stopClosedTombstones[key] = Date()
-        discovered.removeAll { item in
-            item.session.kind == ClaudeBackgroundLaneBackend.kind && item.session.agentID == attempt.agentID
-                && (item.session.host.map { backend.isRemote($0) ? $0 : "" } ?? "") == attempt.hostKey
+        let removed = performClose(id, origin: .person, options: CloseOptions(hidesSessions: false, verify: { stillSame() }, onRemoved: {
+            // Only now that the row is gone: the old list is not believed, and an earlier hidden entry goes.
+            self.stopClosedTombstones[attempt.hostKey + "\u{1}" + attempt.agentID] = Date()
+            self.discovered.removeAll { item in
+                item.session.kind == ClaudeBackgroundLaneBackend.kind && item.session.agentID == attempt.agentID
+                    && (item.session.host.map { backend.isRemote($0) ? $0 : "" } ?? "") == attempt.hostKey
+            }
+            self.unhideSession(hosts: host == nil ? [nil, attempt.rawHost] : [host], id: attempt.agentID)
+        }))
+        endStopAndCloseAttempt(attempt)
+        if removed {
+            releaseStopAndCloseHold(id)
+            statusFeed?.reload()
+        } else if sessions[id] != nil {
+            reportStopAndClose(title, "Claude no longer lists this session, but the app kept the row. It stays closed to starting until you choose Open, and nothing was started.")
         }
-        if host == nil { backend.forgetInList(attempt.agentID) }
-        unhideSession(hosts: host == nil ? [nil, lanes.first { $0.id == id }?.host] : [host], id: attempt.agentID)
-        endStopAndCloseAttempt(attempt, keepingHold: false)
-        stopAndCloseHeld.remove(id)
-        forgetExactSession(laneID: id)
-        performClose(id, origin: .person, hidingSessions: false)
-        statusFeed?.reload()
     }
 
     static func stopAndCloseMessage(_ outcome: AgentSessionStop.Outcome) -> String {
@@ -200,7 +315,11 @@ extension AgentLaneStore {
         removeHidden(entries)
     }
 
-    /// Sessions a Stop and Close closed that a sweep begun before it came back with: not shown again.
+    /// Sessions a Stop and Close closed that a list older than the stop still shows: not shown again. A sweep that
+    /// began before the stop is old, and so is a copy of this Mac's list file last written before it. The file itself is
+    /// never edited here, because another app may be writing it. A later list, written after the stop, that shows the id
+    /// again finds it as a session: Claude can run a stopped job again under the same id. A copy another app wrote late
+    /// from an older read cannot be told from a new one, so it can show the session until the next fresh list.
     func withoutStopClosed(_ found: [DetachedSessions.Found], sweptAt: Date) -> [DetachedSessions.Found] {
         guard !stopClosedTombstones.isEmpty else { return found }
         return found.filter { item in
@@ -209,8 +328,12 @@ extension AgentLaneStore {
             let hostKey = item.session.host.map { (backend?.isRemote($0) ?? true) ? $0 : "" } ?? ""
             let key = hostKey + "\u{1}" + id
             guard let closedAt = stopClosedTombstones[key] else { return true }
-            if sweptAt > closedAt {
-                // A listing taken after the stop shows it again: Claude is running it, so it is found.
+            var dataDate = sweptAt
+            if hostKey.isEmpty, let backend,
+               let modified = (try? FileManager.default.attributesOfItem(atPath: backend.agentsListCache.path))?[.modificationDate] as? Date {
+                dataDate = min(dataDate, modified)
+            }
+            if dataDate > closedAt {
                 stopClosedTombstones.removeValue(forKey: key)
                 return true
             }

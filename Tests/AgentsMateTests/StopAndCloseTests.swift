@@ -423,8 +423,10 @@ final class StopAndCloseTests: XCTestCase {
         XCTAssertFalse(r.store.startAttach(laneID: "a", line: "true", size: nil, operation: OpenLaneOperation(id: 8)))
         XCTAssertFalse(try XCTUnwrap(r.store.sessions["a"]).isStarted)
         XCTAssertEqual(shellCalls, 0)
-        // The person opening it is what lifts the hold.
+        // Clicking it does not lift the hold; the Open command does.
         r.store.open("a", origin: .person)
+        XCTAssertTrue(try XCTUnwrap(r.store.sessions["a"]).startBlocked)
+        r.store.perform(.open, on: try XCTUnwrap(r.store.sessions["a"]), openWindow: nil)
         XCTAssertFalse(try XCTUnwrap(r.store.sessions["a"]).startBlocked)
         XCTAssertTrue(try XCTUnwrap(r.store.sessions["a"]).isStarted)
     }
@@ -745,7 +747,7 @@ final class StopAndCloseTests: XCTestCase {
         XCTAssertEqual(r.store.discovered.count, discoveredBefore)
         XCTAssertNotNil(r.store.exactSessions["a"])
         XCTAssertEqual(r.box.reports.count, 1)
-        XCTAssertTrue(r.box.reports[0].1.contains("kept the row"), r.box.reports[0].1)
+        XCTAssertTrue(r.box.reports.first?.1.contains("kept the row") == true, r.box.reports.first?.1 ?? "no report")
         // Still held, for the row and for a replacement session.
         XCTAssertTrue(try XCTUnwrap(r.store.sessions["a"]).startBlocked)
         r.store.open("a", origin: .system)

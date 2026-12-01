@@ -307,6 +307,8 @@ extension AgentLaneStore {
     /// Run a menu command on a lane. Stop only asks: the person confirms it.
     func perform(_ command: LaneMenuCommand, on session: AgentLaneSession, openWindow: OpenWindowAction?) {
         let lane = session.lane
+        // A row held after Stop and Close is opened only by a command that says so; the others refuse and say why.
+        guard allowsCommandOnHeldRow(command, id: lane.id) else { return }
         switch command {
         case .open: open(lane.id, origin: .person)
         case .reattach: reattach(lane.id, origin: .person)

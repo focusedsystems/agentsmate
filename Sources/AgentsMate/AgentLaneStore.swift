@@ -324,6 +324,7 @@ public final class AgentLaneStore: ObservableObject {
     @Published public internal(set) var lanes: [AgentLane] = [] {
         didSet {
             if lanes != oldValue {
+                reconcileStopAndClose(old: oldValue)
                 scheduleRestoreWrite()
                 sharedLanes?.localChanged()
                 placeDetached()
@@ -575,6 +576,9 @@ public final class AgentLaneStore: ObservableObject {
         self.selectedID = defaults.string(forKey: keys.selectedLane)
         self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
         self.exactSessions = defaults.dictionary(forKey: keys.exactSessions) as? [String: String] ?? [:]
+        // Holds are read before any lane exists, so nothing can start a held row.
+        self.stopHolds = defaults.dictionary(forKey: keys.stopHolds) as? [String: String] ?? [:]
+        self.stopAndCloseHeld = Set(stopHolds.keys)
         self.expandedSiblings = Set(defaults.stringArray(forKey: keys.expandedSiblings) ?? [])
         self.mergedSessions = defaults.dictionary(forKey: keys.mergedSessions) as? [String: String] ?? [:]
         self.showingHome = configuration.showsHome && defaults.bool(forKey: keys.showingHome)
@@ -2360,6 +2364,8 @@ public final class AgentLaneStore: ObservableObject {
             ?? discovered.first(where: { DetachedSessions.laneID($0) == foundID })?.session.sessionID
         mergedSessions[laneID] = short
         defaults.set(mergedSessions, forKey: keys.mergedSessions)
+        // A merge names the row's session even when it names the one it had.
+        forgetExactSession(laneID: laneID)
         // A record matched by folder proves nothing about which conversation the row
         // had: only the one the row learned for its own id, or a record it is bound
         // to by id on a Mac that is confirmed.
@@ -3879,9 +3885,11 @@ public final class AgentLaneStore: ObservableObject {
         selectedID = id
         let starting = !session.isAttached
         if !suppressOwnerClaim { claimOwnership(of: session) }
-        // Only the person opening the row lifts what a Stop and Close left; nothing automatic does.
-        if origin == .person { releaseStopAndCloseHold(id) }
         start(session)
+        if session.startBlocked, !session.isAttached {
+            // Not silent: a held row says why it did not start. Only an explicit command lifts the hold.
+            session.showRenameNotice("Held after Stop and Close, so it was not started. Choose Open from the row's menu to start it. This holds only this app on this Mac.")
+        }
         if focus { session.wantsFocus = true }
         updateShown()
         if starting, !detachedIDs.contains(id) { claimAfterAttach() }
@@ -4268,34 +4276,62 @@ public final class AgentLaneStore: ObservableObject {
     /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
     /// opened is taken away; a lane the app lists stays, its terminal ended.
     public func close(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
-        performClose(id, origin: origin, hidingSessions: true)
+        performClose(id, origin: origin)
     }
 
-    /// ``close(_:origin:)``. A row closed after a confirmed Stop and Close does not hide its session
-    /// (`hidingSessions` false): Claude can run a stopped job again under the same id, and it must then be found.
-    func performClose(_ id: AgentLane.ID, origin: LaneChangeOrigin, hidingSessions: Bool) {
+    /// How ``performClose(_:origin:options:)`` is asked to differ from a plain Close.
+    struct CloseOptions {
+        /// Hide the sessions the row attaches. Off after a confirmed Stop and Close: Claude can run a stopped job
+        /// again under the same id, and it must then be found.
+        var hidesSessions = true
+        /// Set only by Stop and Close. When given, the person's close is recorded after ``willCloseLane`` has
+        /// allowed removal (not before), and the row is removed only if this still holds afterwards, since the
+        /// callback may have closed, replaced or changed the row.
+        var verify: (() -> Bool)?
+        /// Run once the row is out of the list, before anything is matched against the lists again.
+        var onRemoved: (() -> Void)?
+    }
+
+    /// ``close(_:origin:)``. Returns whether the row was removed.
+    @discardableResult
+    func performClose(_ id: AgentLane.ID, origin: LaneChangeOrigin, options: CloseOptions = CloseOptions()) -> Bool {
         automaticViewOperations.removeValue(forKey: id)
-        if origin == .person { openLaneCoordinator?.personClosed(id) }
-        if detachedIDs.contains(id) { return closeFound(id) }
-        guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
+        let deferred = options.verify != nil
+        if origin == .person, !deferred { openLaneCoordinator?.personClosed(id) }
+        if detachedIDs.contains(id) { closeFound(id); return true }
+        guard var index = lanes.firstIndex(where: { $0.id == id }) else { return false }
         guard lanes[index].isClosable else {
             sessions[id]?.detach()
-            return
+            return false
         }
+        let before = lanes[index]
+        let sessionBefore = sessions[id]
         let decision = willCloseLane?(lanes[index], sessions[id]?.isAttached == true) ?? .remove
-        if decision == .keepRow {
+        if deferred {
+            // The callback may have closed, replaced or changed the row: it is closed only if it is still this row.
+            guard let now = lanes.firstIndex(where: { $0.id == id }), lanes[now] == before, sessions[id] === sessionBefore,
+                  options.verify?() == true else { return false }
+            index = now
+            if decision == .keepRow {
+                // The app keeps the row: its terminal stays ended, nothing is recreated, and nothing is recorded.
+                sessions[id]?.detach()
+                didCloseLane?(before, .keepRow)
+                return false
+            }
+            if origin == .person { openLaneCoordinator?.personClosed(id) }
+        } else if decision == .keepRow {
             // The row stays, its terminal ended, ready to start again.
             sessions[id]?.detach()
             sessions.removeValue(forKey: id)
             makeSession(for: lanes[index])
             apply(statusFeed?.records ?? [])
             didCloseLane?(lanes[index], .keepRow)
-            return
+            return false
         }
         let closed = lanes[index]
         retireVariant(of: closed)
         retireNames(of: closed, sessionTitle: sessions[id]?.title)
-        if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
+        if options.hidesSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
         forgetExactSession(laneID: id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
@@ -4307,12 +4343,14 @@ public final class AgentLaneStore: ObservableObject {
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
         lanes.remove(at: index)
+        options.onRemoved?()
         if splitID == id { splitID = nil }
         if selectedID == id {
             let neighbour = lanes.indices.contains(index) ? lanes[index] : lanes.last
             selectedID = neighbour?.id == splitID ? lanes.first { $0.id != splitID }?.id : neighbour?.id
             selected?.wantsFocus = true
         }
+        return true
     }
 
     public func cycle(by offset: Int) {
