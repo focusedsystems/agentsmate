@@ -543,7 +543,7 @@ final class StopAndCloseTests: XCTestCase {
     private func lane(_ r: Rig, _ laneID: String) -> AgentLane { r.store.lanes.first { $0.id == laneID }! }
 
     private func setRecord(_ r: Rig, _ laneID: String, agentID: String) {
-        r.store.sessions[laneID]?.update(record: LaneStatus(agent: "claude", state: .working, lane: "x", directory: dir.path,
+        r.store.sessions[laneID]?.update(record: LaneStatus(agent: "claude", state: .running, lane: "x", directory: dir.path,
                                                            sessionID: nil, event: "agents", agentID: agentID))
     }
 
@@ -557,7 +557,7 @@ final class StopAndCloseTests: XCTestCase {
         case .resolvedOwner: r.store.resolvedOwners[laneID] = .init(host: nil, agentID: other)
         case .ownedByStatus: r.store.ownedSessionIDs[laneID] = .init(host: nil, agentID: other)
         case .binding:
-            var hostSessions = HostSessionsConfiguration(ssh: "/usr/bin/false", bindingsCommand: "/usr/bin/false")
+            var hostSessions = HostSessionsConfiguration(bindingsCommand: "/usr/bin/false", ssh: "/usr/bin/false")
             hostSessions.claude = root.appendingPathComponent("no-claude").path
             r.store.configuration.hostSessions = hostSessions
             r.store.knownBindings[""] = [hostSessions.bindingKey(lane(r, laneID)): other]
