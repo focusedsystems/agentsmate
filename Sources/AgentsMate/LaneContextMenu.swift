@@ -172,21 +172,13 @@ struct LaneContextMenu: View {
         // A lane already open here has nothing to reattach. The contextual
         // menu leaves the item out; the menu bar's Agent menu keeps it so
         // its shortcut still answers.
-        // One whose agent has printed that its session exited keeps it, so the person can start it again.
-        let hidden = Self.hiddenCommands(hiding, hidesUnavailable: hidesUnavailable, session: session)
+        let hidden = hidesUnavailable && session.isAttached ? hiding.union([.reattach]) : hiding
         let items = Self.visible(LaneMenuPlan.items(state), hiding: hidden) { item in
             !hidesUnavailable || isAvailable(item)
         }
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
             render(item)
         }
-    }
-
-    /// The commands the menu leaves out: those asked for, and Reattach on a row whose terminal is open and whose agent has
-    /// not ended.
-    static func hiddenCommands(_ hiding: Set<LaneMenuCommand>, hidesUnavailable: Bool,
-                               session: AgentLaneSession) -> Set<LaneMenuCommand> {
-        hidesUnavailable && session.isAttached && !session.showsAgentExit ? hiding.union([.reattach]) : hiding
     }
 
     /// Whether an item can do anything now: a command that is enabled, or a
