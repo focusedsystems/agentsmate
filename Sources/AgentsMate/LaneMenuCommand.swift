@@ -277,7 +277,8 @@ extension AgentLaneStore {
     func isEnabled(_ command: LaneMenuCommand, for session: AgentLaneSession) -> Bool {
         let id = session.lane.id
         switch command {
-        case .reattach: return isDetached(id) || session.isStarted
+        // A row whose session ended has the same Reattach here as in its bar: exactly that session, or nothing.
+        case .reattach: return isDetached(id) || session.isStarted || session.endedSession != nil
         case .resume: return !isBackgroundLive(id)
         case .resumeHere: return isBackgroundLive(id)
         case .resumeSession: return canResumeSession(id)

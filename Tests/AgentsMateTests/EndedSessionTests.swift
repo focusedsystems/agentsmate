@@ -106,7 +106,7 @@ private final class Rig {
     }
 
     func wire() {
-        session?.startProbeForTests = { [unowned self] launch in starts.append(launch) }
+        session?.startProbeForTests = { [unowned self] launch in self.starts.append(launch) }
     }
 
     var session: AgentLaneSession? { store.sessions["a"] }
@@ -646,6 +646,36 @@ final class EndedSessionStoreTests: XCTestCase {
         // Closing the row forgets it.
         second.store.close("a", origin: .person)
         XCTAssertEqual(first.defaults.stringArray(forKey: first.store.keys.endedSessions) ?? [], [])
+    }
+
+    /// A lane that runs on the hub is remote on the laptop: no tmux client of the laptop's is on the terminal, so nothing is
+    /// recorded there. Its terminal ending still stops everything from starting, until the hub's close arrives.
+    func testARowWithNothingRecordedStillStartsNothingAndTakesTheSharedCloseWhenItArrives() async {
+        let r = rig(Rig())
+        await r.attachAndBind(clients: clientLine(tty: "/dev/ttys001"))
+        XCTAssertNil(r.store.endWatches["a"]?.bound)
+        r.terminalEnds()
+        await settled(r)
+        XCTAssertEqual(r.session?.endedSession, .unconfirmed)
+        r.store.open("a", origin: .system)
+        r.store.openSelected(origin: .system)
+        XCTAssertFalse(r.store.startAttach(laneID: "a", line: "echo attach", size: nil, operation: OpenLaneOperation(id: 2)))
+        r.store.reattach("a", origin: .system)
+        XCTAssertTrue(r.starts.isEmpty)
+        XCTAssertEqual(r.stub.count("list-sessions"), 0)
+        r.store.close("a", origin: .system)
+        XCTAssertTrue(r.store.lanes.isEmpty, "the other Mac's close removes the row")
+        XCTAssertEqual(r.defaults.stringArray(forKey: r.store.keys.endedSessions) ?? [], [])
+    }
+
+    func testTheMenuAndTheBarOfAnEndedRowAreOneRule() async {
+        let r = await keptRow()
+        XCTAssertTrue(r.store.isEnabled(.reattach, for: r.session!))
+        let fresh = rig(Rig())
+        fresh.store.setEndedSession(.unconfirmed, on: fresh.session!)
+        XCTAssertTrue(fresh.store.isEnabled(.reattach, for: fresh.session!), "after a relaunch too")
+        fresh.store.reattach("a", origin: .person)
+        XCTAssertTrue(fresh.starts.isEmpty, "the menu's and the bar's Reattach are the same call: exact session or nothing")
     }
 
     func testClearingTheGuardMakesTheRowOrdinaryAgain() async {
