@@ -77,12 +77,17 @@ public struct SharedLaneList: Equatable, Sendable {
         }
 
         /// Whether two copies say the same thing, apart from where the lane
-        /// sits in the list and when it was last changed.
+        /// sits in the list and when it was last changed. Two entries that
+        /// only style a row the app lists itself are the same when their
+        /// style is: the agent each Mac runs the row with is that Mac's own
+        /// (`backendID` is still written, for readers that require it), so
+        /// it is never a change to the row's shared style.
         public func sameContent(as other: Lane) -> Bool {
             var a = self, b = other
             a.order = 0; b.order = 0
             a.updated = .distantPast; b.updated = .distantPast
             a.titleUpdated = nil; b.titleUpdated = nil
+            if a.overlay == true, b.overlay == true { b.backendID = a.backendID }
             return a == b
         }
     }
@@ -230,6 +235,10 @@ public struct SharedLaneList: Equatable, Sendable {
         let reordered = !moved.isEmpty
         let stamped = local.map { lane -> Lane in
             var lane = lane
+            let theirs = remote.lane(lane.id)
+            // The agent a Mac runs a listed row with is its own: the entry
+            // keeps the one the list already has, so it never replaces it.
+            if lane.overlay == true, let theirs, theirs.overlay == true { lane.backendID = theirs.backendID }
             if let known = base.lane(lane.id) {
                 // The name's own time: when the person or the session changed
                 // it, kept while it stays what the last sync saw.
@@ -237,20 +246,19 @@ public struct SharedLaneList: Equatable, Sendable {
                 else { lane.titleUpdated = known.titleUpdated ?? lane.titleUpdated }
                 guard known.sameContent(as: lane) else {
                     lane.updated = now
+                    // A change of content is not a move: the row stays where the list has it.
+                    if let theirs { lane.order = theirs.order }
                     return lane
                 }
                 // Unchanged here, so the hub's copy stands, even one changed
                 // within the same second as the last sync. A lane moved in
                 // the list here keeps the hub's content at its new place.
-                if var theirs = remote.lane(lane.id) {
-                    if reordered {
-                        theirs.order = lane.order
-                        if moved.contains(lane.id) { theirs.updated = now }
-                    }
+                if var theirs {
+                    if moved.contains(lane.id) { theirs.updated = now }
                     return theirs
                 }
                 lane.updated = moved.contains(lane.id) ? now : known.updated
-            } else if let theirs = remote.lane(lane.id) {
+            } else if let theirs {
                 return firstMerge(mine: lane, theirs: theirs, edited: edited, now: now)
             } else {
                 if lane.title != nil { lane.titleUpdated = lane.titleUpdated ?? min(edited ?? now, now) }
@@ -260,17 +268,32 @@ public struct SharedLaneList: Equatable, Sendable {
         }
         var merged = merge([remote, SharedLaneList(lanes: stamped, closed: closing, restore: restores)], now: now,
                            generated: generated)
+        if reordered {
+            // The rows this Mac holds take its order, each into a place one
+            // of them already held; every other row keeps its place.
+            let present = Set(merged.lanes.map(\.id))
+            var wanted = local.filter { $0.overlay != true && present.contains($0.id) }.map(\.id)[...]
+            let held = Set(wanted)
+            let byID = Dictionary(merged.lanes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            merged.lanes = merged.lanes.map { lane in
+                held.contains(lane.id) ? (wanted.popFirst().flatMap { byID[$0] } ?? lane) : lane
+            }
+        }
         for index in merged.lanes.indices { merged.lanes[index].order = index }
         return merged
     }
 
     /// The lanes whose neighbour above is not the one `base` had, among the
     /// lanes both lists hold: a lane the person moved here, and the one it
-    /// now sits above.
+    /// now sits above. Only the lanes the person opened count. A row the app
+    /// lists itself is placed by the app, and what other Macs show of it is
+    /// its style alone, so where it sits here is never a move.
     static func movedLanes(local: [Lane], base: SharedLaneList) -> Set<String> {
-        let held = Set(base.lanes.map(\.id)).intersection(local.map(\.id))
-        let before = base.lanes.map(\.id).filter(held.contains)
-        let now = local.map(\.id).filter(held.contains)
+        let mine = local.filter { $0.overlay != true }
+        let theirs = base.lanes.filter { $0.overlay != true }
+        let held = Set(theirs.map(\.id)).intersection(mine.map(\.id))
+        let before = theirs.map(\.id).filter(held.contains)
+        let now = mine.map(\.id).filter(held.contains)
         guard before != now else { return [] }
         func above(_ id: String, in ids: [String]) -> String? {
             guard let index = ids.firstIndex(of: id), index > 0 else { return nil }
