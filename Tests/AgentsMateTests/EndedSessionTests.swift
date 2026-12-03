@@ -87,11 +87,13 @@ private final class Rig {
         let defaults = existing ?? UserDefaults(suiteName: suite)!
         self.wants = wants; self.sessionName = name; self.serverExists = exists; self.stub = stub
         self.suite = suite; self.defaults = defaults
+        var closes: (@Sendable (AgentLane) -> Bool)?
+        if feature { closes = { _ in wants.value } }
         let config = AgentLaneStore.Configuration(
             termProgram: "T", defaultsPrefix: "ended.", sessionFileDirectory: nil, usageSources: [], summaryCacheFile: nil,
             pullRequestLedgerFile: nil, pullRequestSeedFile: nil, findsDetachedSessions: false, sharedLanes: nil, showsHome: false,
             liveSnapshotFile: nil, opensActiveOnly: false, displayedExportFile: nil, sessionOwnerFile: nil,
-            closesLaneWhenSessionEnds: feature ? { _ in wants.value } : nil)
+            closesLaneWhenSessionEnds: closes)
         store = AgentLaneStore(configuration: config, backends: [Self.backend(agent: agent, name: name), CommandLaneBackend.shell],
                                statusFeed: nil, defaults: defaults)
         var lane = AgentLane(id: "a", title: "Alpha", directory: URL(fileURLWithPath: "/w/alpha"), backendID: "cx", isClosable: closable)
