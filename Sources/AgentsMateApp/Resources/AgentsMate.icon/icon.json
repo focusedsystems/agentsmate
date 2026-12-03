@@ -1,8 +1,8 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "extended-srgb:1.00000,0.62000,0.18000,1.00000",
-      "extended-srgb:0.95000,0.40000,0.05000,1.00000"
+      "display-p3:0.78000,0.81000,0.86000,1.00000",
+      "display-p3:0.50000,0.54000,0.61000,1.00000"
     ],
     "orientation" : {
       "start" : {
@@ -19,6 +19,17 @@
     {
       "layers" : [
         {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "gray:0.52803,1.00000",
+                  "extended-gray:1.00000,1.00000"
+                ]
+              }
+            }
+          ],
           "glass" : true,
           "image-name" : "Front.svg",
           "name" : "Front",
