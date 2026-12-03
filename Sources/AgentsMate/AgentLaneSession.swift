@@ -175,6 +175,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// The terminal shows Codex's lock screen: the conversation is open in
     /// another app. Bring Session Here is offered while it does.
     @Published public internal(set) var showsCodexLock = false
+    /// The terminal still runs but the agent in it has printed that its
+    /// session has exited (``AgentExitScreen``). Reattach and Resume are
+    /// offered while it does; nothing starts by itself.
+    @Published public internal(set) var showsAgentExit = false
     private var poll: CadenceTimer?
 
     /// Whether the row is on screen.
@@ -528,6 +532,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) ?? false }
         view.onBackgroundSessionRefusal = { [weak self] id in self?.onBackgroundSessionRefusal?(id) }
         showsCodexLock = false
+        showsAgentExit = false
+        view.onAgentExitChange = { [weak self] shown in self?.showsAgentExit = shown }
         if watchesCodexLock {
             view.onCodexLockChange = { [weak self] shown in self?.showsCodexLock = shown }
         }
@@ -693,6 +699,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         view.removeInputHandling()
         if isStarted { hasExited = true }
         showsCodexLock = false
+        showsAgentExit = false
     }
 
     // MARK: LocalProcessTerminalViewDelegate
@@ -728,6 +735,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         let endedByItself = !hasExited
         hasExited = true
         showsCodexLock = false
+        showsAgentExit = false
         poll?.invalidate()
         poll = nil
         if endedByItself { onTerminalEnded?(self) }

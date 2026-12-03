@@ -23,6 +23,10 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// Called with whether the screen is Codex's lock screen, each time that
     /// changes. See ``CodexLockScreen``.
     var onCodexLockChange: ((Bool) -> Void)?
+    /// Called with whether the screen ends on an agent's "Session ... has
+    /// exited" line, each time that changes. See ``AgentExitScreen``.
+    var onAgentExitChange: ((Bool) -> Void)?
+    private var exitShown = false
     private var lockCheck: DispatchWorkItem?
     private var lockShown = false
     private var refusalCheck: DispatchWorkItem?
@@ -103,7 +107,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
         scheduleCaretReveal()
         onOutput?()
         if onBackgroundSessionRefusal != nil { scheduleRefusalCheck() }
-        if onCodexLockChange != nil { scheduleLockCheck() }
+        if onCodexLockChange != nil || onAgentExitChange != nil { scheduleLockCheck() }
     }
 
     /// Read the screen for the lock screen once output has settled.
@@ -111,11 +115,21 @@ open class AgentTerminalView: LocalProcessTerminalView {
         lockCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let handler = self.onCodexLockChange else { return }
-                let shown = CodexLockScreen.isShowing(onScreen: self.getTerminal())
-                guard shown != self.lockShown else { return }
-                self.lockShown = shown
-                handler(shown)
+                guard let self else { return }
+                if let handler = self.onCodexLockChange {
+                    let shown = CodexLockScreen.isShowing(onScreen: self.getTerminal())
+                    if shown != self.lockShown {
+                        self.lockShown = shown
+                        handler(shown)
+                    }
+                }
+                if let handler = self.onAgentExitChange {
+                    let shown = AgentExitScreen.isShowing(onScreen: self.getTerminal())
+                    if shown != self.exitShown {
+                        self.exitShown = shown
+                        handler(shown)
+                    }
+                }
             }
         }
         lockCheck = check

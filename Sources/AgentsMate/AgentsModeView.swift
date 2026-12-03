@@ -784,9 +784,18 @@ struct LaneTerminalPane: View {
     /// about that session; any other row keeps the text it always had.
     static func endedBarText(for session: AgentLaneSession) -> String {
         if let ended = session.endedSession { return ended.message(title: session.title) }
+        // The terminal still runs but the agent in it has ended: nothing is restarted until the person chooses.
+        if session.showsAgentExit, !session.hasExited {
+            return "\(session.title)'s session has exited. Choose Reattach or Resume to continue."
+        }
         return session.backend.keepsRunningWhenDetached
             ? "Detached from \(session.title). The agent keeps running in its lane."
             : "\(session.title) has ended."
+    }
+
+    /// Whether the bar offers Resume: the same command and rule as the row's menu.
+    static func offersResume(_ session: AgentLaneSession, in store: AgentLaneStore) -> Bool {
+        store.isEnabled(.resume, for: session) && store.canResumeBackground(session.id)
     }
 
     var body: some View {
@@ -831,17 +840,22 @@ struct LaneTerminalPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .contain)
             }
-            if session.hasExited || session.endedSession != nil {
+            if session.hasExited || session.endedSession != nil || session.showsAgentExit {
                 Divider()
                 HStack(spacing: 10) {
                     Image(systemName: "pause.circle").foregroundStyle(.secondary)
                     Text(Self.endedBarText(for: session))
                         .font(.callout)
                     Spacer()
+                    if Self.offersResume(session, in: store) {
+                        Button("Resume") { store.resumeBackground(session.id, stoppingBackground: false) }
+                            .help(LaneMenuCommand.resume.help(for: LaneMenuState()) ?? "")
+                    }
                     Button(session.backend.keepsRunningWhenDetached ? "Reattach" : "Start Again") {
                         store.reattach(session.id, origin: .person)
                     }
-                    .keyboardShortcut(.defaultAction)
+                    // A terminal still running takes Return itself; only a click reattaches it.
+                    .keyboardShortcut(session.hasExited || session.endedSession != nil ? KeyboardShortcut.defaultAction : nil)
                     .disabled(session.endedSession == .checking)
                     .help(session.endedSession == nil ? "" : "Attach exactly the session this terminal had, if it is still running. Nothing new is started.")
                 }

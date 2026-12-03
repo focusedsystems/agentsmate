@@ -22,6 +22,16 @@ enum CodexLockScreen {
     /// How many of the last non-empty rows are looked at.
     private static let tailRows = 14
 
+    /// The most characters, without spaces, a footer of unknown wording may have.
+    private static let maxUnknownFooter = 160
+
+    /// What Codex's composer shows. A quote of the lock text is followed by it.
+    private static let composerMarks = ["›", "forshortcuts", "contextleft", "askcodex"]
+
+    private static func isShortFooter(_ rest: String) -> Bool {
+        rest.count <= maxUnknownFooter && !composerMarks.contains { rest.contains($0) }
+    }
+
     /// Hints the footer line may carry after `r retry   f fork`.
     private static let footerHints = ["←/esccommandcenter", "esccommandcenter", "commandcenter",
                                       "^c/qexit", "^cexit", "^ttranscript", "qexit", "exit", "transcript"]
@@ -40,7 +50,13 @@ enum CodexLockScreen {
             rest.removeFirst(heading.count)
             guard rest.hasPrefix(instruction) else { continue }
             rest.removeFirst(instruction.count)
-            guard rest.hasPrefix(keys) else { continue }
+            // A newer Codex may word or order the footer another way. What
+            // follows the instruction is still only a short key hint line
+            // naming Retry; a composer or more transcript is not.
+            guard rest.hasPrefix(keys) else {
+                if rest.contains("retry"), isShortFooter(rest) { return true }
+                continue
+            }
             rest.removeFirst(keys.count)
             var changed = true
             while changed, !rest.isEmpty {
@@ -51,7 +67,7 @@ enum CodexLockScreen {
                     break
                 }
             }
-            if rest.isEmpty { return true }
+            if rest.isEmpty || isShortFooter(rest) { return true }
         }
         return false
     }
