@@ -559,7 +559,7 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
-    private var backends: [String: any LaneBackend] = [:]
+    var backends: [String: any LaneBackend] = [:]
     let defaults: UserDefaults
     /// Where the number in a separate wrapper session's name comes from: random
     /// and large, so a session no list shows is no more likely to have it than
