@@ -780,6 +780,15 @@ struct LaneTerminalPane: View {
     @ObservedObject var session: AgentLaneSession
     let store: AgentLaneStore
 
+    /// What the bar under an ended terminal says. A row an app asked to close when its session ends says only what is known
+    /// about that session; any other row keeps the text it always had.
+    static func endedBarText(for session: AgentLaneSession) -> String {
+        if let ended = session.endedSession { return ended.message(title: session.title) }
+        return session.backend.keepsRunningWhenDetached
+            ? "Detached from \(session.title). The agent keeps running in its lane."
+            : "\(session.title) has ended."
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let phrase = store.laneBadges(for: session.lane).placePhrase {
@@ -812,26 +821,29 @@ struct LaneTerminalPane: View {
                         .foregroundStyle(.secondary)
                     Text(session.title).font(.title3)
                     Text("Not attached").foregroundStyle(.secondary)
-                    Button("Start Session") { store.open(session.id, focus: true, origin: .person) }
-                        .keyboardShortcut(.defaultAction)
-                        .controlSize(.large)
+                    // A row whose session ended starts nothing here: its own bar below reattaches exactly that session.
+                    if session.endedSession == nil {
+                        Button("Start Session") { store.open(session.id, focus: true, origin: .person) }
+                            .keyboardShortcut(.defaultAction)
+                            .controlSize(.large)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .contain)
             }
-            if session.hasExited {
+            if session.hasExited || session.endedSession != nil {
                 Divider()
                 HStack(spacing: 10) {
                     Image(systemName: "pause.circle").foregroundStyle(.secondary)
-                    Text(session.backend.keepsRunningWhenDetached
-                         ? "Detached from \(session.title). The agent keeps running in its lane."
-                         : "\(session.title) has ended.")
+                    Text(Self.endedBarText(for: session))
                         .font(.callout)
                     Spacer()
                     Button(session.backend.keepsRunningWhenDetached ? "Reattach" : "Start Again") {
                         store.reattach(session.id, origin: .person)
                     }
                     .keyboardShortcut(.defaultAction)
+                    .disabled(session.endedSession == .checking)
+                    .help(session.endedSession == nil ? "" : "Attach exactly the session this terminal had, if it is still running. Nothing new is started.")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
