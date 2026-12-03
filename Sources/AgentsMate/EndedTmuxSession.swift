@@ -278,7 +278,7 @@ enum EndedSessionState: Equatable, Sendable {
         case .ended: "\(title)'s session has ended. Nothing was started."
         case .stillRunning: "The terminal for \(title) ended. Its session was still running when checked."
         case .unconfirmed: "The terminal for \(title) ended. Whether its session is still running was not confirmed."
-        case .reattachRefused(let why): "\(why) Nothing was started. New Session starts another."
+        case .reattachRefused(let why): "\(why) Nothing was started. Open a new session for this folder from the + menu."
         }
     }
 }

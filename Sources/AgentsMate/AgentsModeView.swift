@@ -789,6 +789,29 @@ struct LaneTerminalPane: View {
             : "\(session.title) has ended."
     }
 
+    /// The bar for a row whose terminal is open but whose Claude has reported its session ended. The buttons are the
+    /// row menu's own Resume and Stop Agent…, and only a click runs them; Return is left to the terminal.
+    private func endedAgentBar(_ way: EndedAgentWayOut) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pause.circle").foregroundStyle(.secondary)
+            Text(AgentLaneStore.endedAgentText(way, title: session.title)).font(.callout)
+            Spacer()
+            switch way {
+            case .resume:
+                Button("Resume") { store.resumeBackground(session.id, stoppingBackground: false) }
+                    .help(LaneMenuCommand.resume.help(for: LaneMenuState()) ?? "")
+            case .stop:
+                Button("Stop Agent…") { store.menus.pendingStop = .init(id: session.id, title: session.title) }
+                    .help(LaneMenuCommand.stop.help(for: LaneMenuState()) ?? "")
+            case .message:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let phrase = store.laneBadges(for: session.lane).placePhrase {
@@ -831,7 +854,10 @@ struct LaneTerminalPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .contain)
             }
-            if session.hasExited || session.endedSession != nil {
+            if let way = store.endedAgentWayOut(for: session) {
+                Divider()
+                endedAgentBar(way)
+            } else if session.hasExited || session.endedSession != nil {
                 Divider()
                 HStack(spacing: 10) {
                     Image(systemName: "pause.circle").foregroundStyle(.secondary)
