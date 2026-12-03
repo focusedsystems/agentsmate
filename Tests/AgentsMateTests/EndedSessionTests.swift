@@ -39,16 +39,21 @@ private final class StubTmux: BoundedCommandRunner, @unchecked Sendable {
     let hold = LockedValue(false)
 
     func set(clients text: String?) { clients.update { $0 = text.map { Data($0.utf8) } } }
-    func set(listing text: String?) { listing.update { $0 = text.map { Data($0.utf8) } } }
-    func set(identity text: String?) { identity.update { $0 = text.map { Data($0.utf8) } } }
-    func count(_ word: String) -> Int { calls.filter { $0.arguments.contains(word) }.count }
+    /// A listing as the shell line prints it: the output, then the exit status of tmux. Nil is a command that failed.
+    func set(listing text: String?, status: Int = 0) { listing.update { $0 = text.map { Data(($0 + "\nAMRC=\(status)\n").utf8) } } }
+    func set(identity text: String?, status: Int = 0) { identity.update { $0 = text.map { Data(($0 + "\nAMRC=\(status)\n").utf8) } } }
+    /// What tmux prints when nothing answers on the socket, in its own words.
+    func set(listingNoServerOn socket: String) { set(listing: "no server running on \(socket)\n", status: 1) }
+    func count(_ word: String) -> Int { calls.filter { $0.arguments.contains(word) || $0.arguments.contains { $0.contains(word) } }.count }
+    var scripts: [String] { calls.filter { $0.executable == "/bin/sh" }.compactMap { $0.arguments.last } }
 
     func run(executable: String, arguments: [String], environment: [String: String]?, limit: Int, timeout: TimeInterval) async -> Data? {
         lock.withLock { recorded.append(Call(executable: executable, arguments: arguments)) }
         while hold.value { try? await Task.sleep(for: .milliseconds(5)) }
         if arguments.contains("list-clients") { return clients.value }
-        if arguments.last == TmuxSessionEnd.listFormat { return listing.value }
-        if arguments.contains("list-sessions") { return identity.value }
+        if executable == "/bin/sh", arguments.count == 2, arguments[0] == "-c" {
+            return arguments[1].contains(TmuxSessionEnd.listFormat) ? listing.value : identity.value
+        }
         return nil
     }
 }
@@ -142,7 +147,11 @@ final class EndedSessionProofTests: XCTestCase {
                                             serverStart: Int64(serverStart), socket: socket)
 
     private func judge(_ listing: String?, exists: Bool? = true) -> TmuxSessionVerdict {
-        TmuxSessionEnd.judge(bound, listing: listing.map { Data($0.utf8) }, serverProcessExists: exists)
+        TmuxSessionEnd.judge(bound, answer: listing.map { .sessions(Data($0.utf8)) } ?? .failed, serverProcessExists: exists)
+    }
+
+    private func judge(_ answer: TmuxSessionEnd.Answer, exists: Bool?) -> TmuxSessionVerdict {
+        TmuxSessionEnd.judge(bound, answer: answer, serverProcessExists: exists)
     }
 
     func testTheClientOnThisTerminalGivesTheSession() {
@@ -169,7 +178,8 @@ final class EndedSessionProofTests: XCTestCase {
     }
 
     func testEndedIsAnsweredOnlyByTheTwoProofs() {
-        XCTAssertEqual(judge(nil, exists: false), .ended(.serverProcessGone), "the server's process does not exist")
+        XCTAssertEqual(judge(.noServer, exists: false), .ended(.serverProcessGone), "the process is gone and tmux says no server runs there")
+        XCTAssertEqual(judge(nil, exists: false), .unconfirmed(.noAnswer), "a gone process is not enough without tmux's answer")
         XCTAssertEqual(judge(listLine(name: "other", id: "$3"), exists: true), .ended(.sessionAbsentOnSameServer))
         XCTAssertEqual(judge(listLine(name: "other", id: "$3") + listLine(name: "more", id: "$4")), .ended(.sessionAbsentOnSameServer))
     }
@@ -187,7 +197,9 @@ final class EndedSessionProofTests: XCTestCase {
         XCTAssertEqual(judge(listLine(created: 0)), .unconfirmed(.invalidAnswer))
         XCTAssertEqual(judge(listLine(socket: "")), .unconfirmed(.invalidAnswer))
         XCTAssertNil(String(data: Data([0xFF]), encoding: .utf8))
-        XCTAssertEqual(TmuxSessionEnd.judge(bound, listing: Data([0xFF, 0xFE]), serverProcessExists: true), .unconfirmed(.invalidAnswer))
+        XCTAssertEqual(judge(.sessions(Data([0xFF, 0xFE])), exists: true), .unconfirmed(.invalidAnswer))
+        XCTAssertEqual(judge(.noServer, exists: true), .unconfirmed(.inconsistent), "no server, yet the recorded process is there")
+        XCTAssertEqual(judge(.noServer, exists: nil), .unconfirmed(.noAnswer))
         XCTAssertEqual(judge(listLine() + listLine(name: "x", id: "$8", pid: 9999)), .unconfirmed(.inconsistent), "two servers in one answer")
     }
 
@@ -206,34 +218,93 @@ final class EndedSessionProofTests: XCTestCase {
     }
 
     func testTheCommandsAskAndChangeNothing() {
-        for arguments in [AttachedTmuxSession.clientsArguments, TmuxSessionEnd.listArguments] {
-            XCTAssertTrue(arguments.contains("-f") && arguments.contains("/dev/null"))
-            XCTAssertTrue(arguments.contains("list-clients") || arguments.contains("list-sessions"))
+        let script = TmuxSessionEnd.listScript(tmux: tmuxPath, socket: socket, format: TmuxSessionEnd.listFormat)
+        for text in [AttachedTmuxSession.clientsArguments.joined(separator: " "), script] {
+            XCTAssertTrue(text.contains("-f /dev/null"))
+            XCTAssertTrue(text.contains("list-clients") || text.contains("list-sessions"))
             for word in ["new-session", "attach", "kill", "send-keys", "respawn", "run-shell", "source-file", "if-shell"] {
-                XCTAssertFalse(arguments.contains { $0.contains(word) }, word)
+                XCTAssertFalse(text.contains(word), word)
             }
         }
+        XCTAssertTrue(script.contains(" -S '\(socket)' list-sessions"), "the recorded socket, so no other server answers")
+        XCTAssertTrue(script.hasPrefix("exec 2>&1; '\(tmuxPath)' -u -f /dev/null -S "))
     }
 
-    func testTheCheckerReadsOnlyAndGivesUpWithoutAnAnswer() async {
+    func testOnlyTmuxsOwnWordsForNoServerCount() {
+        func answer(_ text: String) -> TmuxSessionEnd.Answer { TmuxSessionEnd.answer(fromScriptOutput: Data(text.utf8), socket: socket) }
+        XCTAssertEqual(answer("no server running on \(socket)\n\nAMRC=1\n"), .noServer)
+        XCTAssertEqual(answer("error connecting to \(socket) (No such file or directory)\n\nAMRC=1\n"), .noServer)
+        XCTAssertEqual(answer("no server running on /private/tmp/tmux-1/other\n\nAMRC=1\n"), .failed, "another socket's words")
+        XCTAssertEqual(answer("no server running on \(socket)\n\nAMRC=0\n"), .sessions(Data("no server running on \(socket)\n".utf8)), "a success is judged as a listing, and is not valid")
+        XCTAssertEqual(answer("error connecting to \(socket) (Permission denied)\n\nAMRC=1\n"), .failed)
+        XCTAssertEqual(answer("no server running on \(socket) at all\n\nAMRC=1\n"), .failed)
+        XCTAssertEqual(answer("no server\n\nAMRC=1\n"), .failed)
+        XCTAssertEqual(answer("no server running on \(socket)\n"), .failed, "no exit status")
+        XCTAssertEqual(answer("\nAMRC=x\n"), .failed)
+        XCTAssertEqual(TmuxSessionEnd.answer(fromScriptOutput: nil, socket: socket), .failed, "a failed or timed-out command")
+        XCTAssertEqual(TmuxSessionEnd.answer(fromScriptOutput: Data([0xFF]), socket: socket), .failed)
+        XCTAssertEqual(answer(listLine() + "\nAMRC=0\n"), .sessions(Data(listLine().utf8)))
+        XCTAssertEqual(judge(answer("no server running on \(socket)\n\nAMRC=0\n"), exists: false), .unconfirmed(.invalidAnswer))
+    }
+
+    func testAGoneProcessNeedsTheSocketToBeEmptyOrWithoutThatName() {
+        XCTAssertEqual(judge(listLine(name: "cx-alpha", id: "$1", pid: 5555, start: 1_800_000_500), exists: false), .unconfirmed(.sameNameReturned),
+                       "a new server has a session of that name: it came back")
+        XCTAssertEqual(judge(listLine(name: "cx-alpha", id: "$7"), exists: false), .unconfirmed(.sameNameReturned), "even with every recorded value")
+        XCTAssertEqual(judge(listLine(name: "other", id: "$1", pid: 5555, start: 1_800_000_500) + listLine(name: "more", id: "$2", pid: 5555, start: 1_800_000_500), exists: false),
+                       .ended(.serverProcessGone), "a new server with other names only")
+        XCTAssertEqual(judge(nil, exists: false), .unconfirmed(.noAnswer))
+        XCTAssertEqual(judge("", exists: false), .unconfirmed(.invalidAnswer))
+        XCTAssertEqual(judge("garbage\n", exists: false), .unconfirmed(.invalidAnswer))
+        XCTAssertEqual(judge(listLine(name: "other") + "half\tline\n", exists: false), .unconfirmed(.invalidAnswer))
+    }
+
+    func testAReusedProcessIdWithAnotherStartTimeIsAnotherServer() {
+        // The process id exists again (another program, or a new tmux): it is not the recorded server, and it proves nothing.
+        XCTAssertEqual(judge(listLine(name: "other", id: "$3", start: 1_800_000_500), exists: true), .unconfirmed(.differentServer))
+        XCTAssertEqual(judge(listLine(start: 1_800_000_500), exists: true), .unconfirmed(.differentServer))
+    }
+
+    func testTheCheckerReadsOnlyOnTheRecordedSocketAndGivesUpWithoutAnAnswer() async {
         let stub = StubTmux()
         let exists = LockedValue<Bool?>(true)
         let checker = TmuxEndChecker(tmux: tmuxPath, runner: stub, serverProcessExists: { _ in exists.value }, recheckDelay: .zero)
         let verdict = await checker.verdict(for: bound)
         XCTAssertEqual(verdict, .unconfirmed(.noAnswer))
         XCTAssertEqual(stub.count("list-sessions"), 2, "one more look when the server's process is still there but did not answer")
+        XCTAssertTrue(stub.scripts.allSatisfy { $0.contains(" -S '\(socket)' list-sessions") })
+        XCTAssertTrue(stub.calls.allSatisfy { $0.executable == "/bin/sh" })
+
         exists.update { $0 = false }
-        let before = stub.calls.count
-        let gone = await checker.verdict(for: bound)
-        XCTAssertEqual(gone, .ended(.serverProcessGone))
-        XCTAssertEqual(stub.calls.count, before, "nothing is asked of tmux when the server's process is gone")
+        let before = stub.count("list-sessions")
+        let failed = await checker.verdict(for: bound)
+        XCTAssertEqual(failed, .unconfirmed(.noAnswer), "a gone process and a failed, timed-out or invalid listing")
+        XCTAssertEqual(stub.count("list-sessions"), before + 1, "no second look: the process is not coming back")
+        stub.set(listingNoServerOn: socket)
+        let none = await checker.verdict(for: bound)
+        XCTAssertEqual(none, .ended(.serverProcessGone))
+        stub.set(listing: listLine(name: "cx-alpha", id: "$1", pid: 5555, start: 1_800_000_500))
+        let returned = await checker.verdict(for: bound)
+        XCTAssertEqual(returned, .unconfirmed(.sameNameReturned))
+        stub.set(listing: listLine(name: "other", id: "$1", pid: 5555, start: 1_800_000_500))
+        let others = await checker.verdict(for: bound)
+        XCTAssertEqual(others, .ended(.serverProcessGone))
+        stub.set(listing: "garbage\n")
+        let invalid = await checker.verdict(for: bound)
+        XCTAssertEqual(invalid, .unconfirmed(.invalidAnswer))
+        stub.set(listing: "unexpected words\n", status: 1)
+        let strange = await checker.verdict(for: bound)
+        XCTAssertEqual(strange, .unconfirmed(.noAnswer))
+
         exists.update { $0 = nil }
+        stub.set(listing: nil)
         let unknown = await checker.verdict(for: bound)
         XCTAssertEqual(unknown, .unconfirmed(.noAnswer))
         let relative = TmuxEndChecker(tmux: "tmux", runner: stub, serverProcessExists: { _ in false }, recheckDelay: .zero)
-        let none = await relative.verdict(for: bound)
-        XCTAssertEqual(none, .unconfirmed(.noAnswer), "a program that is not an absolute path is never run")
-        XCTAssertEqual(stub.calls.filter { $0.executable != tmuxPath }.count, 0)
+        let calls = stub.calls.count
+        let unusable = await relative.verdict(for: bound)
+        XCTAssertEqual(unusable, .unconfirmed(.noAnswer), "a program that is not an absolute path is never run")
+        XCTAssertEqual(stub.calls.count, calls)
     }
 
     func testOnlyAServerProcessThatIsReallyGoneCountsAsGone() {
@@ -271,6 +342,23 @@ final class EndedSessionProofTests: XCTestCase {
         stub.set(identity: identityLine() + identityLine(id: "$8"))
         let twice = await checker.exactAttach(bound)
         guard case .refused = twice else { return XCTFail("two sessions of that name is not an answer") }
+    }
+
+    func testAGoneServerNeverAttachesAnotherSessionOfTheSameName() async {
+        let stub = StubTmux()
+        let checker = TmuxEndChecker(tmux: tmuxPath, runner: stub, serverProcessExists: { _ in false }, recheckDelay: .zero)
+        stub.set(identity: identityLine(id: "$1", created: 1_800_000_900, pid: 5555, start: 1_800_000_500))
+        let answer = await checker.exactAttach(bound)
+        XCTAssertEqual(answer, .notRunning, "it says the session is not running")
+        XCTAssertTrue(stub.calls.isEmpty, "and asks nothing, so nothing can be attached")
+        // With the recorded process still there, the same words from another server are refused, never attached.
+        let alive = TmuxEndChecker(tmux: tmuxPath, runner: stub, serverProcessExists: { _ in true }, recheckDelay: .zero)
+        let other = await alive.exactAttach(bound)
+        XCTAssertEqual(other, .refused("A different session has that name now."))
+        XCTAssertTrue(stub.scripts.allSatisfy { $0.contains(" -S '\(socket)' list-sessions") })
+        stub.set(identity: "no server running on \(socket)\n", status: 1)
+        let none = await alive.exactAttach(bound)
+        guard case .refused = none else { return XCTFail("no server while the process exists is not an answer") }
     }
 
     func testTheMessages() {
@@ -337,7 +425,7 @@ final class EndedSessionStoreTests: XCTestCase {
         XCTAssertNil(hidden(r), "no hidden-session record: nothing is left running, and a later session of that name must show")
         XCTAssertNil(r.defaults.stringArray(forKey: r.store.keys.endedSessions)?.first)
         XCTAssertTrue(r.starts.isEmpty)
-        XCTAssertEqual(r.stub.calls.map(\.arguments).filter { $0.contains("list-sessions") }.count, 1)
+        XCTAssertEqual(r.stub.count("list-sessions"), 1)
     }
 
     func testAServerThatIsGoneCountsOnlyWhenItsProcessIsGone() async {
@@ -352,10 +440,22 @@ final class EndedSessionStoreTests: XCTestCase {
         let gone = rig(Rig())
         await gone.attachAndBind()
         gone.serverExists.update { $0 = false }
+        gone.stub.set(listingNoServerOn: socket)
         gone.terminalEnds()
         let closed = await eventually { gone.store.lanes.isEmpty }
         XCTAssertTrue(closed)
-        XCTAssertEqual(gone.stub.count("list-sessions"), 0)
+        XCTAssertTrue(gone.stub.scripts.allSatisfy { $0.contains(" -S '\(socket)' list-sessions") })
+
+        let returned = rig(Rig())
+        await returned.attachAndBind()
+        returned.serverExists.update { $0 = false }
+        returned.stub.set(listing: listLine(name: "cx-alpha", id: "$1", pid: 5555, start: 1_800_000_500))
+        returned.terminalEnds()
+        await settled(returned)
+        XCTAssertEqual(returned.store.lanes.map(\.id), ["a"], "a session of that name is on a new server: the row stays")
+        XCTAssertEqual(returned.session?.endedSession, .unconfirmed)
+        XCTAssertTrue(returned.closed.isEmpty)
+        XCTAssertTrue(returned.starts.isEmpty)
     }
 
     func testEachFailureKeepsTheRowStartsNothingAndChangesNothing() async {

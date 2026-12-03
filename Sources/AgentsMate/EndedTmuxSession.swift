@@ -54,8 +54,9 @@ struct AttachedTmuxSession: Equatable, Sendable {
 enum TmuxSessionVerdict: Equatable, Sendable {
     /// Both mean the very session recorded is no longer there.
     enum Proof: Equatable, Sendable {
-        /// The operating system says no process has the recorded server's process id: that server exited, and a session
-        /// cannot outlive its server.
+        /// The operating system says no process has the recorded server's process id, so that server exited and a session
+        /// cannot outlive it; and the recorded socket either has no server (tmux says so in its own words) or a server
+        /// whose complete listing has no session of the lane's name.
         case serverProcessGone
         /// The same server (process id, start time and socket) answered a complete listing, and no session has the recorded
         /// id or the recorded name.
@@ -72,21 +73,58 @@ enum TmuxSessionVerdict: Equatable, Sendable {
 
 enum TmuxSessionEnd {
     static let listFormat = "#{session_id}\t#{session_name}\t#{session_created}\t#{pid}\t#{start_time}\t#{socket_path}"
-    static let listArguments = ["-u", "-f", "/dev/null", "list-sessions", "-F", listFormat]
 
-    /// Whether `bound` is gone, from what was found. `listing` is the whole output of `list-sessions` when that command
-    /// succeeded, else nil; `serverProcessExists` is the operating system's answer for the recorded server's process id
-    /// (nil when it could not say).
+    /// What `list-sessions` on the recorded socket came to.
+    enum Answer: Equatable, Sendable {
+        /// The command succeeded: its whole output.
+        case sessions(Data)
+        /// tmux said, in its own words, that no server is running on that socket.
+        case noServer
+        /// Anything else: an error, a time-out, a missing tmux, a lost connection, output too long, or words that are not tmux's.
+        case failed
+    }
+
+    /// The command that lists the sessions of the server on `socket`, through `/bin/sh` so that tmux's own error text and exit
+    /// status can be read: stderr goes to the output, and the exit status is printed last as `AMRC=<n>`, so that a failure is
+    /// told from a success. The shell itself always exits 0.
+    static func listScript(tmux: String, socket: String, format: String) -> String {
+        "exec 2>&1; " + OpenLaneShell.quote(tmux) + " -u -f /dev/null -S " + OpenLaneShell.quote(socket)
+            + " list-sessions -F " + OpenLaneShell.quote(format) + "; rc=$?; printf '\\nAMRC=%s\\n' \"$rc\"; exit 0"
+    }
+
+    /// tmux's own wording, from `client.c` (`client_main`): `no server running on <socket>` when the socket is there but
+    /// nothing answers (ECONNREFUSED), and `error connecting to <socket> (No such file or directory)` when the socket file is
+    /// not there (ENOENT). Any other text, or another socket in the text, is no answer.
+    static func answer(fromScriptOutput output: Data?, socket: String) -> Answer {
+        guard let output, let text = String(data: output, encoding: .utf8), let marker = text.range(of: "\nAMRC=", options: .backwards) else { return .failed }
+        let status = text[marker.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let code = Int(status) else { return .failed }
+        let body = String(text[..<marker.lowerBound])
+        if code == 0 { return .sessions(Data(body.utf8)) }
+        let said = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if said == "no server running on " + socket || said == "error connecting to " + socket + " (No such file or directory)" { return .noServer }
+        return .failed
+    }
+
+    /// Whether `bound` is gone, from what was found. `answer` is what `list-sessions` on the recorded socket came to;
+    /// `serverProcessExists` is the operating system's answer for the recorded server's process id (nil when it could not say).
     ///
     /// The session is called ended only when one of these holds, and in no other case:
-    /// 1. the operating system says the recorded server's process does not exist; or
-    /// 2. a complete, valid listing from a server with the recorded process id, start time and socket has no session with the
-    ///    recorded id and none with the recorded name.
+    /// 1. the operating system says the recorded server's process does not exist, and the recorded socket either has no server
+    ///    (in tmux's own words) or answers a complete, valid listing with no session of the recorded name. A listing with that
+    ///    name, even from a server that started since, is a session that came back, and keeps the row; or
+    /// 2. the server's process exists, and a complete, valid listing from a server with the recorded process id, start time and
+    ///    socket has no session with the recorded id and none with the recorded name.
     /// A server that is merely unreachable, a different server (which may reuse every id), a listing that is partial or
     /// invalid, a same-named session with another id, or any command failure keeps the row.
-    static func judge(_ bound: AttachedTmuxSession, listing: Data?, serverProcessExists: Bool?) -> TmuxSessionVerdict {
-        if serverProcessExists == false { return .ended(.serverProcessGone) }
-        guard let listing else { return .unconfirmed(.noAnswer) }
+    static func judge(_ bound: AttachedTmuxSession, answer: Answer, serverProcessExists: Bool?) -> TmuxSessionVerdict {
+        let gone = serverProcessExists == false
+        let listing: Data
+        switch answer {
+        case .failed: return .unconfirmed(.noAnswer)
+        case .noServer: return gone ? .ended(.serverProcessGone) : .unconfirmed(serverProcessExists == nil ? .noAnswer : .inconsistent)
+        case .sessions(let data): listing = data
+        }
         guard let text = String(data: listing, encoding: .utf8) else { return .unconfirmed(.invalidAnswer) }
         struct Row { var id: String; var name: String; var created: Int64; var pid: Int64; var start: Int64; var socket: String }
         var rows: [Row] = []
@@ -99,6 +137,11 @@ enum TmuxSessionEnd {
             rows.append(Row(id: id, name: OpenLaneBytes.text(f[1]), created: created, pid: pid, start: start, socket: socket))
         }
         guard let first = rows.first else { return .unconfirmed(.invalidAnswer) }
+        if gone {
+            // Whatever server answers now, a session of this name is not proof that the recorded one ended.
+            if rows.contains(where: { OpenLaneBytes.equal($0.name, bound.name) }) { return .unconfirmed(.sameNameReturned) }
+            return .ended(.serverProcessGone)
+        }
         guard rows.allSatisfy({ $0.pid == first.pid && $0.start == first.start && OpenLaneBytes.equal($0.socket, first.socket) }) else {
             return .unconfirmed(.inconsistent)
         }
@@ -164,6 +207,14 @@ struct TmuxEndChecker: Sendable {
         return AttachedTmuxSession.attached(toTTY: tty, expectedName: expectedName, in: output)
     }
 
+    /// `list-sessions` on exactly the recorded socket, so no other server can answer for it.
+    private func list(format: String, socket: String) async -> TmuxSessionEnd.Answer {
+        guard usable, AttachOnly.isSafePath(socket) else { return .failed }
+        let script = TmuxSessionEnd.listScript(tmux: tmux, socket: socket, format: format)
+        let output = await runner.run(executable: "/bin/sh", arguments: ["-c", script], environment: nil, limit: Self.outputLimit, timeout: timeout)
+        return TmuxSessionEnd.answer(fromScriptOutput: output, socket: socket)
+    }
+
     func verdict(for bound: AttachedTmuxSession) async -> TmuxSessionVerdict {
         guard usable else { return .unconfirmed(.noAnswer) }
         var last: TmuxSessionVerdict = .unconfirmed(.noAnswer)
@@ -173,35 +224,38 @@ struct TmuxEndChecker: Sendable {
                 if Task.isCancelled { return last }
             }
             let exists = serverProcessExists(bound.serverPID)
-            let listing: Data? = exists == false ? nil
-                : await runner.run(executable: tmux, arguments: TmuxSessionEnd.listArguments, environment: nil, limit: Self.outputLimit, timeout: timeout)
-            last = TmuxSessionEnd.judge(bound, listing: listing, serverProcessExists: exists)
+            let answer = await list(format: TmuxSessionEnd.listFormat, socket: bound.socket)
+            last = TmuxSessionEnd.judge(bound, answer: answer, serverProcessExists: exists)
+            // The server's process is still there but did not answer: the moment a last session's server is exiting.
             if last == .unconfirmed(.noAnswer), exists == true { continue }
             return last
         }
         return last
     }
 
-    /// The attach-only line for exactly `bound`, from a fresh look at the server.
+    /// The attach-only line for exactly `bound`, from a fresh look at the server on its socket.
     func exactAttach(_ bound: AttachedTmuxSession) async -> ExactAttachAnswer {
         let this = "this-mac"
-        guard usable, let query = AttachOnly.identityQuery(name: bound.name, host: this, thisMac: [this], tmux: tmux) else {
+        // A server whose process is gone has no session to attach. A session of the same name on a server started since is
+        // another session, and is never attached from here.
+        if serverProcessExists(bound.serverPID) == false { return .notRunning }
+        guard usable, AttachOnly.identityQuery(name: bound.name, host: this, thisMac: [this], tmux: tmux) != nil else {
             return .refused("tmux could not be asked.")
         }
-        guard let output = await runner.run(executable: query.executable, arguments: query.arguments, environment: nil,
-                                            limit: Self.outputLimit, timeout: timeout),
-              let text = String(data: output, encoding: .utf8) else {
-            return serverProcessExists(bound.serverPID) == false ? .notRunning : .refused("tmux did not answer.")
-        }
-        let named = AttachOnly.lines(named: bound.name, in: text)
-        if named.isEmpty { return .notRunning }
-        guard let identity = AttachOnly.identity(named: bound.name, in: text) else { return .refused("The answer was not usable.") }
-        guard AttachOnly.matches(bound.record, identity), OpenLaneBytes.equal(identity.socket, bound.socket) else {
-            return .refused("A different session has that name now.")
-        }
-        switch AttachOnly.plan(kind: "tmux", host: this, identity: identity, thisMac: [this], tmux: tmux, sizing: .shared, recorded: bound.record) {
-        case .attach(let line): return .line(line)
-        case .clickToConnect(let reason), .refused(let reason): return .refused(reason)
+        switch await list(format: AttachOnly.queryFormat, socket: bound.socket) {
+        case .failed: return .refused("tmux did not answer.")
+        case .noServer: return serverProcessExists(bound.serverPID) == false ? .notRunning : .refused("tmux did not answer.")
+        case .sessions(let data):
+            guard let text = String(data: data, encoding: .utf8) else { return .refused("The answer was not usable.") }
+            if AttachOnly.lines(named: bound.name, in: text).isEmpty { return .notRunning }
+            guard let identity = AttachOnly.identity(named: bound.name, in: text) else { return .refused("The answer was not usable.") }
+            guard AttachOnly.matches(bound.record, identity), OpenLaneBytes.equal(identity.socket, bound.socket) else {
+                return .refused("A different session has that name now.")
+            }
+            switch AttachOnly.plan(kind: "tmux", host: this, identity: identity, thisMac: [this], tmux: tmux, sizing: .shared, recorded: bound.record) {
+            case .attach(let line): return .line(line)
+            case .clickToConnect(let reason), .refused(let reason): return .refused(reason)
+            }
         }
     }
 }
