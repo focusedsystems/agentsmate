@@ -105,14 +105,56 @@ final class RestartKeepsSidebarListTests: XCTestCase {
         XCTAssertEqual(same, remote, "the same style under another agent is not a difference")
     }
 
-    func testTheAgentOfARowThePersonOpenedIsStillContent() {
+    func testTheAgentOfARowThePersonOpenedIsNotContent() {
         var one = opened("a", order: 0), two = opened("a", order: 0)
         two.backendID = "other"
+        XCTAssertTrue(one.sameContent(as: two), "the agent is each Mac's own, for an opened row too")
+        two.title = "Other"
         XCTAssertFalse(one.sameContent(as: two))
+        two.title = nil
         one.overlay = true; two.overlay = true
         XCTAssertTrue(one.sameContent(as: two))
         two.overlay = nil
         XCTAssertFalse(one.sameContent(as: two), "a listed entry and an opened row are not the same")
+    }
+
+    func testAnOpenedRowRunWithAnotherAgentHereLeavesTheListAlone() {
+        var mine = base.lanes.map { $0 }
+        for index in mine.indices where mine[index].overlay != true { mine[index].backendID = "x" }
+        let merged = SharedLaneList.reconcile(local: here(mine), base: base, remote: base, closing: [], now: at(50))
+        XCTAssertEqual(merged, base)
+    }
+
+    func testAChangeToAnOpenedRowKeepsTheListsAgentAndItsPlace() {
+        var mine = base.lanes
+        mine[2].backendID = "x"
+        mine[2].title = "Renamed"
+        let merged = SharedLaneList.reconcile(local: here(mine), base: base, remote: base, closing: [], now: at(50))
+        XCTAssertEqual(merged.lanes.map(\.id), ["a", "o1", "b", "o2", "c"])
+        XCTAssertEqual(merged.lane("b")?.backendID, "w")
+        XCTAssertEqual(merged.lane("b")?.title, "Renamed")
+        XCTAssertEqual(merged.lane("b")?.updated, at(50))
+    }
+
+    func testAChangeToARowIsNotMovedByAnotherRowsMove() {
+        let start = SharedLaneList(lanes: [opened("a", order: 0), opened("b", order: 1), opened("c", order: 2),
+                                           opened("d", order: 3), opened("e", order: 4)])
+        var b = opened("b", order: 2)
+        b.title = "Renamed"
+        let local = here([opened("e", order: 0), opened("a", order: 1), b, opened("c", order: 3), opened("d", order: 4)])
+        let merged = SharedLaneList.reconcile(local: local, base: start, remote: start, closing: [], now: at(50))
+        XCTAssertEqual(merged.lane("b")?.title, "Renamed")
+        XCTAssertEqual(merged.lanes.map(\.id), ["e", "b", "a", "c", "d"], "the move reaches the list and b keeps the place it had")
+    }
+
+    func testARowNewToTheListTakesItsOwnAgent() {
+        let start = SharedLaneList(lanes: [opened("a", order: 0)])
+        var fresh = opened("n", order: 1)
+        fresh.backendID = "x"
+        let merged = SharedLaneList.reconcile(local: here([opened("a", order: 0), fresh]), base: start, remote: start,
+                                              closing: [], now: at(50))
+        XCTAssertEqual(merged.lane("n")?.backendID, "x")
+        XCTAssertEqual(merged.lane("a")?.backendID, "w")
     }
 
     func testAnOlderFileReadsAndSyncsWithoutChange() throws {
@@ -318,6 +360,55 @@ final class RestartKeepsSidebarStoreTests: XCTestCase {
         XCTAssertEqual(m1.layout.names["f1"], "Renamed")
         XCTAssertEqual(m1.lanes.first { $0.id == "f1" }?.backendID, "w")
         XCTAssertEqual(m2.lanes.first { $0.id == "f1" }?.backendID, "x")
+    }
+
+    private func folderLane(_ id: String, backend: String) -> AgentLane {
+        AgentLane(id: id, title: "Work", directory: URL(fileURLWithPath: "/tmp/restart-work-\(id)"), backendID: backend, isClosable: true)
+    }
+
+    func testMacsThatRunAnOpenedRowWithAnotherAgentLeaveTheListAndItsOrderAlone() {
+        let hub = RestartHub()
+        let m1 = launch(Mac("hub-mac"), hub: hub, backends: ["w", "x"])
+        let m2 = launch(Mac("laptop"), hub: hub, backends: ["w", "x"])
+        for id in ["a", "b", "c", "d"] { m1.add(folderLane(id, backend: "w"), open: false) }
+        for id in ["a", "b", "c", "d"] { m2.add(folderLane(id, backend: "x"), open: false) }
+        settle([m1, m2], rounds: 3)
+
+        let settled = hub.list
+        let writes = hub.writes
+        XCTAssertEqual(openedIDs(settled), ["a", "b", "c", "d"])
+        XCTAssertEqual(settled?.lanes.map(\.backendID), ["w", "w", "w", "w"])
+        for _ in 0..<3 {
+            settle([m1, m2], rounds: 1)
+            settle([m2, m1], rounds: 1)
+        }
+        XCTAssertEqual(hub.list, settled)
+        XCTAssertEqual(hub.writes, writes)
+        XCTAssertEqual(m1.lanes.first { $0.id == "b" }?.backendID, "w")
+        XCTAssertEqual(m2.lanes.first { $0.id == "b" }?.backendID, "x", "each Mac keeps running the row with its own agent")
+
+        m2.setName("b", to: "Renamed")
+        settle([m2, m1])
+        XCTAssertEqual(hub.list?.lane("b")?.title, "Renamed")
+        XCTAssertEqual(hub.list?.lane("b")?.backendID, "w")
+        XCTAssertEqual(openedIDs(hub.list), ["a", "b", "c", "d"], "a change of content never moves the row")
+        XCTAssertEqual(m1.layout.names["b"], "Renamed")
+
+        m1.layout.moveLane("d", before: "a", lanes: m1.lanes)
+        settle([m1, m2])
+        XCTAssertEqual(openedIDs(hub.list), ["d", "a", "b", "c"], "a move by the person still syncs")
+        XCTAssertEqual(openedIDs(m2), ["d", "a", "b", "c"])
+        XCTAssertEqual(hub.list?.lanes.map(\.backendID), ["w", "w", "w", "w"])
+    }
+
+    func testARowFromTheListIsAddedWithTheListsAgent() {
+        let hub = RestartHub()
+        let m1 = launch(Mac("hub-mac"), hub: hub, backends: ["w", "x"])
+        let m2 = launch(Mac("laptop"), hub: hub, backends: ["w", "x"])
+        m1.add(folderLane("a", backend: "x"), open: false)
+        settle([m1, m2])
+        XCTAssertEqual(m2.lanes.first { $0.id == "a" }?.backendID, "x")
+        XCTAssertEqual(hub.list?.lane("a")?.backendID, "x")
     }
 
     func testAPersonsMoveOfOpenedRowsStillReachesTheOtherMacWithListedRowsBetween() {
