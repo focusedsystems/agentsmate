@@ -210,6 +210,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     #if DEBUG
     /// For tests: read as open here without starting anything.
     func markStartedForTests() { isStarted = true }
+    /// For tests: replaces starting a process. Told the attach-only launch the start would have used, nil for the backend's own.
+    var startProbeForTests: ((TerminalLaunch?) -> Void)?
+    var ttyForTests: String?
     #endif
 
     /// Start by resuming the agent's last conversation, once. Set for lanes
@@ -219,6 +222,26 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// only attaches a running session. If it fails, the terminal ends and
     /// the row shows Reattach, and nothing else runs.
     var attachOnlyLaunch: TerminalLaunch?
+
+    /// Set from the moment the terminal of a lane an app asked to close when its tmux session ends has itself ended, until the
+    /// person reattaches. While it is set ``start(configuration:font:)`` starts nothing unless ``permitsGuardedStart`` says
+    /// the person chose it and an attach-only launch is ready, so no automatic path can run the lane's wrapper (which would
+    /// start a new session) or attach another session of the same name.
+    @Published var endedSession: EndedSessionState?
+    var permitsGuardedStart = false
+    /// Called when the terminal's process ends by itself (not when the app ended it), and, at most every few seconds, when
+    /// the terminal prints.
+    var onTerminalEnded: ((AgentLaneSession) -> Void)?
+    var onTerminalOutput: ((AgentLaneSession) -> Void)?
+
+    /// The name of this terminal's pseudo terminal, which tmux reports as its client's terminal.
+    var terminalTTY: String? {
+        #if DEBUG
+        if let ttyForTests { return isAttached ? ttyForTests : nil }
+        #endif
+        guard isAttached, let process = view.process, process.childfd >= 0, let name = ptsname(process.childfd) else { return nil }
+        return String(cString: name)
+    }
 
     /// The person's login shell, which runs every lane's command.
     nonisolated static var loginShell: String {
@@ -457,6 +480,25 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// running session is left alone: it is already attached.
     func start(configuration: AgentLaneStore.Configuration, font: NSFont) {
         if isAttached { return }
+        if endedSession != nil {
+            // Nothing but the person's Reattach, with the exact attach it prepared, may start this terminal.
+            guard permitsGuardedStart, attachOnlyLaunch != nil else {
+                attachOnlyLaunch = nil
+                return
+            }
+            permitsGuardedStart = false
+        }
+        #if DEBUG
+        if let probe = startProbeForTests {
+            // A test sees what would have run, and nothing runs.
+            probe(attachOnlyLaunch)
+            attachOnlyLaunch = nil
+            isStarted = true
+            hasExited = false
+            generation += 1
+            return
+        }
+        #endif
         var scaleHint: CGFloat?
         if isStarted {
             view.cancelPaste()
@@ -494,7 +536,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
                 guard let self else { return }
                 // At most every few seconds: a busy agent prints many times a second.
                 let now = Date()
-                if self.lastOutputAt.map({ now.timeIntervalSince($0) > 3 }) ?? true { self.lastOutputAt = now }
+                if self.lastOutputAt.map({ now.timeIntervalSince($0) > 3 }) ?? true {
+                    self.lastOutputAt = now
+                    self.onTerminalOutput?(self)
+                }
             }
         }
         startProcess(configuration: configuration)
@@ -673,13 +718,18 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     public nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
         let ended = ObjectIdentifier(source)
-        Task { @MainActor in
-            // A late notice from a view already replaced is not this one's.
-            guard ended == ObjectIdentifier(self.view) else { return }
-            self.hasExited = true
-            self.showsCodexLock = false
-            self.poll?.invalidate()
-            self.poll = nil
-        }
+        Task { @MainActor in self.processEnded(ofView: ended) }
+    }
+
+    func processEnded(ofView ended: ObjectIdentifier) {
+        // A late notice from a view already replaced is not this one's.
+        guard ended == ObjectIdentifier(view) else { return }
+        // A terminal the app ended itself (a detach, a close, a stop) was marked exited first: only one that ended on its own is news.
+        let endedByItself = !hasExited
+        hasExited = true
+        showsCodexLock = false
+        poll?.invalidate()
+        poll = nil
+        if endedByItself { onTerminalEnded?(self) }
     }
 }

@@ -224,6 +224,16 @@ public final class AgentLaneStore: ObservableObject {
         /// treats every lane that way, so an app that cannot tell notifies as
         /// it always did.
         public var isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)?
+        /// Whether a lane's row is closed when the tmux session its terminal was attached to is proved to have ended. Nil,
+        /// the default, turns this off for every lane, so an app that does not set it behaves as it always did.
+        ///
+        /// Only a Codex lane run by a tmux wrapper on this Mac is ever considered, and only one the app is asked about:
+        /// answer false for a lane that must stay (a standing row). The answer is read again just before the row is
+        /// closed. A lane this is on for, whose terminal has ended, never starts a new session by itself: Reattach attaches
+        /// exactly the session its terminal had, or does nothing, and New Session starts another. The row closes as the
+        /// person's own close does (so another Mac's copy closes too), only after tmux and the operating system have shown
+        /// that exact session is gone; whatever the reason it ended, and nothing else is a reason to close.
+        public var closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)?
 
         /// `~/Library/Caches/<bundle id>/agent-pull-requests.json`.
         public static var defaultPullRequestLedgerFile: URL { PullRequestLedgerCache.defaultURL() }
@@ -262,7 +272,9 @@ public final class AgentLaneStore: ObservableObject {
                     sessionOwnerFile: URL? = Configuration.defaultSessionOwnerFile,
                     ownerAppID: String? = nil,
                     isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
-                    mainFolder: URL? = nil, mainFolderName: String? = nil) {
+                    mainFolder: URL? = nil, mainFolderName: String? = nil,
+                    closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)? = nil) {
+            self.closesLaneWhenSessionEnds = closesLaneWhenSessionEnds
             self.mainFolder = mainFolder
             self.mainFolderName = mainFolderName
             self.sessionOwnerFile = sessionOwnerFile
@@ -475,6 +487,15 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Start a lane's process, letting the app prepare it first.
     func start(_ session: AgentLaneSession) {
+        if session.endedSession != nil, !session.isAttached {
+            // Only the person's Reattach, with its exact attach ready, starts a lane whose session ended or is not confirmed.
+            guard session.permitsGuardedStart, session.attachOnlyLaunch != nil else {
+                session.attachOnlyLaunch = nil
+                return
+            }
+            session.start(configuration: configuration, font: font)
+            return
+        }
         if !session.isAttached, let willStartLane, let index = lanes.firstIndex(where: { $0.id == session.id }) {
             let prepared = willStartLane(lanes[index])
             if prepared != lanes[index] {
@@ -1704,6 +1725,10 @@ public final class AgentLaneStore: ObservableObject {
     var openLaneKeyResolutions = 0
     /// The operation that started each lane's current automatic view, so a late close ends only that view.
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
+    /// What is known of each opted-in lane's tmux session and any check in flight; see `AgentLaneStore+EndedSession.swift`.
+    var endWatches: [AgentLane.ID: EndWatch] = [:]
+    /// How a check of a tmux session is run; a test replaces it with one that runs nothing.
+    var makeTmuxEndChecker: (String) -> TmuxEndChecker = { TmuxEndChecker(tmux: $0) }
     @Published private(set) var firstSweepFinished = false
     /// The shortest wait between sweeps the status feed asks for.
     static let liveSweepSpacing: TimeInterval = 20
@@ -2062,7 +2087,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Drop sessions a lane's row attached from the last sweep, once the
     /// lane has stopped them, so they are not listed again before the next.
-    private func forgetDiscovered(claimedBy lane: AgentLane, backend: any LaneBackend) {
+    func forgetDiscovered(claimedBy lane: AgentLane, backend: any LaneBackend) {
         discovered.removeAll { $0.backendID == lane.backendID && DetachedSessions.claims(lane, backend: backend, $0.session) }
     }
 
@@ -3721,6 +3746,8 @@ public final class AgentLaneStore: ObservableObject {
               let session = sessions[id] else { return }
         if lanes[index].backendID != backendID {
             if !lanes[index].isClosable { backendOverrides[id] = backendID }
+            // The person chose another agent for the row: it is no longer waiting on the session that ended.
+            clearEndedSession(session)
             session.detach()
             lanes[index].backendID = backendID
             session.update(lane: lanes[index])
@@ -3770,6 +3797,7 @@ public final class AgentLaneStore: ObservableObject {
               lanes[index].backendID != backendID, let backend = backends[backendID],
               let session = sessions[id] else { return }
         let wasAttached = session.isAttached
+        clearEndedSession(session)
         lanes[index].backendID = backendID
         session.update(lane: lanes[index])
         session.update(backend: backend)
@@ -3811,6 +3839,11 @@ public final class AgentLaneStore: ObservableObject {
             self.layout.move(id, to: section)
         }
         session.onDirectoryChange = { [weak self] session in self?.laneDirectoryChanged(session) }
+        session.onTerminalOutput = { [weak self] session in self?.endedSessionOutput(session) }
+        session.onTerminalEnded = { [weak self] session in self?.endedSessionTerminalEnded(session) }
+        if configuration.closesLaneWhenSessionEnds != nil, defaults.stringArray(forKey: keys.endedSessions)?.contains(id) == true {
+            session.endedSession = .unconfirmed
+        }
         session.onAttachmentChange = { [weak self] session in
             guard let self else { return }
             if session.isStarted { self.restoredPending.remove(session.id) }
@@ -4189,6 +4222,7 @@ public final class AgentLaneStore: ObservableObject {
 
     public func reattach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id] else { return }
+        if session.endedSession != nil { return reattachEnded(session, origin: origin) }
         session.detach()
         open(id, origin: origin)
     }
@@ -4243,11 +4277,18 @@ public final class AgentLaneStore: ObservableObject {
             didCloseLane?(lanes[index], .keepRow)
             return
         }
-        let closed = lanes[index]
+        removeClosedLane(lanes[index], at: index, hidingSessions: true)
+    }
+
+    /// Take a closed lane's row away: its names and variant are retired as for any close, and the session it attached is
+    /// hidden from Detached when it was left running (`hidingSessions`), not when it is known to have ended.
+    func removeClosedLane(_ closed: AgentLane, at index: Int, hidingSessions: Bool) {
+        let id = closed.id
         retireVariant(of: closed)
         retireNames(of: closed, sessionTitle: sessions[id]?.title)
-        hideSessions(of: closed, backend: backends[closed.backendID])
+        if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
+        forgetEndedSession(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
         defer {
             // A session left running shows in Detached again.
@@ -4965,6 +5006,9 @@ public struct AgentsModeKeys: Sendable {
     public var hiddenSessions: String { prefix + "hiddenSessions" }
     /// The session each saved lane was merged into, by lane id.
     public var mergedSessions: String { prefix + "mergedSessions" }
+    /// The lanes whose tmux session ended or was not confirmed running when their terminal ended, for an app that asked to
+    /// close such lanes. Nothing starts such a lane by itself, before or after a relaunch.
+    var endedSessions: String { prefix + "endedSessions" }
     /// The lanes whose other sessions the person left expanded in the list.
     public var expandedSiblings: String { prefix + "expandedSiblings" }
     /// The person's sidebar shape, over the app's defaults
