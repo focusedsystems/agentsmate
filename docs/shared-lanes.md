@@ -115,6 +115,19 @@ list. Another Mac reads the list with
 piping the list to `mkdir -p <dir> && cat > <path>.tmp.$$ && mv <path>.tmp.$$ <path>`
 on the hub, with the same ssh options.
 
+Only the rows the person opened have an order that is shared. A row the app
+lists itself (`overlay` true) is placed by the app on each Mac, so where it
+sits here is never a move, it never changes the order of the other rows, and
+an order change is applied around it: the rows the person opened take the new
+order in the places they already held, and a listed row keeps its place. Its
+`order` is still written, so the file reads as before.
+
+The agent a Mac runs a listed row with is that Mac's own. `backendID` is
+still written on a listed entry, because readers require it, but two listed
+entries that differ only in `backendID` are the same, and a Mac that changes a
+listed row's style keeps the `backendID` the list already holds. A row the
+person opened still carries its agent as part of its content.
+
 A lane's `updated` changes only when this Mac changed the lane: its name,
 icon, colour, section, pin, host or folder, or where it sits in the list. A lane unchanged here takes the hub's copy, so a
 rename on one Mac reaches the others.

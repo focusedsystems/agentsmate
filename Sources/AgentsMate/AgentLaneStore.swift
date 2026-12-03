@@ -1550,18 +1550,33 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Put the lanes this Mac and the list both hold in the list's order,
     /// each into a place one of them already held, unless the order was
-    /// changed here since the sync began.
+    /// changed here since the sync began. A row that came after the sync
+    /// began (one this very apply added) is not a change of order, and a
+    /// place saved for a row not listed yet is kept.
     private func applySharedOrder(_ list: SharedLaneList, captured: [SharedLaneList.Lane]) {
         func ids(_ entries: [SharedLaneList.Lane]) -> [String] { entries.filter { $0.overlay != true }.map(\.id) }
         let local = ids(sharedLaneEntries())
-        guard local == ids(captured).filter(Set(local).contains) else { return }
-        let held = Set(local)
+        let before = ids(captured)
+        let seen = Set(before), here = Set(local)
+        guard local.filter(seen.contains) == before.filter(here.contains) else { return }
+        let held = here
         let wanted = ids(list.lanes).filter(held.contains)
         guard wanted.count == local.count, wanted != local else { return }
         var all = layout.orderedIDs(orderedLanes)
         var next = wanted.makeIterator()
         for index in all.indices where held.contains(all[index]) { all[index] = next.next() ?? all[index] }
-        layout.order = all
+        let known = Set(all)
+        var queue = all[...]
+        var saved: [String] = []
+        for id in layout.order {
+            if known.contains(id) {
+                if let place = queue.popFirst() { saved.append(place) }
+            } else {
+                saved.append(id)
+            }
+        }
+        saved.append(contentsOf: queue)
+        layout.order = saved
     }
 
     /// Take a lane closed on another Mac out of the sidebar. Only the
