@@ -1,4 +1,5 @@
 import XCTest
+import AgentsMateStatus
 @testable import AgentsMate
 
 /// What launch reattaches after the restore brings the rows back. A started terminal is a closure that records the
