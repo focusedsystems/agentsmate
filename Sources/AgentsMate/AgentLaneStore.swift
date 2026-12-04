@@ -1480,6 +1480,42 @@ public final class AgentLaneStore: ObservableObject {
         return entries
     }
 
+    /// The sidebar's filter switches as this Mac has them, by the names the shared list uses.
+    func sharedFilterValues() -> [String: Bool] {
+        [
+            "open": defaults.bool(forKey: keys.filterOpen),
+            "running": defaults.bool(forKey: keys.filterRunning),
+            "waiting": defaults.bool(forKey: keys.filterWaiting),
+            "idle": defaults.bool(forKey: keys.filterIdle),
+            "unread": defaults.bool(forKey: keys.filterUnread),
+            "pinned": defaults.bool(forKey: keys.filterPinned),
+        ]
+    }
+
+    private func filterKey(_ name: String) -> String? {
+        switch name {
+        case "open": return keys.filterOpen
+        case "running": return keys.filterRunning
+        case "waiting": return keys.filterWaiting
+        case "idle": return keys.filterIdle
+        case "unread": return keys.filterUnread
+        case "pinned": return keys.filterPinned
+        default: return nil
+        }
+    }
+
+    /// Take the filter switches another Mac changed. It only sets what the lane list is narrowed to:
+    /// it opens, attaches and starts nothing. A switch changed here since the sync began (`captured`
+    /// is what it was) is left alone, and so is any other saved state.
+    func applySharedFilters(_ filters: SharedLaneList.Filters?, captured: [String: Bool]) {
+        guard let filters, !captured.isEmpty else { return }
+        for name in SharedLaneList.Filters.names {
+            guard let entry = filters[name], let key = filterKey(name), let was = captured[name],
+                  defaults.bool(forKey: key) == was, was != entry.on else { continue }
+            defaults.set(entry.on, forKey: key)
+        }
+    }
+
     /// Bring the sidebar in line with a merged list: add the lanes another
     /// Mac opened, take away the ones closed elsewhere (their sessions keep
     /// running), and take names, icons, moves, pins, hosts and order made

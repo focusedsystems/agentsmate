@@ -103,6 +103,47 @@ public struct SharedLaneList: Equatable, Sendable {
         }
     }
 
+    /// The sidebar's status filter switches, shared between Macs. Each one
+    /// carries the time it last changed, and the later change wins.
+    public struct Filters: Equatable, Sendable {
+        public struct Entry: Equatable, Sendable {
+            public var on: Bool
+            public var updated: Date
+
+            public init(on: Bool, updated: Date) {
+                self.on = on
+                self.updated = updated
+            }
+        }
+
+        /// The names of the switches the list carries. Anything else in a
+        /// file is ignored, so a later build can add one.
+        public static let names = ["open", "running", "waiting", "idle", "unread", "pinned"]
+
+        public var entries: [String: Entry]
+
+        public init(entries: [String: Entry] = [:]) { self.entries = entries }
+
+        subscript(name: String) -> Entry? { entries[name] }
+
+        /// Every switch's newest entry; on the same second, the one that is on.
+        static func merge(_ copies: [Filters?]) -> Filters? {
+            var merged: [String: Entry] = [:]
+            for copy in copies.compactMap({ $0 }) {
+                for (name, entry) in copy.entries {
+                    if let held = merged[name] {
+                        if entry.updated > held.updated || (entry.updated == held.updated && entry.on && !held.on) {
+                            merged[name] = entry
+                        }
+                    } else {
+                        merged[name] = entry
+                    }
+                }
+            }
+            return merged.isEmpty ? nil : Filters(entries: merged)
+        }
+    }
+
     public static let currentVersion = 1
     /// How long a closed lane is remembered.
     public static let tombstoneLifetime: TimeInterval = 7 * 24 * 60 * 60
@@ -114,8 +155,12 @@ public struct SharedLaneList: Equatable, Sendable {
     /// restarts sessions after a reboot (`agent-lanes-restore`) must leave
     /// every lane in it alone. Once any copy says false, the merge stays false.
     public var restore: Bool
+    /// The sidebar's filter switches. Nil until a Mac shares them, and never
+    /// written when nil, so a file from before them reads the same.
+    public var filters: Filters?
 
-    public init(lanes: [Lane] = [], closed: [Closed] = [], restore: Bool = true) {
+    public init(lanes: [Lane] = [], closed: [Closed] = [], restore: Bool = true, filters: Filters? = nil) {
+        self.filters = filters
         self.version = Self.currentVersion
         self.lanes = lanes
         self.closed = closed
@@ -194,7 +239,8 @@ public struct SharedLaneList: Equatable, Sendable {
             if a.element.order != b.element.order { return a.element.order < b.element.order }
             return a.offset < b.offset
         }.map { $0.element }
-        return SharedLaneList(lanes: ordered, closed: closed, restore: restore)
+        return SharedLaneList(lanes: ordered, closed: closed, restore: restore,
+                              filters: Filters.merge(copies.map(\.filters)))
     }
 
     /// How far ahead of this Mac's clock a name's time is believed. A Mac
@@ -230,7 +276,8 @@ public struct SharedLaneList: Equatable, Sendable {
     /// lanes after a reboot.
     public static func reconcile(local: [Lane], base: SharedLaneList, remote: SharedLaneList,
                                  closing: [Closed], restores: Bool = true, edited: Date? = nil,
-                                 now: Date = SharedLaneList.now(), generated: Set<String> = []) -> SharedLaneList {
+                                 now: Date = SharedLaneList.now(), generated: Set<String> = [],
+                                 filters localFilters: [String: Bool] = [:]) -> SharedLaneList {
         let moved = movedLanes(local: local, base: base)
         let reordered = !moved.isEmpty
         var changedInPlace: Set<String> = []
@@ -271,8 +318,9 @@ public struct SharedLaneList: Equatable, Sendable {
             }
             return lane
         }
-        var merged = merge([remote, SharedLaneList(lanes: stamped, closed: closing, restore: restores)], now: now,
-                           generated: generated)
+        let mine = SharedLaneList(lanes: stamped, closed: closing, restore: restores,
+                                  filters: stampedFilters(local: localFilters, base: base.filters, remote: remote.filters, now: now))
+        var merged = merge([remote, mine], now: now, generated: generated)
         if reordered {
             // The rows this Mac holds take its order, each into a place one
             // of them already held; every other row keeps its place, and so
@@ -288,6 +336,26 @@ public struct SharedLaneList: Equatable, Sendable {
         }
         for index in merged.lanes.indices { merged.lanes[index].order = index }
         return merged
+    }
+
+    /// This Mac's filter switches with their times. A switch that differs from
+    /// what the last sync saw was changed here, now. One that matches keeps its
+    /// time. A switch this Mac has no time for (nothing synced yet) is offered
+    /// only where the list has none, so it never replaces another Mac's.
+    static func stampedFilters(local: [String: Bool], base: Filters?, remote: Filters?, now: Date) -> Filters? {
+        var entries: [String: Filters.Entry] = [:]
+        for name in Filters.names {
+            if let known = base?[name] {
+                if let value = local[name], value != known.on {
+                    entries[name] = .init(on: value, updated: now)
+                } else {
+                    entries[name] = known
+                }
+            } else if let value = local[name], remote?[name] == nil {
+                entries[name] = .init(on: value, updated: now)
+            }
+        }
+        return entries.isEmpty ? nil : Filters(entries: entries)
     }
 
     /// The lanes whose neighbour above is not the one `base` had, among the
@@ -359,7 +427,7 @@ public struct SharedLaneList: Equatable, Sendable {
 // MARK: Coding
 
 extension SharedLaneList: Codable {
-    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore }
+    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore, filters }
 
     /// One lane or close that does not decode is skipped, not the file.
     private struct Lenient<T: Decodable>: Decodable {
@@ -373,6 +441,7 @@ extension SharedLaneList: Codable {
         lanes = (try container.decodeIfPresent([Lenient<Lane>].self, forKey: .lanes) ?? []).compactMap(\.value)
         closed = (try container.decodeIfPresent([Lenient<Closed>].self, forKey: .closed) ?? []).compactMap(\.value)
         restore = try container.decodeIfPresent(Bool.self, forKey: .restore) ?? true
+        filters = (try? container.decodeIfPresent(Filters.self, forKey: .filters)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -381,6 +450,41 @@ extension SharedLaneList: Codable {
         try container.encode(lanes, forKey: .lanes)
         try container.encode(closed, forKey: .closed)
         try container.encode(restore, forKey: .restore)
+        if let filters { try container.encode(filters, forKey: .filters) }
+    }
+}
+
+extension SharedLaneList.Filters: Codable {
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private struct Wire: Codable {
+        var on: Bool
+        var updated: String
+    }
+
+    /// One switch that does not decode, or is not one this build knows, is skipped.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        var entries: [String: Entry] = [:]
+        for name in Self.names {
+            guard let wire = try? container.decodeIfPresent(Wire.self, forKey: Key(stringValue: name)),
+                  let at = try? SharedLaneDate.decode(wire.updated) else { continue }
+            entries[name] = Entry(on: wire.on, updated: at)
+        }
+        self.entries = entries
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        for name in Self.names {
+            guard let entry = entries[name] else { continue }
+            try container.encode(Wire(on: entry.on, updated: SharedLaneDate.encode(entry.updated)), forKey: Key(stringValue: name))
+        }
     }
 }
 

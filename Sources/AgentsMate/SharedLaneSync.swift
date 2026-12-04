@@ -129,22 +129,24 @@ final class SharedLaneSync {
         let restores = self.restores
         let edited = store.layoutEditedAt
         let generated = store.generatedRowIDs
+        let filters = store.sharedFilterValues()
         io.async {
             let outcome = Result { () throws -> SharedLaneList in
                 let remote = try transport.read().map(SharedLaneList.decode) ?? SharedLaneList()
                 let merged = SharedLaneList.reconcile(local: local, base: base, remote: remote, closing: closing,
-                                                        restores: restores, edited: edited, generated: generated)
+                                                        restores: restores, edited: edited, generated: generated,
+                                                        filters: filters)
                 if merged != remote { try transport.write(merged.encoded()) }
                 return merged
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing) }
+                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, filters: filters) }
             }
         }
     }
 
     private func finish(_ outcome: Result<SharedLaneList, Error>, local: [SharedLaneList.Lane],
-                        closing: [SharedLaneList.Closed]) {
+                        closing: [SharedLaneList.Closed], filters: [String: Bool]) {
         running = false
         switch outcome {
         case .success(let merged):
@@ -154,6 +156,7 @@ final class SharedLaneSync {
             saveCache(merged)
             for close in closing where pendingClosed[close.id] == close.at { pendingClosed.removeValue(forKey: close.id) }
             store?.applyShared(merged, captured: local, skipping: Set(pendingClosed.keys))
+            store?.applySharedFilters(merged.filters, captured: filters)
             appliedOnce = true
         case .failure(let error):
             lastError = "\(error)"
