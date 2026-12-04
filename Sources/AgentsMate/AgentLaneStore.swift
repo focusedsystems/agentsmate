@@ -1740,6 +1740,7 @@ public final class AgentLaneStore: ObservableObject {
     func removeSharedLane(_ id: AgentLane.ID) {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         restoredPending.remove(id)
+        launchReattachPending.remove(id)
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
         lanes.remove(at: index)
@@ -1817,6 +1818,7 @@ public final class AgentLaneStore: ObservableObject {
             // them with the attach-only line, so it starts now and not after the delay. This restore only brings back
             // rows, never terminals, so the two cannot both open a lane. With the switch off nothing here changes.
             if OpenLaneSync.sharedRestoreEnabled { startOpenLaneSync() }
+            reattachWindowEnd = Date().addingTimeInterval(Self.reattachWindow)
             reattachOpenLanes()
         }
         reloadWorkspaces()
@@ -2722,9 +2724,23 @@ public final class AgentLaneStore: ObservableObject {
     /// The lanes the restore brought back that launch may still reattach
     /// (``Configuration/reattachesOpenLanesAtLaunch``). A lane leaves this
     /// once it is attached, once its session is known not to be running, or
-    /// once it can never be attached by itself. Found and detached rows are
-    /// never in it, as they are not in the restore snapshot.
-    private(set) var launchReattachPending: Set<AgentLane.ID> = []
+    /// once it can never be attached by itself. Every row that appears in the
+    /// first ``reattachWindow`` joins it, not only those of the restore
+    /// snapshot: saved, shared and found rows, and rows on the hub. A row in it
+    /// whose session is running counts as active while it waits to attach.
+    private(set) var launchReattachPending: Set<AgentLane.ID> = [] {
+        didSet {
+            for id in oldValue.symmetricDifference(launchReattachPending) {
+                sessions[id]?.update(attachPending: launchReattachPending.contains(id))
+            }
+        }
+    }
+    /// How long after launch a row that was not in the restore snapshot (a saved or shared lane, a found row, a row
+    /// on the hub) may still join the reattach as it appears.
+    static let reattachWindow: TimeInterval = 180
+    private var reattachWindowEnd = Date.distantPast
+    /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
+    private var reattachConsidered: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
     var presenceAnswered = false
     private var presenceAnsweredSubscription: AnyCancellable?
@@ -2742,22 +2758,37 @@ public final class AgentLaneStore: ObservableObject {
     ///   focused or claimed, and nothing is resumed, created, stopped or renamed. A session that has ended stays an
     ///   inactive row.
     func reattachOpenLanes() {
+        queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
-        if statusFeed == nil, configuration.hostSessions == nil {
+        if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil {
             launchReattachPending = []
             return
         }
         if presenceAnswered, let presence = statusFeed?.presence, !presence.isEmpty { apply(presence: presence) }
         for id in launchReattachPending.sorted() {
-            guard let session = sessions[id], lanes.contains(where: { $0.id == id }), !detachedIDs.contains(id),
+            guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
                   !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded,
                   session.unavailableReason == nil, Self.attachesWhenFollowing(session.backend) else {
                 launchReattachPending.remove(id)
                 continue
             }
+            // A found row that shows a session on the hub: exactly that session over ssh, once the hub lists it.
+            if hubFoundRowIDs.contains(id) {
+                if let launch = hubFoundLaunch(for: session.lane) {
+                    reattachQuietly(id, with: launch)
+                } else if let host = hubFoundHost(of: id), hostIsSettled(host) {
+                    launchReattachPending.remove(id)
+                }
+                continue
+            }
             if session.backend.keepsRunningWhenDetached, let name = session.presenceName,
                let attach = session.backend.attachLaunch(for: session.lane, sessionName: name, shell: AgentLaneSession.loginShell) {
                 reattachQuietly(id, with: attach)
+                continue
+            }
+            // A Claude background session on this Mac, by the exact id the row owns or is named by, listed as running.
+            if let launch = exactClaudeAttach(for: session) {
+                reattachQuietly(id, with: launch)
                 continue
             }
             guard let config = configuration.hostSessions else {
@@ -2769,8 +2800,7 @@ public final class AgentLaneStore: ObservableObject {
                 continue
             }
             guard let listing = hostListings[host] else {
-                let asked = listingHosts.map { HostSessions.askedHosts($0).contains { $0.name == host } } ?? false
-                if unknownHosts.contains(host) || !asked { launchReattachPending.remove(id) }
+                if hostIsSettled(host) { launchReattachPending.remove(id) }
                 continue
             }
             launchReattachPending.remove(id)
@@ -2781,6 +2811,33 @@ public final class AgentLaneStore: ObservableObject {
                                                    config: config) else { continue }
             reattachQuietly(id, with: launch)
         }
+    }
+
+    /// Whether a host will not answer for now: it was asked and failed, or it is never asked.
+    private func hostIsSettled(_ host: String) -> Bool {
+        let asked = listingHosts.map { HostSessions.askedHosts($0).contains { $0.name == host } } ?? false
+        return unknownHosts.contains(host) || !asked
+    }
+
+    /// Put every row that has appeared since launch, within ``reattachWindow``, in the set the reattach works through.
+    /// A row is looked at once: one the person closes, or one whose session ends, is not put back.
+    private func queueUnconsideredRows() {
+        guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled,
+              Date() < reattachWindowEnd else { return }
+        for lane in lanes where reattachConsidered.insert(lane.id).inserted {
+            guard let session = sessions[lane.id], !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
+            launchReattachPending.insert(lane.id)
+        }
+    }
+
+    /// The attach of a Claude background session by the exact id a row owns (a binding, a merge, the ledger or a found
+    /// row's own id), when the list of running sessions has it running here. Nothing that matches by name or folder.
+    private func exactClaudeAttach(for session: AgentLaneSession) -> TerminalLaunch? {
+        if let launch = boundSessionLaunch(for: session) { return launch }
+        guard detachedIDs.contains(session.id), let own = DetachedSessions.ownSession(ofLaneID: session.id), own.host == nil,
+              isLive(.init(host: nil, agentID: own.id)) else { return nil }
+        return HostSessions.launch(.claude(id: own.id, host: nil), lane: session.lane, shell: AgentLaneSession.loginShell,
+                                   config: configuration.hostSessions ?? HostSessionsConfiguration())
     }
 
     /// Start the terminal on an attach-only launch and nothing else: no selection, no view, no focus, no ownership claim.
@@ -4654,6 +4711,7 @@ public final class AgentLaneStore: ObservableObject {
         retireNames(of: closed, sessionTitle: sessions[id]?.title)
         if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
+        launchReattachPending.remove(id)
         forgetEndedSession(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
         defer {
@@ -4850,7 +4908,11 @@ public final class AgentLaneStore: ObservableObject {
             if !ids.isEmpty { held[session.id] = ids }
         }
         objectWillChange.send()
-        defer { noticeStatusSessions(records) }
+        defer {
+            noticeStatusSessions(records)
+            // Rows and sessions appear and answer as the status feed does; launch's reattach follows them for a while.
+            if !launchReattachPending.isEmpty || Date() < reattachWindowEnd { reattachOpenLanes() }
+        }
         // A row that has just picked up a session (its wrapper wrote the id,
         // or a hook reported it) takes it out of Detached now, not at the
         // next sweep. Nothing runs here: the last sweep is matched again.

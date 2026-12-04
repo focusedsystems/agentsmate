@@ -392,7 +392,9 @@ its meaning: it decides whether that snapshot is reopened at launch.
 #### What attaches at launch
 
 The restore brings back rows only. Once it has settled, launch also reattaches
-the lanes of that snapshot whose exact session still runs
+every row whose exact session still runs, for the first three minutes
+(`reattachWindow`) as rows appear: the restore snapshot's, and also saved and
+shared lanes, found rows and rows for sessions on the hub
 (`Configuration.reattachesOpenLanesAtLaunch`, on by default):
 
 - A tmux lane (`keepsRunningWhenDetached` with `tmuxSessions`) attaches when
@@ -400,7 +402,12 @@ the lanes of that snapshot whose exact session still runs
   sources for a session on this Mac, or by that host's answer to the host
   listing (`Configuration.hostSessions`) for any host, this Mac included.
 - A Claude background lane attaches when the host listing shows the same
-  session id running on its host.
+  session id running on its host. On this Mac it also attaches when the list of
+  running sessions (`claude agents --json`) shows the exact id the row owns or,
+  for a found row, is named by, with or without a hosts registry. A name or a
+  folder never picks the session.
+- A found row attaches the same way, by its own exact session; a found row for
+  a session on the hub attaches over ssh once the hub lists that session.
 - Each attach is the attach-only launch. It selects nothing, shows nothing,
   takes no focus and claims no ownership, so what shows stays All Agents or
   the selected lane (`launchShows`). It never resumes, creates, stops or
@@ -411,7 +418,11 @@ the lanes of that snapshot whose exact session still runs
   its lanes inactive.
 - A lane on any other backend, such as a Codex lane that is not in tmux, is
   never attached by itself, so one conversation never gets a second agent
-  process. Found and detached rows are not in the snapshot and are left alone.
+  process.
+- A row in Active is attached. Active counts a row that is attached here or
+  is being attached at launch (it is queued and its session runs). A session
+  that runs with no terminal here and cannot be attached by itself does not
+  count as active.
 - With shared restore on (`OpenLaneSync.sharedRestoreEnabled`), the open-lane
   coordinator does this and this step is skipped.
 

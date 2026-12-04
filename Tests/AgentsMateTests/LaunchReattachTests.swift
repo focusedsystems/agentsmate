@@ -181,4 +181,49 @@ final class LaunchReattachTests: XCTestCase {
         XCTAssertFalse(store.sessions["c"]?.isStarted ?? true)
         XCTAssertFalse(store.sessions["d"]?.isStarted ?? true)
     }
+
+    func testARunningRowCountsAsActiveOnlyWhileItIsAttachingOrAttached() throws {
+        let file = try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "cx-alpha", id: "a"),
+                              .init(directory: "/w/b", backendID: "cx", sessionName: "cx-beta", id: "b")])
+        let store = store(file: file)
+        _ = store.restoreAtLaunch()
+        probe(store)
+        let running = [LanePresence(name: "cx-alpha", directory: "/w/a", attachedClients: 0, hasAgent: true),
+                       LanePresence(name: "cx-beta", directory: "/w/b", attachedClients: 0, hasAgent: true)]
+        store.apply(presence: running)
+        XCTAssertEqual(store.launchReattachPending, ["a", "b"])
+        XCTAssertTrue(store.sessions["a"]?.isAlive ?? false)
+        XCTAssertTrue(store.sessions["a"]?.isActive ?? false, "running and being attached counts as active")
+
+        store.presenceAnswered = true
+        store.reattachOpenLanes()
+        XCTAssertEqual(Set(starts.keys), ["a", "b"])
+        XCTAssertTrue(store.launchReattachPending.isEmpty)
+        XCTAssertFalse(store.sessions["a"]?.isAttachPending ?? true)
+        store.sessions["a"]?.markStartedForTests()
+        XCTAssertTrue(store.sessions["a"]?.isActive ?? false, "attached")
+        XCTAssertFalse(store.sessions["b"]?.isActive ?? true, "running, but nothing is attached and nothing is attaching")
+    }
+
+    func testARowThatAppearsAfterTheRestoreJoinsTheReattach() throws {
+        let file = try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = store(file: file)
+        _ = store.restoreAtLaunch()
+        probe(store)
+        store.presenceAnswered = true
+        store.apply(presence: [LanePresence(name: "cx-alpha", directory: "/w/a", attachedClients: 0, hasAgent: true),
+                               LanePresence(name: "cx-late", directory: "/w/l", attachedClients: 0, hasAgent: true)])
+        store.reattachOpenLanes()
+        XCTAssertEqual(Set(starts.keys), ["a"])
+
+        var late = AgentLane(id: "late", title: "Late", directory: URL(fileURLWithPath: "/w/l"), backendID: "cx")
+        late.sessionName = "cx-late"
+        _ = store.add(late, focus: false, open: false, origin: .system)
+        probe(store)
+        store.apply(presence: [LanePresence(name: "cx-late", directory: "/w/l", attachedClients: 0, hasAgent: true)])
+        store.reattachOpenLanes()
+        XCTAssertEqual(Set(starts.keys), ["a", "late"], "a lane that was not in the restore snapshot attaches too")
+        let line = try XCTUnwrap(starts["late"]??.arguments.last)
+        XCTAssertTrue(line.contains("attach-session") && line.contains("cx-late"), line)
+    }
 }
