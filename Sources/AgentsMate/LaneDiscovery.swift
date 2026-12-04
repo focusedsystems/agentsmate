@@ -449,7 +449,8 @@ enum DetachedSessions {
     /// and a Claude lane share a folder.
     static func unclaimed(_ found: [Found], lanes: [AgentLane], backends: [String: any LaneBackend],
                           heldSessionIDs: [AgentLane.ID: [String]] = [:],
-                          ownedSessionIDs: [AgentLane.ID: OwnedSession] = [:]) -> [Found] {
+                          ownedSessionIDs: [AgentLane.ID: OwnedSession] = [:],
+                          exactHosts: Set<String> = []) -> [Found] {
         let rowIDs = Set(lanes.map(\.id))
         let owned = Set(ownedSessionIDs.filter { rowIDs.contains($0.key) && !$0.value.agentID.isEmpty }.values)
         var reporters: [String: Set<String>] = [:]
@@ -495,7 +496,9 @@ enum DetachedSessions {
                     // Sessions that share a folder are told apart by name alone.
                     let crowded = session.kind == TmuxLaneSessions.kind && session.host == nil
                         && session.directory.map { tmuxPerFolder[LaneStatusMatch.normalizedPath($0)] ?? 0 > 1 } == true
-                    return claims(lane, backend: backend, session, byFolder: !crowded)
+                    // A session on a host in `exactHosts` is held by its id or name only, never by a folder.
+                    let exact = session.host.map(exactHosts.contains) ?? false
+                    return claims(lane, backend: backend, session, byFolder: !crowded && !exact)
                 }
                 guard laneHost(backend) == session.host else { return false }
                 if let same = sameAgent(lane, session) { return same }
