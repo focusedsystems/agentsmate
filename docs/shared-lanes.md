@@ -93,6 +93,28 @@ Each lane field works as follows:
 
 Every key is written, including the null ones.
 
+### Filters
+
+The sidebar's status filters are shared too, in an optional top-level
+`filters` object. A file without it means nothing is shared yet, and an app
+that does not know it ignores it:
+
+```json
+"filters": {
+  "running": { "on": true, "updated": "2026-01-02T03:04:05Z" },
+  "idle": { "on": false, "updated": "2026-01-02T03:04:05Z" }
+}
+```
+
+The names are `open`, `running`, `waiting`, `idle`, `unread` and `pinned`.
+Each switch is merged on its own and the latest change wins; on the same
+second the switch that is on wins. A Mac stamps a switch with the time it
+notices the change, which is at the next sync, so within 30 seconds. A Mac
+that has not synced yet has no time for its switches, so it takes the list's
+and never replaces them. Only the switches sync: not the search text, the
+selection, Home, window size or which sections are folded. Taking a filter
+only narrows the list: it opens, attaches and starts nothing.
+
 ## Merging
 
 Every write reads the list, merges it, and writes it back:
