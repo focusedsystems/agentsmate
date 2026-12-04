@@ -170,17 +170,62 @@ public final class DevelopmentHub: ObservableObject {
         if currentTab == .projects {
             projects[currentHost]?.refreshIfOlder(than: 0)
         } else {
+            model(for: currentHost)?.retryLinkIfFailed()
             model(for: currentHost)?.refreshIfOlder(than: 0)
         }
     }
 
-    /// Shows what an `agentsmate://` link names: the host's list, narrowed to it.
-    public func focus(_ kind: AgentsMateLink.Kind, on web: URL) -> DevelopmentHost {
+    /// Shows what an `agentsmate://` link names. The item is read by itself, so
+    /// it shows within seconds, or says why it could not, whatever the lists are
+    /// doing. An address the app cannot take apart falls back to narrowing the
+    /// list.
+    public func focus(_ kind: AgentsMateLink.Kind, on web: URL, defaults: UserDefaults = .standard) -> DevelopmentHost {
         let host: DevelopmentHost = web.host?.lowercased() == "github.com" ? .github : .azure
         guard let model = development[host] else { return hosts.first ?? host }
-        UserDefaults.standard.set(host.rawValue, forKey: "developmentHost")
-        model.repoFilter = nil
-        model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
+        defaults.set(host.rawValue, forKey: "developmentHost")
+        if let address = Self.address(of: web, kind: kind) {
+            model.openLink(address)
+        } else {
+            model.clearSelection()
+            model.repoFilter = nil
+            model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
+        }
         return host
+    }
+
+    /// What names the one item in a GitHub or Azure DevOps address, or nil when
+    /// the address does not carry enough to read it alone.
+    public static func address(of web: URL, kind: AgentsMateLink.Kind) -> DevItemAddress? {
+        guard AgentsMateLink.kind(of: web) == kind, let host = web.host(percentEncoded: true)?.lowercased() else { return nil }
+        let parts = web.path(percentEncoded: true).split(separator: "/").map { String($0).removingPercentEncoding ?? String($0) }
+        let text = web.absoluteString
+        if host == "github.com" {
+            guard parts.count >= 2 else { return nil }
+            let remote = parts[0] + "/" + parts[1]
+            switch kind {
+            case .pull, .commit:
+                guard let item = AgentsMateLink.identifier(of: web) else { return nil }
+                return DevItemAddress(kind: kind == .pull ? .pull : .commit, remote: remote, item: item, webAddress: text)
+            case .pipeline:
+                guard let at = parts.firstIndex(of: "runs"), at + 1 < parts.count else { return nil }
+                return DevItemAddress(kind: .run, remote: remote, item: parts[at + 1], webAddress: text)
+            }
+        }
+        let organization = host == AzureOrigin.serviceHost
+            ? parts.first.map { "https://" + AzureOrigin.serviceHost + "/" + $0 } : "https://" + host
+        guard let organization else { return nil }
+        switch kind {
+        case .pull, .commit:
+            guard let at = parts.firstIndex(of: "_git"), at >= 1, at + 1 < parts.count,
+                  let item = AgentsMateLink.identifier(of: web) else { return nil }
+            return DevItemAddress(kind: kind == .pull ? .pull : .commit, remote: parts[at - 1] + "/" + parts[at + 1],
+                                  item: item, organization: organization, webAddress: text)
+        case .pipeline:
+            guard let at = parts.firstIndex(of: "_build"), at >= 1,
+                  let id = URLComponents(url: web, resolvingAgainstBaseURL: false)?.queryItems?
+                      .first(where: { $0.name == "buildId" })?.value, Int(id) != nil else { return nil }
+            return DevItemAddress(kind: .run, remote: parts[at - 1] + "/", item: id, organization: organization,
+                                  webAddress: text)
+        }
     }
 }
