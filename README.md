@@ -392,10 +392,9 @@ its meaning: it decides whether that snapshot is reopened at launch.
 #### What attaches at launch
 
 The restore brings back rows only. Once it has settled, launch also reattaches
-every row whose exact session still runs, for the first three minutes
-(`reattachWindow`) as rows appear: the restore snapshot's, and also saved and
-shared lanes, found rows and rows for sessions on the hub
-(`Configuration.reattachesOpenLanesAtLaunch`, on by default):
+every row whose exact session still runs, and does the same for each row that
+appears later: the restore snapshot's, and also saved and shared lanes, found
+rows and rows for sessions on the hub. Every app does this, with no setting:
 
 - A tmux lane (`keepsRunningWhenDetached` with `tmuxSessions`) attaches when
   the same tmux session name is listed on the same host: by the presence
@@ -426,8 +425,6 @@ shared lanes, found rows and rows for sessions on the hub
 - With shared restore on (`OpenLaneSync.sharedRestoreEnabled`), the open-lane
   coordinator does this and this step is skipped.
 
-Set `reattachesOpenLanesAtLaunch = false` to bring back rows only.
-
 ## All Agents
 
 Agents mode opens on All Agents: every active session in the app's lanes on
@@ -446,7 +443,7 @@ All Agents sits at the top of the sidebar (a robot, Lucide's `bot`, since
 macOS has no robot symbol), on View > All Agents (⇧⌘H, rebindable; ⌘0 stays
 Actual Size), at the top of the lanes' menu, and on Escape in the sidebar.
 Launch shows it, and attaches nothing for the card the person has not picked
-except the restored lanes whose exact session still runs, which reattach in the
+except every row whose exact session still runs, which attaches in the
 background (see "What attaches at launch"). Set
 `Configuration.launchShows = .selectedLane` to show the selected lane at
 launch instead, or `showsHome = false` to leave it out. The API and saved keys

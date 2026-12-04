@@ -1818,7 +1818,6 @@ public final class AgentLaneStore: ObservableObject {
             // them with the attach-only line, so it starts now and not after the delay. This restore only brings back
             // rows, never terminals, so the two cannot both open a lane. With the switch off nothing here changes.
             if OpenLaneSync.sharedRestoreEnabled { startOpenLaneSync() }
-            reattachWindowEnd = Date().addingTimeInterval(Self.reattachWindow)
             reattachOpenLanes()
         }
         reloadWorkspaces()
@@ -2724,8 +2723,8 @@ public final class AgentLaneStore: ObservableObject {
     /// The lanes the restore brought back that launch may still reattach
     /// (``Configuration/reattachesOpenLanesAtLaunch``). A lane leaves this
     /// once it is attached, once its session is known not to be running, or
-    /// once it can never be attached by itself. Every row that appears in the
-    /// first ``reattachWindow`` joins it, not only those of the restore
+    /// once it can never be attached by itself. Every row joins it when it
+    /// first appears, at launch or later, not only those of the restore
     /// snapshot: saved, shared and found rows, and rows on the hub. A row in it
     /// whose session is running counts as active while it waits to attach.
     private(set) var launchReattachPending: Set<AgentLane.ID> = [] {
@@ -2735,10 +2734,6 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
     }
-    /// How long after launch a row that was not in the restore snapshot (a saved or shared lane, a found row, a row
-    /// on the hub) may still join the reattach as it appears.
-    static let reattachWindow: TimeInterval = 180
-    private var reattachWindowEnd = Date.distantPast
     /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
     private var reattachConsidered: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
@@ -2819,11 +2814,10 @@ public final class AgentLaneStore: ObservableObject {
         return unknownHosts.contains(host) || !asked
     }
 
-    /// Put every row that has appeared since launch, within ``reattachWindow``, in the set the reattach works through.
+    /// Put every row that has appeared since launch in the set the reattach works through.
     /// A row is looked at once: one the person closes, or one whose session ends, is not put back.
     private func queueUnconsideredRows() {
-        guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled,
-              Date() < reattachWindowEnd else { return }
+        guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled else { return }
         for lane in lanes where reattachConsidered.insert(lane.id).inserted {
             guard let session = sessions[lane.id], !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
             launchReattachPending.insert(lane.id)
@@ -4911,7 +4905,7 @@ public final class AgentLaneStore: ObservableObject {
         defer {
             noticeStatusSessions(records)
             // Rows and sessions appear and answer as the status feed does; launch's reattach follows them for a while.
-            if !launchReattachPending.isEmpty || Date() < reattachWindowEnd { reattachOpenLanes() }
+            reattachOpenLanes()
         }
         // A row that has just picked up a session (its wrapper wrote the id,
         // or a hook reported it) takes it out of Detached now, not at the
