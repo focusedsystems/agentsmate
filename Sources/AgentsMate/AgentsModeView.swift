@@ -994,6 +994,7 @@ struct LaneRow: View {
         }
         .padding(.vertical, 2)
         .padding(.leading, isNested ? 14 : 0)
+        .opacity(session.unavailableReason == nil ? 1 : 0.5)
         .help(helpText)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(session.title)
@@ -1155,6 +1156,7 @@ struct LaneRow: View {
 
     private var helpText: String {
         var lines = ["\(session.title) — \(session.status.title)", session.shortDirectory]
+        if let reason = session.unavailableReason { lines.append(reason) }
         if let subtitle = session.subtitle { lines.insert(subtitle, at: 1) }
         if let summary = session.summary, !summary.isEmpty { lines.append(summary) }
         if !session.recentPrompts.isEmpty {

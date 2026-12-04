@@ -410,6 +410,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// The name the person gave the row; it wins over every other name.
     @Published public internal(set) var customTitle: String?
+    /// Why this row can never start on this Mac (its agent is not one this Mac has), or nil. A row
+    /// with a reason is shown dimmed, keeps its place in the shared list, and starts nothing.
+    @Published public internal(set) var unavailableReason: String?
     /// What the agent wrote to its session file.
     @Published public private(set) var metadata: LaneSessionMetadata?
     /// Called when the agent changes into a state that wants a person.
@@ -523,7 +526,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Start the backend's process, or start it again after it ended. A
     /// running session is left alone: it is already attached.
     func start(configuration: AgentLaneStore.Configuration, font: NSFont) {
-        if isAttached { return }
+        if isAttached || unavailableReason != nil { return }
         if endedSession != nil {
             // Nothing but the person's Reattach, with the exact attach it prepared, may start this terminal.
             guard permitsGuardedStart, attachOnlyLaunch != nil else {

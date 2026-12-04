@@ -1195,9 +1195,10 @@ public final class AgentLaneStore: ObservableObject {
     /// Add one saved lane without showing it, returning its id, or nil when
     /// it is already open.
     @discardableResult
-    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool, origin: LaneChangeOrigin) -> AgentLane.ID? {
+    func addSaved(_ saved: LaneWorkspace.Lane, resume: Bool, origin: LaneChangeOrigin,
+                  scoped: Bool = true, unavailable: String? = nil) -> AgentLane.ID? {
         let path = saved.directory.map { ($0 as NSString).expandingTildeInPath }
-        if let scope = configuration.sessionScope, !scope(path, saved.host) { return nil }
+        if scoped, let scope = configuration.sessionScope, !scope(path, saved.host) { return nil }
         let already: Bool
         if let id = saved.id {
             already = lanes.contains { $0.id == id }
@@ -1239,7 +1240,8 @@ public final class AgentLaneStore: ObservableObject {
             removeDetachedRow(row.id)
         }
         add(lane, focus: false, open: false, origin: origin)
-        if resume {
+        if let unavailable { sessions[lane.id]?.unavailableReason = unavailable }
+        if resume, unavailable == nil {
             sessions[lane.id]?.resumeOnStart = true
             restoredPending.insert(lane.id)
         }
@@ -1458,6 +1460,10 @@ public final class AgentLaneStore: ObservableObject {
     /// list order, and after them the rows the app lists itself that the
     /// person named, pinned, coloured or filed (`overlay` entries, which
     /// never make a row on another Mac). `updated` is left for the sync.
+    /// The list's own entries for the rows kept without their agent on this Mac, so writing the list back
+    /// never takes the wrapper command or variant flag away from them.
+    private var unavailableEntries: [String: SharedLaneList.Lane] = [:]
+
     func sharedLaneEntries() -> [SharedLaneList.Lane] {
         var entries: [SharedLaneList.Lane] = []
         let nameTimes = nameChangedAt
@@ -1467,8 +1473,9 @@ public final class AgentLaneStore: ObservableObject {
                 entries.append(SharedLaneList.Lane(
                     id: lane.id, title: layout.names[lane.id],
                     directory: lane.directory.map { SharedLaneList.tildePath($0.path) },
-                    backendID: lane.backendID, command: wrapper?.command,
-                    variantFlag: wrapper?.variantFlag, variant: lane.variant, host: lane.host,
+                    backendID: lane.backendID, command: wrapper?.command ?? unavailableEntries[lane.id]?.command,
+                    variantFlag: wrapper?.variantFlag ?? unavailableEntries[lane.id]?.variantFlag,
+                    variant: lane.variant, host: lane.host,
                     section: layout.section(of: lane),
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id],
@@ -1583,12 +1590,19 @@ public final class AgentLaneStore: ObservableObject {
                 // Adopted on another Mac: adopt it here, without attaching.
                 adopt(entry.id, into: entry.section, attach: false)
                 applyStyle(entry, now: nil)
-            } else if !lanes.contains(where: { $0.id == entry.id }), backends[entry.backendID] != nil {
-                addSaved(LaneWorkspace.Lane(title: entry.title, directory: entry.directory, backendID: entry.backendID,
-                                            section: entry.section, pinned: entry.pinned, variant: entry.variant,
-                                            sessionName: entry.sessionName, agentSessionID: entry.agentSessionID,
-                                            id: entry.id, host: entry.host),
-                         resume: true, origin: .system)
+            } else if !lanes.contains(where: { $0.id == entry.id }) {
+                // A lane the person opened and the list holds is a row here too. The app's scope is not asked again
+                // (the hub's list is already this app's own), and an agent this Mac does not have still gets its
+                // row, dimmed and unable to start, so it is never dropped without a word.
+                let known = backends[entry.backendID] != nil
+                let reason = known ? nil : "This Mac has no agent “\(entry.backendID)”, so this row cannot start here."
+                if addSaved(LaneWorkspace.Lane(title: entry.title, directory: entry.directory, backendID: entry.backendID,
+                                               section: entry.section, pinned: entry.pinned, variant: entry.variant,
+                                               sessionName: entry.sessionName, agentSessionID: entry.agentSessionID,
+                                               id: entry.id, host: entry.host),
+                            resume: known, origin: .system, scoped: false, unavailable: reason) != nil, !known {
+                    unavailableEntries[entry.id] = entry
+                }
                 applyStyle(entry, now: nil)
             }
         }
@@ -1968,7 +1982,8 @@ public final class AgentLaneStore: ObservableObject {
     /// The host a lane's session runs on, as the snapshot names hosts: the
     /// lane's session host when the hosts registry is known, else this Mac.
     func liveHost(for lane: AgentLane) -> String? {
-        sessionHost(for: lane) ?? liveSelfName
+        // A row that shows a session found on the hub runs there, whatever its backend.
+        hubFoundHost(of: lane.id) ?? sessionHost(for: lane) ?? liveSelfName
     }
 
     /// This Mac's name in the hosts registry, as the snapshot lists it.
@@ -2659,7 +2674,15 @@ public final class AgentLaneStore: ObservableObject {
     private func hubFoundSessions() -> [DetachedSessions.Found] {
         guard configuration.findsDetachedSessions, let hosts = listingHosts, let hub = hosts.hub?.name, hub != hosts.selfName,
               AgentHosts.isValidName(hub), let listing = hostListings[hub], listing.bindingsKnown else { return hubFound }
-        let live = listing.claude.filter { $0.state != .ended }
+        // A backend's rule and the app's scope read a folder as this Mac's own, so the hub's folder is
+        // read as the same place under this Mac's home: the hub's home need not be spelled as this one.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        func here(_ folder: String?) -> String? { HostSessions.folder(folder, onHostWithHome: listing.home, as: home) }
+        let live = listing.claude.filter { $0.state != .ended }.map { record -> LaneStatus in
+            var record = record
+            record.directory = here(record.directory)
+            return record
+        }
         var out: [DetachedSessions.Found] = []
         for backend in availableBackends {
             if let claude = backend as? ClaudeBackgroundLaneBackend, claude.discoversSessions {
@@ -2670,7 +2693,8 @@ public final class AgentLaneStore: ObservableObject {
                 }
             } else if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions, tmux.host == nil, tmux.discovers {
                 for name in listing.tmux where TmuxLaneSessions.isValidSessionName(name) {
-                    let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name, host: hub)
+                    let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name,
+                                                    directory: here(listing.tmuxFolders[name]), host: hub)
                     if tmux.isLaneSession(session) { out.append(.init(backendID: backend.id, session: session)) }
                 }
             }

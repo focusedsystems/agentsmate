@@ -55,6 +55,14 @@ public struct HostSessionListing: Equatable, Sendable {
     public var claude: [LaneStatus]
     /// The names of the tmux sessions there.
     public var tmux: [String]
+    /// The folder each tmux session in ``tmux`` works in (its active pane's
+    /// current folder, as this Mac's own tmux listing reads it), by session
+    /// name. A session the host gave no folder for is missing. Empty from a
+    /// listing made before the folders were asked for.
+    public var tmuxFolders: [String: String] = [:]
+    /// The host's home folder, so a folder in this listing can be read as the
+    /// same place under this Mac's home. Nil from a host that did not send it.
+    public var home: String?
     /// Lane key to Claude session short id, from
     /// ``HostSessionsConfiguration/bindingsCommand``.
     public var bindings: [String: String]
@@ -135,6 +143,8 @@ enum HostSessions {
             self.nonce = nonce
         }
         var tmux: String { "<<agentsmate:\(nonce):tmux>>" }
+        /// After the tmux sessions: the host's home folder, on one line.
+        var home: String { "<<agentsmate:\(nonce):home>>" }
         var bindings: String { "<<agentsmate:\(nonce):bindings>>" }
         /// Before the host's lane status files, one record to a line.
         var records: String { "<<agentsmate:\(nonce):records>>" }
@@ -212,6 +222,9 @@ enum HostSessions {
     static let titleAwkProgram = #"/"type": *"(custom-title|agent-name|ai-title)"/ { l[n++ % 6] = substr($0, 1, 1000) } "# +
         #"END { s = (n > 6) ? n - 6 : 0; for (i = s; i < n; i++) print l[i % 6] }"#
 
+    /// What each tmux session is listed as: its name, a tab, and its active pane's folder.
+    static let tmuxListFormat = "#{session_name}\t#{pane_current_path}"
+
     /// With `statusOnly`, the lighter ask that keeps remote status current:
     /// Claude's session list, the tmux names and the status files, without
     /// running the bindings command.
@@ -219,7 +232,10 @@ enum HostSessions {
                        titles: TitleRequest? = nil) -> String {
         var lines = [ShellQuote.quote(config.claude) + " agents --json 2>/dev/null",
                      "echo; echo " + ShellQuote.quote(marks.tmux),
-                     ShellQuote.quote(config.tmux) + " list-sessions -F '#{session_name}' 2>/dev/null",
+                     // -u: without a UTF-8 locale tmux prints the tab between fields as an underscore.
+                     ShellQuote.quote(config.tmux) + " -u list-sessions -F " + ShellQuote.quote(tmuxListFormat) + " 2>/dev/null",
+                     "echo; echo " + ShellQuote.quote(marks.home),
+                     #"printf '%s\n' "$HOME""#,
                      "echo; echo " + ShellQuote.quote(marks.bindings)]
         // In sh, so a login shell's own rules (zsh ending the whole script
         // on a glob that matches nothing) never cut the listing short.
@@ -265,12 +281,14 @@ enum HostSessions {
             return found.count == 1 ? found[0] : nil
         }
         let statusLines = lines.indices.filter { lines[$0].hasPrefix(marks.status) }
+        let homeMarks = lines.indices.filter { lines[$0] == marks.home }
         let recordMarks = lines.indices.filter { lines[$0] == marks.records }
         let ledgerMarks = lines.indices.filter { lines[$0] == marks.ledger }
         let titleMarks = lines.indices.filter { lines[$0] == marks.titles }
         guard let tmux = only(marks.tmux), let bindings = only(marks.bindings), let end = only(marks.end),
               statusLines.count == 1, case let status = statusLines[0], recordMarks.count <= 1, ledgerMarks.count <= 1,
-              titleMarks.count <= 1,
+              titleMarks.count <= 1, homeMarks.count <= 1,
+              homeMarks.first.map({ tmux < $0 && $0 < bindings }) ?? true,
               titleMarks.first.map({ (recordMarks.first ?? bindings) < $0 && $0 < (ledgerMarks.first ?? status) }) ?? true,
               tmux < bindings, bindings < status, status < end,
               recordMarks.first.map({ bindings < $0 && $0 < status }) ?? true,
@@ -284,7 +302,19 @@ enum HostSessions {
             return text.isEmpty ? nil : LaneStatusDirectory.decode(Data(text.utf8))
         }
         let claude = ClaudeAgentsList.parse(Data(lines[..<tmux].joined(separator: "\n").utf8))
-        let names = lines[(tmux + 1)..<bindings].filter { !$0.isEmpty }
+        var names: [String] = []
+        var folders: [String: String] = [:]
+        // A line is a name, or a name, a tab and its folder; an older listing has names alone.
+        for line in lines[(tmux + 1)..<(homeMarks.first ?? bindings)] where !line.isEmpty {
+            let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(fields[0])
+            guard !name.isEmpty else { continue }
+            names.append(name)
+            if fields.count == 2, isAbsoluteFolder(String(fields[1])) { folders[name] = String(fields[1]) }
+        }
+        let home = homeMarks.first.flatMap { at in
+            lines[(at + 1)..<bindings].first { isAbsoluteFolder($0) }
+        }
         // Any failure, a missing command included, means the bindings are
         // not known.
         let bindingsKnown = code == 0
@@ -294,11 +324,27 @@ enum HostSessions {
             guard fields.count == 2, !fields[0].isEmpty, isValidAgentID(fields[1]) else { continue }
             bound[fields[0]] = fields[1]
         }
-        var listing = HostSessionListing(claude: claude, tmux: Array(names), bindings: bindingsKnown ? bound : [:],
+        var listing = HostSessionListing(claude: claude, tmux: names, bindings: bindingsKnown ? bound : [:],
                                          bindingsKnown: bindingsKnown, records: records)
+        listing.tmuxFolders = folders
+        listing.home = home
         listing.titles = titlesAt.map { parseTitles(Array(lines[($0 + 1)..<(ledgerAt ?? status)])) } ?? RemoteTitles()
         listing.ledger = ledgerAt.map { SessionLedger.parse(listing: Array(lines[($0 + 1)..<status])) }
         return listing
+    }
+
+    /// A folder as a host prints one: absolute, and not absurdly long.
+    static func isAbsoluteFolder(_ path: String) -> Bool { path.hasPrefix("/") && path.count <= 1024 }
+
+    /// `folder`, a path on the host whose home is `home`, as the same place under `localHome`.
+    /// A folder outside the host's home, or a host that sent no home, is left as it is.
+    static func folder(_ folder: String?, onHostWithHome home: String?, as localHome: String) -> String? {
+        guard let folder else { return nil }
+        guard let home, home.count > 1 else { return folder }
+        let root = home.hasSuffix("/") ? String(home.dropLast()) : home
+        if folder == root { return localHome }
+        guard folder.hasPrefix(root + "/") else { return folder }
+        return (localHome.hasSuffix("/") ? String(localHome.dropLast()) : localHome) + String(folder.dropFirst(root.count))
     }
 
     /// The most sessions' titles one answer carries.
