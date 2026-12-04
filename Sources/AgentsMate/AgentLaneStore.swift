@@ -2430,9 +2430,11 @@ public final class AgentLaneStore: ObservableObject {
         }
         let kept = hiddenSessions.filter { entry in
             if entry.hasPrefix("id:") { return !ids.contains(entry) }
-            let last = entry.dropFirst(4).split(separator: "\u{1}", omittingEmptySubsequences: false).last.map(String.init)
-            guard let last else { return true }
-            return !(lane.sessionName == last && lane.host == nil)
+            let parts = entry.dropFirst(4).split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)
+            guard let last = parts.last else { return true }
+            // A row on another Mac undoes the hide of that Mac's session of the same name, as a local one does here.
+            let sameHost = lane.host == nil || (parts.count >= 3 && parts[parts.count - 2] == lane.host)
+            return !(lane.sessionName == last && sameHost)
         }
         guard kept != hiddenSessions else { return }
         hiddenSessions = kept
