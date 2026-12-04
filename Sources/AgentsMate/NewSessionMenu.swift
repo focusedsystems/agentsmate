@@ -1,3 +1,5 @@
+import SwiftUI
+
 /// One entry of a New Session menu, in the order the menu shows them. The
 /// + button, a section's +, the sidebar's empty space and the Agent menu all
 /// build theirs from ``AgentLaneStore/newSessionMenuEntries()``. Every app
