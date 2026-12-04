@@ -183,6 +183,25 @@ The list as last synced is cached at
 at launch, the app shows the cached lanes on top of its own Last Session
 restore.
 
+## Sessions found on the hub
+
+The hub lists the sessions its backends find running (tmux sessions, Claude
+background sessions) that are not saved lanes, as found rows. Another Mac lists
+the same ones, from the hub's answer to the host listing it already asks for
+(`HostSessions`), so no second scan runs and no timer is added. Each Mac's
+backends decide what counts as theirs, as on the hub.
+
+- A found row is matched to saved lanes by exact session id or exact tmux name,
+  never by folder, so a session a lane already holds is not listed again.
+- Listing a session opens, attaches, starts, claims, hides and closes nothing.
+  Opening a row is the person's own action and attaches exactly that session on
+  the hub over ssh, by its short id or whole tmux name. If the hub no longer
+  lists it, nothing starts in its place.
+- Closing a found row hides it on this Mac only. No shared close record is
+  written for a found row.
+- When the hub cannot be reached, rows already listed stay and nothing new is
+  added.
+
 ## Restore keeps every lane
 
 The workspaces file records each lane's `id`, `host`, `command` and

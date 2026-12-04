@@ -487,6 +487,15 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Start a lane's process, letting the app prepare it first.
     func start(_ session: AgentLaneSession) {
+        if hubFoundRowIDs.contains(session.id) {
+            // A session on the hub is only ever attached by its exact id or name there. If the hub does
+            // not list it any more, nothing is started in its place.
+            guard !session.isAttached else { return }
+            guard let launch = hubFoundLaunch(for: session.lane) else { return }
+            session.attachOnlyLaunch = launch
+            session.start(configuration: configuration, font: font)
+            return
+        }
         if session.endedSession != nil, !session.isAttached {
             // Only the person's Reattach, with its exact attach ready, starts a lane whose session ended or is not confirmed.
             guard session.permitsGuardedStart, session.attachOnlyLaunch != nil else {
@@ -1859,7 +1868,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Take what a sweep found and match it against the rows.
     func received(found: [DetachedSessions.Found]) {
-        discovered = found
+        discovered = found + hubFound
         // What the sweep found says which ledger sessions are running, and
         // the rows then own them before the found rows are matched.
         apply(statusFeed?.records ?? [])
@@ -1973,7 +1982,8 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         let wanted = DetachedSessions.unclaimed(inScope, lanes: rows, backends: backends, heldSessionIDs: heldSessionIDs,
-                                                ownedSessionIDs: ownedSessionIDs).filter { !isHidden($0.session) }
+                                                ownedSessionIDs: ownedSessionIDs,
+                                                exactHosts: Set(hubFound.compactMap(\.session.host))).filter { !isHidden($0.session) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         for id in detachedIDs where !wantedIDs.contains(id) && sessions[id]?.isAttached != true {
             removeDetachedRow(id)
@@ -1983,7 +1993,9 @@ public final class AgentLaneStore: ObservableObject {
         // row is not added: it could be a lane's own, and would go again.
         for found in wanted where backends[found.backendID] != nil
             && (!awaitingBindings(for: found) || lanes.contains { $0.id == DetachedSessions.laneID(found) }) {
-            let lane = DetachedSessions.lane(for: found, sharesName: DetachedSessions.sharesName(found, in: shared))
+            var lane = DetachedSessions.lane(for: found, sharesName: DetachedSessions.sharesName(found, in: shared))
+            // A session found on the hub runs there: its row says so, so a stop reaches the hub and not this Mac.
+            if hubFound.contains(found) { lane.host = found.session.host }
             if let index = lanes.firstIndex(where: { $0.id == lane.id }) {
                 // A name another session took or gave up since the row was made.
                 if detachedIDs.contains(lane.id), lanes[index].title != lane.title {
@@ -2558,6 +2570,74 @@ public final class AgentLaneStore: ObservableObject {
         suppressOwnerClaim = before
     }
 
+    // MARK: Sessions found on the hub
+
+    /// Sessions found running on the hub, listed on a Mac that is not the hub. They come from the hub's own
+    /// answer to the host listing (``hostListings``), the one that already keeps remote status current, and
+    /// are filtered by each backend's own rule for what counts as its session. The hub itself lists what its
+    /// backends find, so this is always empty there.
+    private(set) var hubFound: [DetachedSessions.Found] = []
+
+    /// The ids of the found rows that show a session on the hub.
+    var hubFoundRowIDs: Set<AgentLane.ID> {
+        Set(hubFound.map(DetachedSessions.laneID)).intersection(detachedIDs)
+    }
+
+    /// What the hub's last answer lists for this Mac's backends. When the hub has not answered, or its
+    /// bindings are not known, what was last listed stays, so nothing is added or taken away on a guess.
+    private func hubFoundSessions() -> [DetachedSessions.Found] {
+        guard configuration.findsDetachedSessions, let hosts = listingHosts, let hub = hosts.hub?.name, hub != hosts.selfName,
+              AgentHosts.isValidName(hub), let listing = hostListings[hub], listing.bindingsKnown else { return hubFound }
+        let live = listing.claude.filter { $0.state != .ended }
+        var out: [DetachedSessions.Found] = []
+        for backend in availableBackends {
+            if let claude = backend as? ClaudeBackgroundLaneBackend, claude.discoversSessions {
+                for var session in ClaudeBackgroundLaneBackend.sessions(from: live, isLaneSession: claude.isLaneSession,
+                                                                        isRelevant: claude.isRelevant) {
+                    session.host = hub
+                    out.append(.init(backendID: claude.id, session: session))
+                }
+            } else if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions, tmux.host == nil, tmux.discovers {
+                for name in listing.tmux where TmuxLaneSessions.isValidSessionName(name) {
+                    let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name, host: hub)
+                    if tmux.isLaneSession(session) { out.append(.init(backendID: backend.id, session: session)) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// The Mac a found row's session runs on, for a row that shows a session on the hub.
+    func hubFoundHost(of id: AgentLane.ID) -> String? {
+        hubFound.first { DetachedSessions.laneID($0) == id }?.session.host
+    }
+
+    /// Take the hub's latest listing into the found sessions.
+    private func refreshHubFound() {
+        let fresh = hubFoundSessions()
+        guard fresh != hubFound else { return }
+        discovered = discovered.filter { !hubFound.contains($0) } + fresh
+        hubFound = fresh
+    }
+
+    /// The attach for a found row that shows a session on the hub: exactly that session, by its short id or
+    /// its whole tmux name, over ssh, and nothing else. Nil when the hub no longer lists it.
+    func hubFoundLaunch(for lane: AgentLane) -> TerminalLaunch? {
+        guard let found = hubFound.first(where: { DetachedSessions.laneID($0) == lane.id }), let host = found.session.host,
+              let listing = hostListings[host] else { return nil }
+        let target: HostAttachTarget
+        if found.session.kind == ClaudeBackgroundLaneBackend.kind, let id = found.session.agentID,
+           listing.claude.contains(where: { $0.agentID == id && $0.state != .ended }) {
+            target = .claude(id: id, host: host)
+        } else if found.session.kind == TmuxLaneSessions.kind, listing.tmux.contains(found.session.name) {
+            target = .tmux(name: found.session.name, host: host)
+        } else {
+            return nil
+        }
+        return HostSessions.launch(target, lane: lane, shell: AgentLaneSession.loginShell,
+                                   config: configuration.hostSessions ?? HostSessionsConfiguration())
+    }
+
     // MARK: Lane hosts
 
     /// What each lane host had running when asked at launch, by host name.
@@ -2875,6 +2955,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Match status and found sessions again with what the hosts said.
     private func bindingsChanged() {
         if awaitingFirstBindings, hostAsksGoing.isEmpty { awaitingFirstBindings = false }
+        refreshHubFound()
         apply(statusFeed?.records ?? [])
         reconcileDetached()
     }
@@ -4468,7 +4549,7 @@ public final class AgentLaneStore: ObservableObject {
             var polled = record?.isPolled == true ? record : match.find(in: listed)
             var remote: AgentLaneSession.RemoteStatus?
             let exact = match.isExact || ownedSession(for: session.lane) != nil
-            if !detachedIDs.contains(session.id), let host = remoteStatusHost(for: session.lane) {
+            if let host = detachedIDs.contains(session.id) ? hubFoundHost(of: session.id) : remoteStatusHost(for: session.lane) {
                 (record, polled, remote) = remoteView(of: session, on: host, match: match, local: record,
                                                       localPolled: polled, now: now)
             }
