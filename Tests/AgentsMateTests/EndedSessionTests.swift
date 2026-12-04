@@ -405,11 +405,12 @@ final class EndedSessionStoreTests: XCTestCase {
         XCTAssertNil(r.session?.endedSession)
         XCTAssertEqual(r.store.lanes.map(\.id), ["a"])
         XCTAssertTrue(r.closed.isEmpty)
+        // Nothing has confirmed that the session still runs, so the bar no longer says that it does.
+        XCTAssertEqual(LaneTerminalPane.endedBarText(for: r.session!), "The terminal for Alpha ended. Reattach opens its session if it's still running.")
         // What Reattach and an automatic open do is what they always did: the wrapper may start.
         r.store.reattach("a", origin: .person)
         XCTAssertEqual(r.starts.count, 1)
         XCTAssertNil(r.starts.first ?? nil, "the backend's own launch, not an attach-only one")
-        XCTAssertEqual(LaneTerminalPane.endedBarText(for: r.session!), "Detached from Alpha. The agent keeps running in its lane.")
     }
 
     func testAProvenEndClosesTheRowAsAClosedLaneAndHidesNothing() async {
