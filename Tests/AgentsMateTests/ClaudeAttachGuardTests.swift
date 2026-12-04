@@ -65,3 +65,42 @@ final class ClaudeAttachGuardTests: XCTestCase {
         XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "t").closesClaudeLaneWhenSessionEnds)
     }
 }
+
+final class EveryClaudeAttachIsGuardedTests: XCTestCase {
+    /// Every `claude attach` line in the package comes from `ClaudeAttachGuard.line`, so none can show Claude Code's sessions screen.
+    func testNoSourceBuildsAClaudeAttachLineItself() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let walker = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var checked = 0
+        var bare: [String] = []
+        for case let file as URL in walker where file.pathExtension == "swift" {
+            checked += 1
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || line.contains("-e 's/") { continue }
+                // `claude`, a quoted claude, or `config.claude`, then the word attach as shell text.
+                let builds = line.range(of: #"claude[^\n]{0,30}[ "]attach[ "]"#, options: .regularExpression) != nil
+                    || line.contains("exec claude attach") || line.contains("exec \\(claude) attach")
+                if builds, !line.contains("ClaudeAttachGuard.line") { bare.append("\(file.lastPathComponent):\(number + 1): \(trimmed)") }
+            }
+        }
+        XCTAssertGreaterThan(checked, 50, "the scan found the sources")
+        let own = bare.filter { !$0.hasPrefix("ClaudeSessionEnd.swift:") }
+        XCTAssertEqual(own, [], "build the attach with ClaudeAttachGuard.line")
+    }
+
+    func testTheHelperGuardsByDefaultAndAnAppCanOptOut() {
+        XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'"), ClaudeAttachGuard.prefix + "exec claude attach 'ab12cd34'")
+        XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'", guarded: false), "exec claude attach 'ab12cd34'")
+    }
+
+    func testAHostsAttachIsGuardedToo() throws {
+        let launch = try XCTUnwrap(HostSessions.launch(.claude(id: "f4eced18", host: nil), lane: AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w"), backendID: "bg"),
+                                                       shell: "/bin/zsh", config: HostSessionsConfiguration()))
+        let line = try XCTUnwrap(launch.arguments.last)
+        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
+        XCTAssertTrue(line.hasSuffix("attach 'f4eced18'"), line)
+    }
+}

@@ -8,7 +8,7 @@ import Foundation
 /// view), `claude attach` starts `claude agents` as a child process, with `CLAUDE_AGENTS_SELECT` set to the session, and
 /// waits for it. That screen lists every session on the Mac. `CLAUDE_CODE_DISABLE_AGENT_VIEW` would stop it, but also
 /// disables `claude attach` and `--bg` themselves.
-enum ClaudeAttachGuard {
+public enum ClaudeAttachGuard {
     /// Shell text that runs before `exec claude attach <id>`, in the same shell, so the shell's process id becomes
     /// `claude attach`'s. A watcher in the background looks, every fifth of a second, for a child of that process whose
     /// own command line has the word `agents` among its first four words, which is the relaunch, and ends it and its
@@ -17,12 +17,20 @@ enum ClaudeAttachGuard {
     /// It reads process ids, parents and command lines from `ps`, never the terminal's text, and ends when `claude
     /// attach` does. It never runs `claude`, stops nothing and starts nothing. The word is written `ag""ents` so the
     /// watcher's own command line never contains it whole.
-    static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
+    public static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
         + "for __c in $(ps -ax -o pid=,ppid= 2>/dev/null | awk -v p=$__am '$2==p{print $1}'); do "
         + "set -- $(ps -ww -p $__c -o command= 2>/dev/null); "
         + "for __w in \"$1\" \"$2\" \"$3\" \"$4\"; do "
         + "[ \"$__w\" = ag\"\"ents ] && { kill -TERM $(ps -ax -o pid=,ppid= 2>/dev/null | awk -v p=$__c '$2==p{print $1}') $__c 2>/dev/null; break; }; "
         + "done; done; sleep 0.2; done ) </dev/null >/dev/null 2>&1 & "
+
+    /// The one place a `claude attach` line is built, so every attach in the package, on this Mac or on another host, runs
+    /// under the guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed). Unguarded only
+    /// when the caller says so, which is a backend's `keepsToOwnSession` set to false. On another host the line is run by
+    /// that host's shell, which needs only `ps`, `awk` and `kill`.
+    public static func line(claude: String, id: String, guarded: Bool = true) -> String {
+        (guarded ? prefix : "") + "exec " + claude + " attach " + id
+    }
 }
 
 /// What Claude's own list says about one background session after its terminal ended.

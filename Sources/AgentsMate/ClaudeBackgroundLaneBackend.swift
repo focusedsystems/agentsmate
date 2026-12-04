@@ -96,11 +96,8 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
 
     /// The line that attaches exactly `id`, with the guard.
     func attachLine(claude: String, id: String) -> String {
-        attachGuard + "exec \(claude.isEmpty ? "claude" : claude) attach \(ShellQuote.quote(id))"
+        ClaudeAttachGuard.line(claude: claude.isEmpty ? "claude" : claude, id: ShellQuote.quote(id), guarded: keepsToOwnSession)
     }
-
-    /// What runs before the attach so the pane never shows the sessions screen.
-    var attachGuard: String { keepsToOwnSession ? ClaudeAttachGuard.prefix : "" }
 
     public init(id: String = "claude-bg", displayName: String = "Claude (background)", claude: String = "claude",
                 startArguments: [String] = [], name: @escaping @Sendable (AgentLane) -> String = ClaudeBackgroundLaneBackend.folderName) {
@@ -167,7 +164,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             return "mkdir -p \(dir) 2>/dev/null; printf '%s\\n' \"$id\" > \(ShellQuote.quote(path)) 2>/dev/null; "
         } ?? ""
         return "out=$(\(start)) || exit; id=$(printf '%s\\n' \"$out\" | \(parse)); "
-            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)\(guarded ? ClaudeAttachGuard.prefix : "")exec \(claude) attach \"$id\""
+            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)\(ClaudeAttachGuard.line(claude: claude, id: "\"$id\"", guarded: guarded))"
     }
 
     /// Whether the shared list shows a session.
