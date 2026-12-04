@@ -389,6 +389,34 @@ that are attached here, plus those a restore brought back that have not been
 shown yet, and marks the selected one. "Reopen the lanes open at quit" keeps
 its meaning: it decides whether that snapshot is reopened at launch.
 
+#### What attaches at launch
+
+The restore brings back rows only. Once it has settled, launch also reattaches
+the lanes of that snapshot whose exact session still runs
+(`Configuration.reattachesOpenLanesAtLaunch`, on by default):
+
+- A tmux lane (`keepsRunningWhenDetached` with `tmuxSessions`) attaches when
+  the same tmux session name is listed on the same host: by the presence
+  sources for a session on this Mac, or by that host's answer to the host
+  listing (`Configuration.hostSessions`) for any host, this Mac included.
+- A Claude background lane attaches when the host listing shows the same
+  session id running on its host.
+- Each attach is the attach-only launch. It selects nothing, shows nothing,
+  takes no focus and claims no ownership, so what shows stays All Agents or
+  the selected lane (`launchShows`). It never resumes, creates, stops or
+  renames anything.
+- A session that has ended stays an inactive row and nothing starts; clicking
+  it later starts a new one.
+- A host that has not answered is waited for, and one that never does leaves
+  its lanes inactive.
+- A lane on any other backend, such as a Codex lane that is not in tmux, is
+  never attached by itself, so one conversation never gets a second agent
+  process. Found and detached rows are not in the snapshot and are left alone.
+- With shared restore on (`OpenLaneSync.sharedRestoreEnabled`), the open-lane
+  coordinator does this and this step is skipped.
+
+Set `reattachesOpenLanesAtLaunch = false` to bring back rows only.
+
 ## All Agents
 
 Agents mode opens on All Agents: every active session in the app's lanes on
@@ -406,8 +434,10 @@ fills in as they answer.
 All Agents sits at the top of the sidebar (a robot, Lucide's `bot`, since
 macOS has no robot symbol), on View > All Agents (⇧⌘H, rebindable; ⌘0 stays
 Actual Size), at the top of the lanes' menu, and on Escape in the sidebar.
-Launch shows it and attaches nothing until the person picks a card. Set
-`Configuration.launchShows = .selectedLane` to reattach the selected lane at
+Launch shows it, and attaches nothing for the card the person has not picked
+except the restored lanes whose exact session still runs, which reattach in the
+background (see "What attaches at launch"). Set
+`Configuration.launchShows = .selectedLane` to show the selected lane at
 launch instead, or `showsHome = false` to leave it out. The API and saved keys
 keep its first name, Home.
 
