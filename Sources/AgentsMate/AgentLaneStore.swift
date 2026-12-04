@@ -1479,7 +1479,8 @@ public final class AgentLaneStore: ObservableObject {
                 // entry, a bare one, so the clearing reaches the other Macs.
                 styledOverlays.insert(lane.id)
                 entries.append(SharedLaneList.Lane(
-                    id: lane.id, title: layout.names[lane.id], backendID: lane.backendID,
+                    id: SharedFoundIDs.shared(lane.id, selfName: agentHosts?.selfName),
+                    title: layout.names[lane.id], backendID: lane.backendID,
                     section: layout.assignments[lane.id].flatMap { $0.isEmpty ? nil : $0 },
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id], overlay: true,
@@ -1525,6 +1526,28 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
+    /// The section order and sort as this Mac has them, for the shared list.
+    func sharedLayoutValues() -> SharedLaneList.LayoutValues {
+        SharedLaneList.LayoutValues(sections: layout.sections, sort: layout.sort.rawValue)
+    }
+
+    /// Take the section order and sort another Mac changed. It only sets how the list is arranged: it
+    /// opens, attaches and starts nothing, and which sections are folded stays as it is. A setting
+    /// changed here since the sync began (`captured` is what it was) is left alone.
+    func applySharedLayout(_ settings: SharedLaneList.LayoutSettings?, captured: SharedLaneList.LayoutValues) {
+        guard let settings else { return }
+        if let entry = settings.sections {
+            var seen = Set<String>()
+            let names = entry.names.map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !LaneLayout.isReserved($0) && seen.insert($0).inserted }
+            if layout.sections == captured.sections, names != layout.sections { layout.sections = names }
+        }
+        if let entry = settings.sort, let sort = LaneLayout.Sort(rawValue: entry.value),
+           layout.sort.rawValue == captured.sort, sort != layout.sort {
+            layout.sort = sort
+        }
+    }
+
     /// Bring the sidebar in line with a merged list: add the lanes another
     /// Mac opened, take away the ones closed elsewhere (their sessions keep
     /// running), and take names, icons, moves, pins, hosts and order made
@@ -1533,8 +1556,15 @@ public final class AgentLaneStore: ObservableObject {
     /// this Mac had when the sync began; a lane changed here since is left
     /// alone, and so are the `skipping` ids.
     func applyShared(_ list: SharedLaneList, captured: [SharedLaneList.Lane], skipping: Set<String>) {
+        // Found rows are known in the list by the Mac their session runs on; here by the ids this Mac holds them under.
+        let selfName = agentHosts?.selfName
+        var list = list
+        list.lanes = SharedFoundIDs.localEntries(list.lanes, selfName: selfName, hub: agentHosts?.hub?.name,
+                                                 closed: Set(list.closed.map(\.id)))
+        let captured = SharedFoundIDs.localEntries(captured, selfName: selfName)
         let before = Dictionary(captured.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var current = Dictionary(sharedLaneEntries().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var current = Dictionary(SharedFoundIDs.localEntries(sharedLaneEntries(), selfName: selfName).map { ($0.id, $0) },
+                                 uniquingKeysWith: { a, _ in a })
         let live = Set(list.lanes.map(\.id))
         let generated = generatedRowIDs
         for close in list.closed where !live.contains(close.id) && current[close.id]?.overlay != true && current[close.id] != nil
@@ -2312,7 +2342,12 @@ public final class AgentLaneStore: ObservableObject {
         layout.pinned.remove(id)
         layout.assignments.removeValue(forKey: id)
         layout.order.removeAll { $0 == id }
-        if styledOverlays.remove(id) != nil { sharedLanes?.closed(id) }
+        if styledOverlays.remove(id) != nil {
+            let shared = SharedFoundIDs.shared(id, selfName: agentHosts?.selfName)
+            sharedLanes?.closed(shared)
+            // An entry an older build wrote for the same row goes too, so it cannot style the row again.
+            if shared != id { sharedLanes?.closed(id) }
+        }
     }
 
     // MARK: Hidden sessions

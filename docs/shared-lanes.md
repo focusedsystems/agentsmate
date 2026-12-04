@@ -115,6 +115,42 @@ and never replaces them. Only the switches sync: not the search text, the
 selection, Home, window size or which sections are folded. Taking a filter
 only narrows the list: it opens, attaches and starts nothing.
 
+### Section order and sort
+
+The order of the person's sections and how the list is sorted are shared in
+an optional top-level `layout` object. A file without it means nothing is
+shared yet, and an app that does not know it ignores it:
+
+```json
+"layout": {
+  "sections": { "names": ["Work", "Home"], "updated": "2026-01-02T03:04:05Z" },
+  "sort": { "value": "recentFirst", "updated": "2026-01-02T03:04:05Z" }
+}
+```
+
+`names` is the person's own section order (`layout.sections`), and `value` is
+the sort (`manual`, `recentFirst` or `recentLast`). Each is merged on its own
+and the latest change wins, stamped as for the filters; on the same second the
+greater value wins, so every Mac settles on one. A Mac that has never synced
+a setting takes the list's and never replaces it, and offers its own only
+where the list has none and it is not the default. A sort this build does not
+know is left alone. Which sections are folded stays on each Mac. Taking a
+setting only rearranges the list: it opens, attaches and starts nothing.
+
+### Found rows
+
+A session found running (a row the app lists itself, not one the person
+opened) is shared by an `overlay` entry that carries its name, icon, colour,
+pin or section. Its id names the Mac the session runs on, so the same
+session has the same id on every Mac:
+`agentsmate.detached:<backend>:<kind>␁<Mac name>␁<session id or name>`.
+The hub holds its own found rows under the id they always had, with an empty
+Mac name, so what is saved there (names, pins, hidden entries) is never
+rewritten and still applies. Each Mac translates between its own id and the
+shared one as it writes and reads the list. An entry written under the old
+id is read as the hub's session, only when no entry under the shared id exists
+or was closed, and is never changed in the list.
+
 ## Merging
 
 Every write reads the list, merges it, and writes it back:
