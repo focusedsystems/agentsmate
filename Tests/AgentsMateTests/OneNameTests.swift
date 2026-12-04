@@ -81,7 +81,7 @@ final class PlaceholderTitlerTests: XCTestCase {
         let ok = dir.appendingPathComponent("ok.sh"), bad = dir.appendingPathComponent("bad.sh"), slow = dir.appendingPathComponent("slow.sh")
         try "#!/bin/sh\nprintf 'Sample · Fix Login\\n'\n".write(to: ok, atomically: true, encoding: .utf8)
         try "#!/bin/sh\nexit 1\n".write(to: bad, atomically: true, encoding: .utf8)
-        try "#!/bin/sh\nsleep 30\n".write(to: slow, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexec sleep 30\n".write(to: slow, atomically: true, encoding: .utf8)
         for file in [ok, bad, slow] { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path) }
         let made = await PlaceholderTitler.generator(command: [ok.path])("Sample", "fix the login loop")
         XCTAssertEqual(made, "Sample · Fix Login")
