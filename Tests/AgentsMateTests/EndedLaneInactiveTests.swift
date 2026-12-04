@@ -105,6 +105,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         endTerminal(session)
         XCTAssertFalse(session.isActive)
         session.update(record: record("codex", .running, lane: "cx-alpha", at: after), polled: nil, remote: nil, exact: true)
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive)
         XCTAssertTrue(admitsActive(session))
         XCTAssertEqual(session.status, .running)
@@ -130,6 +131,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         XCTAssertEqual(session.status, .detached)
         try await publish(record("codex", .running, lane: "cx-alpha", at: after))
         XCTAssertEqual(session.record?.lane, "cx-alpha")
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive, "the same exact session reporting afterwards")
         XCTAssertTrue(starts.isEmpty)
     }
@@ -158,6 +160,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         let s = store(lanes: [lane("a", backend: "cx", match: .lane("cx-alpha"))])
         let session = s.sessions["a"]!
         session.update(record: record("codex", .done, lane: "cx-alpha", at: before))
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(session.status, .done)
         XCTAssertTrue(admitsActive(session))
@@ -173,6 +176,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         XCTAssertFalse(session.isActive)
         XCTAssertEqual(session.status, .detached)
         session.update(record: record("claude", .done, lane: "cl-alpha", at: after, event: "Stop"))
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(session.status, .done)
     }
@@ -183,6 +187,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         endTerminal(session)
         let listed = record("claude", .done, lane: "cl-alpha", at: before, event: ClaudeAgentsList.event)
         session.update(record: listed, polled: listed, remote: nil, exact: true)
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive, "the agent's own list still shows the session")
         XCTAssertEqual(session.status, .idle)
     }
@@ -196,6 +201,7 @@ final class EndedLaneInactiveTests: XCTestCase {
         XCTAssertFalse(admitsActive(session))
         XCTAssertEqual(session.status, .detached)
         session.update(record: record("claude", .waitingForInput, lane: "pl-alpha", at: after, event: "Notification"))
+        session.update(attachPending: true)  // launch is attaching its running session
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(session.status, .waitingForInput)
     }
