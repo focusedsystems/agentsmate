@@ -25,7 +25,7 @@ final class ClaudeAttachGuardTests: XCTestCase {
     func testANewSessionIsGuardedJustBeforeItsAttach() {
         let line = ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: [], guarded: true)
         XCTAssertTrue(line.hasSuffix(ClaudeAttachGuard.prefix + "exec claude attach \"$id\""), line)
-        XCTAssertFalse(ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: []).contains("ps -ax"))
+        XCTAssertFalse(ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: []).contains("pgrep -P"))
     }
 
     func testTheGuardIsValidShellAndNeverNamesTheScreenOrASession() throws {

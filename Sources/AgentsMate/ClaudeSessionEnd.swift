@@ -15,20 +15,20 @@ public enum ClaudeAttachGuard {
     /// own command line has the word `agents` among its first four words, which is the relaunch, and ends it and its
     /// children. `claude attach` then ends with it, and the pane's process exits.
     ///
-    /// It reads process ids, parents and command lines from `ps`, never the terminal's text, and ends when `claude
+    /// It reads child process ids from `pgrep -P` and command lines from `ps`, one cheap call per tick, never the terminal's text, and ends when `claude
     /// attach` does. It never runs `claude`, stops nothing and starts nothing. The word is written `ag""ents` so the
     /// watcher's own command line never contains it whole.
     public static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
-        + "for __c in $(ps -ax -o pid=,ppid= 2>/dev/null | awk -v p=$__am '$2==p{print $1}'); do "
+        + "for __c in $(pgrep -P $__am 2>/dev/null); do "
         + "set -- $(ps -ww -p $__c -o command= 2>/dev/null); "
         + "for __w in \"$1\" \"$2\" \"$3\" \"$4\"; do "
-        + "[ \"$__w\" = ag\"\"ents ] && { kill -TERM $(ps -ax -o pid=,ppid= 2>/dev/null | awk -v p=$__c '$2==p{print $1}') $__c 2>/dev/null; break; }; "
-        + "done; done; sleep 0.2; done ) </dev/null >/dev/null 2>&1 & "
+        + "[ \"$__w\" = ag\"\"ents ] && { kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; break; }; "
+        + "done; done; sleep 0.5; done ) </dev/null >/dev/null 2>&1 & "
 
     /// The one place a `claude attach` line is built, so every attach in the package, on this Mac or on another host, runs
     /// under the guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed). Unguarded only
     /// when the caller says so, which is a backend's `keepsToOwnSession` set to false. On another host the line is run by
-    /// that host's shell, which needs only `ps`, `awk` and `kill`.
+    /// that host's shell, which needs only `pgrep`, `ps` and `kill`.
     public static func line(claude: String, id: String, guarded: Bool = true) -> String {
         (guarded ? prefix : "") + "exec " + claude + " attach " + id
     }
