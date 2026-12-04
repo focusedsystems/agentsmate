@@ -1,4 +1,5 @@
 import XCTest
+import AgentsMateStatus
 @testable import AgentsMate
 
 /// One name per lane: what the row says when a rename is queued, and which name a found row shows. Every name is made up.
