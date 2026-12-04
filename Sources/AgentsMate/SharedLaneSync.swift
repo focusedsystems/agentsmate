@@ -24,6 +24,8 @@ final class SharedLaneSync {
     private var hasCache: Bool
     /// Lanes closed here that the hub has not heard about yet.
     private(set) var pendingClosed: [String: Date] = [:]
+    /// Hidden found rows reopened here that the hub has not heard about yet.
+    private(set) var pendingReopened: Set<String> = []
     /// What this Mac's lanes were at the last sync, to skip syncs that
     /// would change nothing.
     private var lastLocal: [SharedLaneList.Lane]?
@@ -91,11 +93,18 @@ final class SharedLaneSync {
     /// The person closed a lane here.
     func closed(_ id: String) {
         pendingClosed[id] = SharedLaneList.now()
+        pendingReopened.remove(id)
+    }
+
+    /// The person undid the hiding of a found row here: the list forgets it, so the row comes back on every Mac.
+    func reopened(_ id: String) {
+        pendingClosed.removeValue(forKey: id)
+        pendingReopened.insert(id)
     }
 
     private func syncIfChanged() {
         guard let store else { return }
-        if pendingClosed.isEmpty, let lastLocal, lastLocal == store.sharedLaneEntries() { return }
+        if pendingClosed.isEmpty, pendingReopened.isEmpty, let lastLocal, lastLocal == store.sharedLaneEntries() { return }
         sync()
     }
 
@@ -124,6 +133,7 @@ final class SharedLaneSync {
         debounceTimer = nil
         let local = store.sharedLaneEntries()
         let closing = pendingClosed.map { SharedLaneList.Closed(id: $0.key, at: $0.value) }
+        let reopening = pendingReopened
         let base = self.base
         let transport = self.transport
         let restores = self.restores
@@ -136,18 +146,18 @@ final class SharedLaneSync {
                 let remote = try transport.read().map(SharedLaneList.decode) ?? SharedLaneList()
                 let merged = SharedLaneList.reconcile(local: local, base: base, remote: remote, closing: closing,
                                                         restores: restores, edited: edited, generated: generated,
-                                                        filters: filters, layout: layout)
+                                                        filters: filters, layout: layout, reopening: reopening)
                 if merged != remote { try transport.write(merged.encoded()) }
                 return merged
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, filters: filters, layout: layout) }
+                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, reopening: reopening, filters: filters, layout: layout) }
             }
         }
     }
 
     private func finish(_ outcome: Result<SharedLaneList, Error>, local: [SharedLaneList.Lane],
-                        closing: [SharedLaneList.Closed], filters: [String: Bool],
+                        closing: [SharedLaneList.Closed], reopening: Set<String>, filters: [String: Bool],
                         layout: SharedLaneList.LayoutValues) {
         running = false
         switch outcome {
@@ -157,6 +167,7 @@ final class SharedLaneSync {
             hasCache = true
             saveCache(merged)
             for close in closing where pendingClosed[close.id] == close.at { pendingClosed.removeValue(forKey: close.id) }
+            pendingReopened.subtract(reopening)
             // The section order first, so a section a lane is filed in is not added at the end of it.
             store?.applySharedLayout(merged.layout, captured: layout)
             store?.applyShared(merged, captured: local, skipping: Set(pendingClosed.keys))

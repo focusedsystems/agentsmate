@@ -221,6 +221,9 @@ public struct SharedLaneList: Equatable, Sendable {
     public static let currentVersion = 1
     /// How long a closed lane is remembered.
     public static let tombstoneLifetime: TimeInterval = 7 * 24 * 60 * 60
+    /// How long the close of a found row (its row hidden on every Mac) is remembered. A Mac that has not
+    /// synced for longer than ``tombstoneLifetime`` should still hide it.
+    public static let foundTombstoneLifetime: TimeInterval = 90 * 24 * 60 * 60
 
     public var version: Int
     public var lanes: [Lane]
@@ -308,8 +311,9 @@ public struct SharedLaneList: Equatable, Sendable {
         }
         let liveIDs = Set(live.map(\.id))
         let cutoff = now.addingTimeInterval(-tombstoneLifetime)
+        let foundCutoff = now.addingTimeInterval(-foundTombstoneLifetime)
         var closed: [Closed] = []
-        for (id, at) in closedAt where at > cutoff && !liveIDs.contains(id) {
+        for (id, at) in closedAt where at > (SharedFoundIDs.isFound(id) ? foundCutoff : cutoff) && !liveIDs.contains(id) {
             closed.append(Closed(id: id, at: at))
         }
         closed.sort { (a: Closed, b: Closed) -> Bool in a.at == b.at ? a.id < b.id : a.at < b.at }
@@ -352,13 +356,17 @@ public struct SharedLaneList: Equatable, Sendable {
     /// this Mac last changed its layout, else now). One `remote` has too is
     /// the union of both copies: the fields of the newer copy win, and it is
     /// pinned when either copy was. `closing` are the lanes closed here since
-    /// the last sync, and `restores` is whether a tool may restart the list's
+    /// the last sync, `reopening` are the hidden found rows reopened here since, and `restores` is whether a tool may restart the list's
     /// lanes after a reboot.
     public static func reconcile(local: [Lane], base: SharedLaneList, remote: SharedLaneList,
                                  closing: [Closed], restores: Bool = true, edited: Date? = nil,
                                  now: Date = SharedLaneList.now(), generated: Set<String> = [],
                                  filters localFilters: [String: Bool] = [:],
-                                 layout localLayout: LayoutValues? = nil) -> SharedLaneList {
+                                 layout localLayout: LayoutValues? = nil,
+                                 reopening: Set<String> = []) -> SharedLaneList {
+        // A found row's hide the person undid here: the list's record of it is dropped, so no Mac hides it.
+        var remote = remote
+        if !reopening.isEmpty { remote.closed.removeAll { reopening.contains($0.id) } }
         let moved = movedLanes(local: local, base: base)
         let reordered = !moved.isEmpty
         var changedInPlace: Set<String> = []

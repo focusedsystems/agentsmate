@@ -255,8 +255,18 @@ backends decide what counts as theirs, as on the hub.
   Opening a row is the person's own action and attaches exactly that session on
   the hub over ssh, by its short id or whole tmux name. If the hub no longer
   lists it, nothing starts in its place.
-- Closing a found row hides it on this Mac only. No shared close record is
-  written for a found row.
+- Closing a found row hides it on every Mac. The close is recorded in the list's
+  `closed` entries under the row's shared id (see Found rows), and another Mac
+  hides its row for the same session at its next sync. Hiding is all it does: it
+  never stops, detaches or ends a session, a row attached on a Mac stays there until
+  closed, and a saved lane or a generated row is never touched. A Mac reads the
+  hide from the list each time and does not save it, so it is undone by the list
+  letting go of it. The hides a Mac already kept for itself stay as they are, and
+  nothing writes them into the list. The close of a found row is remembered for 90
+  days, not the week other closes are, so a Mac that was away still hides it.
+- Showing the session again (opening a lane on it) undoes the hide as it always did on
+  that Mac, and also tells the list, which drops the close; every Mac then lists the
+  row again. This works from either Mac.
 - When the hub cannot be reached, rows already listed stay and nothing new is
   added.
 - The listing asks for each tmux session's folder (its active pane's current

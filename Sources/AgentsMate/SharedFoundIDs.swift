@@ -31,6 +31,9 @@ enum SharedFoundIDs {
         return make(p, host: selfName)
     }
 
+    /// Whether `id` names a found row, under the Mac's name or from before it was part of the id.
+    static func isFound(_ id: String) -> Bool { parts(id) != nil }
+
     /// Whether `id` is a found row's id from before the Mac's name was part of it.
     static func isLegacy(_ id: String) -> Bool { parts(id)?.host.isEmpty == true }
 
