@@ -32,7 +32,8 @@ final class NewSessionAgentTests: XCTestCase {
     func testTheAppsDefaultStandsUntilThePersonChooses() {
         let (store, defaults) = makeStore()
         let plan = store.newSessionPlan(preferring: "cmd:codex", in: Self.folder, usages: [])
-        XCTAssertEqual(plan, NewSessionPlan(backendID: "cmd:codex", kind: .codexDirect))
+        XCTAssertEqual(plan, NewSessionPlan(backendID: "cmd:codex-remote", kind: .codexRemote),
+                       "Codex runs in tmux when the app has a tmux backend, even where its default is direct")
         defaults.set("claudeRemote", forKey: store.keys.newSessionAgent)
         XCTAssertEqual(store.newSessionPlan(preferring: "cmd:codex", in: Self.folder, usages: []).backendID, "cmd:claude-remote")
         XCTAssertEqual(store.newSessionAgent, .claudeRemote)
@@ -168,8 +169,8 @@ final class NewSessionAgentTests: XCTestCase {
         XCTAssertEqual(store.newSessionPlan(in: work, usages: full).backendID, "cmd:codex-remote")
         XCTAssertEqual(store.newSessionPlan(in: other, usages: full).backendID, "cmd:claude-remote",
                        "Codex may not work there")
-        XCTAssertEqual(store.newSessionPlan(preferring: "cmd:codex", usages: full).backendID, "cmd:codex",
-                       "no folder: the app's default, not the choice or the switch")
+        XCTAssertEqual(store.newSessionPlan(preferring: "cmd:codex", usages: full).backendID, "cmd:codex-remote",
+                       "no folder: the app's default agent, not the choice or the switch, hosted in tmux")
         store.newSessionAgent = .codexRemote
         XCTAssertEqual(store.newSessionPlan(preferring: "cmd:claude", in: other, usages: []).backendID, "cmd:claude",
                        "a choice the folder does not allow keeps the app's default")

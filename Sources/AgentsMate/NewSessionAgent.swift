@@ -181,12 +181,13 @@ public extension AgentLaneStore {
 
     /// `id`, or the backend the person's hosting choice (``newSessionHosting``)
     /// picks for `agent`, when they made one and the app has such a backend.
-    /// Automatic moves a Claude session onto a background session when the app has one, as the menus do.
+    /// Automatic puts Claude on a background session and Codex on a tmux session when the app has one, as the menus do.
     private func hosted(_ id: String, agent: LaneAgentKind?) -> String {
         guard let agent, let picked = newSessionBackendID(forAgent: agent),
               let hosting = agentHosting(ofBackend: picked)?.hosting else { return id }
-        // Automatic moves only Claude, onto a background session; Codex keeps what the app and the choice gave it.
-        guard newSessionHosting == .automatic ? (agent == .claude && hosting == .background) : hosting == newSessionHosting
+        // Automatic is Rod's rule: Claude in the background, Codex in tmux; direct only where the app has no such backend.
+        let automatic = (agent == .claude && hosting == .background) || (agent == .codex && hosting == .persistent)
+        guard newSessionHosting == .automatic ? automatic : hosting == newSessionHosting
         else { return id }
         return picked
     }
@@ -254,7 +255,8 @@ public extension AgentLaneStore {
         }
         if chosen == nil { chosen = agentKind(ofBackend: backendID) }
         guard let kind = chosen else { return NewSessionPlan(backendID: backendID) }
-        var plan = NewSessionPlan(backendID: hosted(backendID, agent: kind.agentKind), kind: kind)
+        let hostedID = hosted(backendID, agent: kind.agentKind)
+        var plan = NewSessionPlan(backendID: hostedID, kind: hostedID == backendID ? kind : agentKind(ofBackend: hostedID) ?? kind)
         guard switchingOnUsage, switchesAgentNearLimit, canSwitchAgents, let agent = kind.agent,
               let other = kind.otherAgent, mayPick(other, in: folder, appAgent: appAgent) else { return plan }
         if usages == nil { usage?.start() }
