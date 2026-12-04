@@ -68,6 +68,9 @@ public final class DevelopmentHub: ObservableObject {
     /// What the toolbar's refresh does for the view that is open.
     public var currentTab: AgentsTab = .agents
     public var currentHost: DevelopmentHost = .github
+    /// The Azure DevOps organizations a link may name: the one this app reads.
+    /// A link into any other falls back to the plain search.
+    private(set) var azureOrganizations: Set<String> = []
 
     public var hosts: [DevelopmentHost] { DevelopmentHost.allCases.filter { development[$0] != nil } }
 
@@ -103,7 +106,9 @@ public final class DevelopmentHub: ObservableObject {
                 defaults: Self.defaults("github"))
         }
         let azure = hosted.filter { $0.provider == .azureDevOps }
+        var azureOrganization: String?
         if !azure.isEmpty, let organization = AzureOrigin.mostCommon(azure.prefix(8).compactMap { Self.origin(of: $0.path) }) {
+            azureOrganization = organization
             development[.azure] = DevelopmentModel(
                 provider: AzureDevelopmentProvider(organization: organization), source: source,
                 protectedBranches: protected, cache: DiskCache(namespace: RepoUnion.bundleID + ".azure"),
@@ -118,6 +123,7 @@ public final class DevelopmentHub: ObservableObject {
         }
         self.development = development
         self.projects = projects
+        azureOrganizations = azureOrganization.map { [Self.organizationKey($0)] } ?? []
     }
 
     private static func defaults(_ host: String) -> UserDefaults {
@@ -183,7 +189,7 @@ public final class DevelopmentHub: ObservableObject {
         let host: DevelopmentHost = web.host?.lowercased() == "github.com" ? .github : .azure
         guard let model = development[host] else { return hosts.first ?? host }
         defaults.set(host.rawValue, forKey: "developmentHost")
-        if let address = Self.address(of: web, kind: kind) {
+        if let address = Self.address(of: web, kind: kind, knownOrganizations: azureOrganizations) {
             model.openLink(address)
         } else {
             model.clearSelection()
@@ -191,41 +197,5 @@ public final class DevelopmentHub: ObservableObject {
             model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
         }
         return host
-    }
-
-    /// What names the one item in a GitHub or Azure DevOps address, or nil when
-    /// the address does not carry enough to read it alone.
-    public static func address(of web: URL, kind: AgentsMateLink.Kind) -> DevItemAddress? {
-        guard AgentsMateLink.kind(of: web) == kind, let host = web.host(percentEncoded: true)?.lowercased() else { return nil }
-        let parts = web.path(percentEncoded: true).split(separator: "/").map { String($0).removingPercentEncoding ?? String($0) }
-        let text = web.absoluteString
-        if host == "github.com" {
-            guard parts.count >= 2 else { return nil }
-            let remote = parts[0] + "/" + parts[1]
-            switch kind {
-            case .pull, .commit:
-                guard let item = AgentsMateLink.identifier(of: web) else { return nil }
-                return DevItemAddress(kind: kind == .pull ? .pull : .commit, remote: remote, item: item, webAddress: text)
-            case .pipeline:
-                guard let at = parts.firstIndex(of: "runs"), at + 1 < parts.count else { return nil }
-                return DevItemAddress(kind: .run, remote: remote, item: parts[at + 1], webAddress: text)
-            }
-        }
-        let organization = host == AzureOrigin.serviceHost
-            ? parts.first.map { "https://" + AzureOrigin.serviceHost + "/" + $0 } : "https://" + host
-        guard let organization else { return nil }
-        switch kind {
-        case .pull, .commit:
-            guard let at = parts.firstIndex(of: "_git"), at >= 1, at + 1 < parts.count,
-                  let item = AgentsMateLink.identifier(of: web) else { return nil }
-            return DevItemAddress(kind: kind == .pull ? .pull : .commit, remote: parts[at - 1] + "/" + parts[at + 1],
-                                  item: item, organization: organization, webAddress: text)
-        case .pipeline:
-            guard let at = parts.firstIndex(of: "_build"), at >= 1,
-                  let id = URLComponents(url: web, resolvingAgainstBaseURL: false)?.queryItems?
-                      .first(where: { $0.name == "buildId" })?.value, Int(id) != nil else { return nil }
-            return DevItemAddress(kind: .run, remote: parts[at - 1] + "/", item: id, organization: organization,
-                                  webAddress: text)
-        }
     }
 }
