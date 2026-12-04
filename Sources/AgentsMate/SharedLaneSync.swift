@@ -130,23 +130,25 @@ final class SharedLaneSync {
         let edited = store.layoutEditedAt
         let generated = store.generatedRowIDs
         let filters = store.sharedFilterValues()
+        let layout = store.sharedLayoutValues()
         io.async {
             let outcome = Result { () throws -> SharedLaneList in
                 let remote = try transport.read().map(SharedLaneList.decode) ?? SharedLaneList()
                 let merged = SharedLaneList.reconcile(local: local, base: base, remote: remote, closing: closing,
                                                         restores: restores, edited: edited, generated: generated,
-                                                        filters: filters)
+                                                        filters: filters, layout: layout)
                 if merged != remote { try transport.write(merged.encoded()) }
                 return merged
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, filters: filters) }
+                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, filters: filters, layout: layout) }
             }
         }
     }
 
     private func finish(_ outcome: Result<SharedLaneList, Error>, local: [SharedLaneList.Lane],
-                        closing: [SharedLaneList.Closed], filters: [String: Bool]) {
+                        closing: [SharedLaneList.Closed], filters: [String: Bool],
+                        layout: SharedLaneList.LayoutValues) {
         running = false
         switch outcome {
         case .success(let merged):
@@ -155,6 +157,8 @@ final class SharedLaneSync {
             hasCache = true
             saveCache(merged)
             for close in closing where pendingClosed[close.id] == close.at { pendingClosed.removeValue(forKey: close.id) }
+            // The section order first, so a section a lane is filed in is not added at the end of it.
+            store?.applySharedLayout(merged.layout, captured: layout)
             store?.applyShared(merged, captured: local, skipping: Set(pendingClosed.keys))
             store?.applySharedFilters(merged.filters, captured: filters)
             appliedOnce = true

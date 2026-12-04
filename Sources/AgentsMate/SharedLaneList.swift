@@ -144,6 +144,80 @@ public struct SharedLaneList: Equatable, Sendable {
         }
     }
 
+    /// What this Mac has for the sidebar settings that are shared besides the
+    /// filters: the order of the person's sections and how the list is sorted
+    /// (a ``LaneLayout/Sort`` raw value). Which sections are folded stays per Mac.
+    public struct LayoutValues: Equatable, Sendable {
+        public var sections: [String]
+        public var sort: String
+
+        public init(sections: [String], sort: String) {
+            self.sections = sections
+            self.sort = sort
+        }
+    }
+
+    /// The shared sidebar settings, each with the time it last changed. The
+    /// later change wins, and a Mac with no time for a setting takes the list's.
+    public struct LayoutSettings: Equatable, Sendable {
+        public struct Sections: Equatable, Sendable {
+            public var names: [String]
+            public var updated: Date
+
+            public init(names: [String], updated: Date) {
+                self.names = names
+                self.updated = updated
+            }
+        }
+
+        public struct Sort: Equatable, Sendable {
+            public var value: String
+            public var updated: Date
+
+            public init(value: String, updated: Date) {
+                self.value = value
+                self.updated = updated
+            }
+        }
+
+        public var sections: Sections?
+        public var sort: Sort?
+
+        public init(sections: Sections? = nil, sort: Sort? = nil) {
+            self.sections = sections
+            self.sort = sort
+        }
+
+        var isEmpty: Bool { sections == nil && sort == nil }
+
+        /// Each setting's newest entry; on the same second, the greater value, so every Mac settles on one.
+        static func merge(_ copies: [LayoutSettings?]) -> LayoutSettings? {
+            var sections: Sections?
+            var sort: Sort?
+            for copy in copies.compactMap({ $0 }) {
+                if let theirs = copy.sections {
+                    if let held = sections {
+                        if theirs.updated > held.updated
+                            || (theirs.updated == held.updated && theirs.names.joined(separator: "\u{1}") > held.names.joined(separator: "\u{1}")) {
+                            sections = theirs
+                        }
+                    } else {
+                        sections = theirs
+                    }
+                }
+                if let theirs = copy.sort {
+                    if let held = sort {
+                        if theirs.updated > held.updated || (theirs.updated == held.updated && theirs.value > held.value) { sort = theirs }
+                    } else {
+                        sort = theirs
+                    }
+                }
+            }
+            let merged = LayoutSettings(sections: sections, sort: sort)
+            return merged.isEmpty ? nil : merged
+        }
+    }
+
     public static let currentVersion = 1
     /// How long a closed lane is remembered.
     public static let tombstoneLifetime: TimeInterval = 7 * 24 * 60 * 60
@@ -158,9 +232,14 @@ public struct SharedLaneList: Equatable, Sendable {
     /// The sidebar's filter switches. Nil until a Mac shares them, and never
     /// written when nil, so a file from before them reads the same.
     public var filters: Filters?
+    /// The order of the person's sections and the sort. Nil until a Mac shares
+    /// them, and never written when nil, so a file from before them reads the same.
+    public var layout: LayoutSettings?
 
-    public init(lanes: [Lane] = [], closed: [Closed] = [], restore: Bool = true, filters: Filters? = nil) {
+    public init(lanes: [Lane] = [], closed: [Closed] = [], restore: Bool = true, filters: Filters? = nil,
+                layout: LayoutSettings? = nil) {
         self.filters = filters
+        self.layout = layout
         self.version = Self.currentVersion
         self.lanes = lanes
         self.closed = closed
@@ -240,7 +319,8 @@ public struct SharedLaneList: Equatable, Sendable {
             return a.offset < b.offset
         }.map { $0.element }
         return SharedLaneList(lanes: ordered, closed: closed, restore: restore,
-                              filters: Filters.merge(copies.map(\.filters)))
+                              filters: Filters.merge(copies.map(\.filters)),
+                              layout: LayoutSettings.merge(copies.map(\.layout)))
     }
 
     /// How far ahead of this Mac's clock a name's time is believed. A Mac
@@ -277,7 +357,8 @@ public struct SharedLaneList: Equatable, Sendable {
     public static func reconcile(local: [Lane], base: SharedLaneList, remote: SharedLaneList,
                                  closing: [Closed], restores: Bool = true, edited: Date? = nil,
                                  now: Date = SharedLaneList.now(), generated: Set<String> = [],
-                                 filters localFilters: [String: Bool] = [:]) -> SharedLaneList {
+                                 filters localFilters: [String: Bool] = [:],
+                                 layout localLayout: LayoutValues? = nil) -> SharedLaneList {
         let moved = movedLanes(local: local, base: base)
         let reordered = !moved.isEmpty
         var changedInPlace: Set<String> = []
@@ -319,7 +400,8 @@ public struct SharedLaneList: Equatable, Sendable {
             return lane
         }
         let mine = SharedLaneList(lanes: stamped, closed: closing, restore: restores,
-                                  filters: stampedFilters(local: localFilters, base: base.filters, remote: remote.filters, now: now))
+                                  filters: stampedFilters(local: localFilters, base: base.filters, remote: remote.filters, now: now),
+                                  layout: stampedLayout(local: localLayout, base: base.layout, remote: remote.layout, now: now))
         var merged = merge([remote, mine], now: now, generated: generated)
         if reordered {
             // The rows this Mac holds take its order, each into a place one
@@ -356,6 +438,27 @@ public struct SharedLaneList: Equatable, Sendable {
             }
         }
         return entries.isEmpty ? nil : Filters(entries: entries)
+    }
+
+    /// This Mac's section order and sort with their times, as for the filters:
+    /// one that differs from what the last sync saw was changed here, now; one
+    /// that matches keeps its time. A Mac with no time for a setting offers it
+    /// only where the list has none, and only when it is not the default, so a
+    /// Mac that has never set it cannot replace another Mac's.
+    static func stampedLayout(local: LayoutValues?, base: LayoutSettings?, remote: LayoutSettings?, now: Date) -> LayoutSettings? {
+        guard let local else { return nil }
+        var out = LayoutSettings()
+        if let known = base?.sections {
+            out.sections = local.sections != known.names ? .init(names: local.sections, updated: now) : known
+        } else if remote?.sections == nil, !local.sections.isEmpty {
+            out.sections = .init(names: local.sections, updated: now)
+        }
+        if let known = base?.sort {
+            out.sort = local.sort != known.value ? .init(value: local.sort, updated: now) : known
+        } else if remote?.sort == nil, local.sort != LaneLayout.Sort.manual.rawValue {
+            out.sort = .init(value: local.sort, updated: now)
+        }
+        return out.isEmpty ? nil : out
     }
 
     /// The lanes whose neighbour above is not the one `base` had, among the
@@ -427,7 +530,7 @@ public struct SharedLaneList: Equatable, Sendable {
 // MARK: Coding
 
 extension SharedLaneList: Codable {
-    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore, filters }
+    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore, filters, layout }
 
     /// One lane or close that does not decode is skipped, not the file.
     private struct Lenient<T: Decodable>: Decodable {
@@ -442,6 +545,7 @@ extension SharedLaneList: Codable {
         closed = (try container.decodeIfPresent([Lenient<Closed>].self, forKey: .closed) ?? []).compactMap(\.value)
         restore = try container.decodeIfPresent(Bool.self, forKey: .restore) ?? true
         filters = (try? container.decodeIfPresent(Filters.self, forKey: .filters)) ?? nil
+        layout = (try? container.decodeIfPresent(LayoutSettings.self, forKey: .layout)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -451,6 +555,44 @@ extension SharedLaneList: Codable {
         try container.encode(closed, forKey: .closed)
         try container.encode(restore, forKey: .restore)
         if let filters { try container.encode(filters, forKey: .filters) }
+        if let layout { try container.encode(layout, forKey: .layout) }
+    }
+}
+
+extension SharedLaneList.LayoutSettings: Codable {
+    private enum CodingKeys: String, CodingKey { case sections, sort }
+
+    private struct SectionsWire: Codable {
+        var names: [String]
+        var updated: String
+    }
+
+    private struct SortWire: Codable {
+        var value: String
+        var updated: String
+    }
+
+    /// One setting that does not decode is skipped, not the others.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let wire = try? container.decodeIfPresent(SectionsWire.self, forKey: .sections),
+           let at = try? SharedLaneDate.decode(wire.updated) {
+            sections = Sections(names: wire.names, updated: at)
+        }
+        if let wire = try? container.decodeIfPresent(SortWire.self, forKey: .sort),
+           let at = try? SharedLaneDate.decode(wire.updated) {
+            sort = Sort(value: wire.value, updated: at)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let sections {
+            try container.encode(SectionsWire(names: sections.names, updated: SharedLaneDate.encode(sections.updated)), forKey: .sections)
+        }
+        if let sort {
+            try container.encode(SortWire(value: sort.value, updated: SharedLaneDate.encode(sort.updated)), forKey: .sort)
+        }
     }
 }
 
