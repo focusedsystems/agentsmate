@@ -179,16 +179,15 @@ public extension AgentLaneStore {
         }
     }
 
-    /// `id`, or the backend the person's hosting choice (``newSessionHosting``)
-    /// picks for `agent`, when they made one and the app has such a backend.
-    /// Automatic puts Claude on a background session and Codex on a tmux session when the app has one, as the menus do.
+    /// `id`, or the backend the person's own Sessions Run As choice (``newSessionHosting``)
+    /// picks for `agent`, when they made one and the app has such a backend. Automatic
+    /// changes nothing here: a plan keeps the app's configured backend, so duplicates,
+    /// the main-folder start and every automatic start run as the app set them up.
+    /// Only the New Session menu's Claude and Codex items follow the Automatic rule
+    /// (``newSessionBackendID(forAgent:)``).
     private func hosted(_ id: String, agent: LaneAgentKind?) -> String {
-        guard let agent, let picked = newSessionBackendID(forAgent: agent),
-              let hosting = agentHosting(ofBackend: picked)?.hosting else { return id }
-        // Automatic is Rod's rule: Claude in the background, Codex in tmux; direct only where the app has no such backend.
-        let automatic = (agent == .claude && hosting == .background) || (agent == .codex && hosting == .persistent)
-        guard newSessionHosting == .automatic ? automatic : hosting == newSessionHosting
-        else { return id }
+        guard newSessionHosting != .automatic, let agent, let picked = newSessionBackendID(forAgent: agent),
+              agentHosting(ofBackend: picked)?.hosting == newSessionHosting else { return id }
         return picked
     }
 

@@ -117,11 +117,12 @@ final class NewSessionMenuTests: XCTestCase {
         return url
     }
 
-    private func store(mainFolder: URL?, name: String? = nil, extra: [any LaneBackend] = []) -> AgentLaneStore {
+    private func store(mainFolder: URL?, name: String? = nil, wrapper: String = "claude-wrapper",
+                       extra: [any LaneBackend] = []) -> AgentLaneStore {
         let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
                                                   sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
                                                   displayedExportFile: nil, mainFolder: mainFolder, mainFolderName: name)
-        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "claude-wrapper",
+        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: wrapper,
                                                  statusAgent: "claude", variantFlag: "-n",
                                                  tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
         return AgentLaneStore(configuration: config, backends: [claude, CommandLaneBackend.shell] + extra, statusFeed: nil,
@@ -174,7 +175,8 @@ final class NewSessionMenuTests: XCTestCase {
     }
 
     func testHostingDecidesWhichBackendClaudeStartsOn() throws {
-        let store = store(mainFolder: nil, extra: [ClaudeBackgroundLaneBackend(id: "bg")])
+        // An installed wrapper, so the persistent backend is not set aside as missing on a Mac without it.
+        let store = store(mainFolder: nil, wrapper: "true", extra: [ClaudeBackgroundLaneBackend(id: "bg")])
         XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg", "automatic runs Claude in the background")
         store.newSessionHosting = .persistent
         XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude")
@@ -182,7 +184,7 @@ final class NewSessionMenuTests: XCTestCase {
         XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg")
         XCTAssertTrue(store.newSessionMenuEntries().contains(.agent(.claude, backendID: "bg")))
         store.newSessionHosting = .direct
-        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude", "no direct backend: the persistent one")
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg", "no direct backend: falls back to Automatic, a background session")
         XCTAssertNil(store.newSessionBackendID(forAgent: .codex), "the app has no Codex backend of its own")
         XCTAssertEqual(store.menuBackendID(forAgent: .codex), "agentsmate.codex", "the menu still offers it, on a standard backend")
         store.detachAll()
