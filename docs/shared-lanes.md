@@ -299,6 +299,69 @@ it is written back to the list as it was (including its `command` and
 `variantFlag`). A lane another row already holds the session of is still one
 row.
 
+## The open lane follows the person
+
+When the person opens a lane, or Home, on one Mac, the app on their other Macs
+shows it too the next time they arrive there. It is on by default and has one
+switch, `AgentLaneStore.Configuration.followsSelectionAcrossMacs`. With it off,
+a Mac neither writes nor takes the selection, and keeps any it finds in the
+list.
+
+The list holds one optional top-level field, `selection`, beside `filters` and
+`layout`. An older app ignores it, and it is not written until a Mac sets it:
+
+```json
+"selection": {"lane": "6F1C…", "updated": "2026-01-02T03:04:05Z"}
+```
+
+`lane` is the lane's shared id (a found row is named by the Mac its session
+runs on, as in `lanes`). Home is `{"home": true, "updated": "…"}`. The later
+`updated` wins, and the same second goes to the greater id.
+
+Writing: a Mac writes its selection only when the person chose it there, by
+clicking a row or Home, a menu, a shortcut or the palette. A selection the app
+made itself (the restore at launch, a close that moves the selection, taking
+another Mac's) is never written, so a Mac cannot answer another with its own
+echo. The write goes out with the next sync, a second later.
+
+Taking: a Mac takes the selection only when the person arrives there, and
+never in the background:
+
+- the app becomes active, or
+- the screen unlocks, or the Mac wakes, while the app is frontmost or one of
+  its windows is visible.
+
+Each arrival syncs first and takes the selection from that sync, only if the
+hub answered. It is taken once: a selection no newer than the last one this Mac
+wrote or took is left alone, and so is one while a choice made here is waiting
+to be written. The 30 second sync and every other sync never take it.
+
+Taking it behaves as the person selecting the row, except that nothing is
+focused and nothing is started:
+
+- Home: Home is shown. No session is touched.
+- A lane that is not on this Mac: nothing happens.
+- A found row hidden on this Mac: nothing happens.
+- A lane whose session has ended: it is selected and shows its ended state. It
+  is not attached again.
+- A lane already attached here: it is selected.
+- A tmux lane, or a Claude background lane, whose terminal is not attached: it
+  is selected, and it attaches that exact session only if the session is
+  running. This is the attach a launch uses for the selected lane. A tmux lane
+  attaches the session of its own name (`tmux attach-session -t =<name>`, on
+  its host, with no fallback that creates one). A second tmux client adds no
+  second agent process, though tmux may size the window to the smaller client.
+  A Claude background lane attaches by its session id (`claude attach <id>`),
+  and only when its host's own list shows exactly that id running. If the
+  session stops between that list and the attach, `claude attach` can open it
+  again, the risk a launch accepts too. Without `hostSessions` set, a
+  Claude background lane is only selected.
+- Any other lane, such as a Codex lane that is not tmux-backed: it is selected
+  and never attached, so two Macs never hold one conversation at once.
+
+It never starts, resumes, creates, stops or renames a session, never claims
+the session for this Mac's app, and never runs a lane wrapper.
+
 ## Restore keeps every lane
 
 The workspaces file records each lane's `id`, `host`, `command` and
