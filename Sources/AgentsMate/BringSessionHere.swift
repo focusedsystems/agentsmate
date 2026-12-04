@@ -58,6 +58,17 @@ final class BringSessionFlow: ObservableObject {
         var openThere: URL?
     }
 
+    /// Where a Take Over Here click on a lane has got to.
+    struct TakeOverState: Equatable {
+        enum Phase: Equatable {
+            case working(String)
+            /// Nothing was changed, or only what the text says.
+            case stopped(String)
+        }
+        var laneID: AgentLane.ID
+        var phase: Phase
+    }
+
     enum Phase: Equatable {
         case scanning
         case choosing([CodexHolders.Candidate], machine: String)
@@ -72,6 +83,8 @@ final class BringSessionFlow: ObservableObject {
     @Published var undo: BringUndo?
     /// Said after a row was pointed at another session, beside Undo.
     @Published var notice: String?
+    /// Take Over Here, while it works or after it stopped with a reason. Nil otherwise.
+    @Published var takeOver: TakeOverState?
     /// The Mac the open sheet asked, to name in messages.
     var machine = "this Mac"
     /// The one Mac this operation runs on, fixed when the sheet opens. Every
@@ -143,17 +156,17 @@ extension AgentLaneStore {
 
     // MARK: Asking the Mac
 
-    private func tmuxBinary(for session: AgentLaneSession, host: String?) -> String {
+    func tmuxBinary(for session: AgentLaneSession, host: String?) -> String {
         guard let tmux = (session.backend as? CommandLaneBackend)?.tmuxSessions else { return "tmux" }
         return host == nil ? tmux.tmux : tmux.remoteTmux
     }
 
-    private func machineName(_ host: String?) -> String {
+    func machineName(_ host: String?) -> String {
         host.map(LaneRunsOn.bare) ?? liveSelfName ?? "this Mac"
     }
 
     /// The status records the agent wrote, from this Mac or the lane's host.
-    private func codexRecords(host: String?) -> [LaneStatus] {
+    func codexRecords(host: String?) -> [LaneStatus] {
         let records = host.flatMap { hostListings[$0]?.records } ?? statusFeed?.records ?? []
         return records.filter { $0.agent == "codex" }
     }
@@ -192,7 +205,7 @@ extension AgentLaneStore {
                                     retryThread: nil, openThere: nil))
     }
 
-    private func snapshot(for session: AgentLaneSession, host: String?) async -> CodexHostSnapshot? {
+    func snapshot(for session: AgentLaneSession, host: String?) async -> CodexHostSnapshot? {
         await CodexHolders.fetch(host: host, tmux: tmuxBinary(for: session, host: host))
     }
 
@@ -364,7 +377,7 @@ extension AgentLaneStore {
         }
     }
 
-    nonisolated private static func run(_ command: (executable: String, arguments: [String])?) async -> Int32 {
+    nonisolated static func run(_ command: (executable: String, arguments: [String])?) async -> Int32 {
         guard let command else { return -1 }
         return await Task.detached(priority: .userInitiated) { () -> Int32 in
             let process = Process()
@@ -382,7 +395,7 @@ extension AgentLaneStore {
 
     /// Continue the conversation in the lane's terminal with a launch built and
     /// checked earlier, for the Mac the whole operation is bound to.
-    private func resumeThread(_ launch: TerminalLaunch, in id: AgentLane.ID) {
+    func resumeThread(_ launch: TerminalLaunch, in id: AgentLane.ID) {
         guard let session = sessions[id] else { return }
         session.attachOnlyLaunch = launch
         cancelBringSession()
@@ -652,11 +665,22 @@ struct BringSessionBanner: View {
     var body: some View {
         if session.showsCodexLock {
             bar {
-                Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
-                Text("This conversation is open somewhere else.").font(.callout)
-                Spacer()
-                Button("Bring Session Here…") { store.startBringSession(session.id) }
-                    .help("Find who has the conversation open and move it into this row")
+                switch flow.takeOver.flatMap({ $0.laneID == session.id ? $0.phase : nil }) {
+                case .working(let text):
+                    ProgressView().controlSize(.small)
+                    Text(text).font(.callout)
+                    Spacer()
+                case .stopped(let text):
+                    Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(text).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    offers
+                case nil:
+                    Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text("This conversation is open somewhere else.").font(.callout)
+                    Spacer()
+                    offers
+                }
             }
         } else if let undo = flow.undo, undo.rowID == session.id, let notice = flow.notice {
             bar {
@@ -667,6 +691,17 @@ struct BringSessionBanner: View {
                 Button("Dismiss") { flow.notice = nil; flow.undo = nil }
             }
         }
+    }
+
+    /// Bring Session Here… finds the conversation for the person to choose; Take Over Here, the primary
+    /// button, acts on the one this lane was started with, and the click is its confirmation.
+    @ViewBuilder
+    private var offers: some View {
+        Button("Bring Session Here…") { store.startBringSession(session.id) }
+            .help(LaneMenuCommand.bringSessionHere.help(for: LaneMenuState()) ?? "")
+        Button("Take Over Here") { store.takeOverHere(session.id) }
+            .buttonStyle(.borderedProminent)
+            .help(LaneMenuCommand.takeOverHere.help(for: LaneMenuState()) ?? "")
     }
 
     private func bar<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
