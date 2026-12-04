@@ -329,6 +329,33 @@ open class AgentTerminalView: LocalProcessTerminalView {
         allowMouseReporting = !event.modifierFlags.contains(.shift)
     }
 
+    /// Ends the terminal's process and lets go of it safely. SwiftTerm's
+    /// `LocalProcess` watches the child with a dispatch source whose handler
+    /// runs on the main queue and, on exit, touches that source again. A pane
+    /// closed or replaced while the child exits can release the process and its
+    /// source with that handler still queued, which traps ("Resurrection of an
+    /// object"). So the source is cancelled first, and the process is kept
+    /// alive for two more turns of the main queue, after any handler that was
+    /// already queued. Safe to call more than once, and on a process that has
+    /// already ended: that one is not signalled again, so a recycled pid is
+    /// never hit.
+    public func shutDown() {
+        processDelegate = nil
+        guard let process else { return }
+        if process.running { process.terminate() }
+        Self.keepAlive(process, turns: 2)
+    }
+
+    private static func keepAlive(_ object: AnyObject, turns: Int) {
+        DispatchQueue.main.async {
+            if turns > 1 { keepAlive(object, turns: turns - 1) } else { withExtendedLifetime(object) {} }
+        }
+    }
+
+    deinit {
+        if let process, process.running { process.terminate() }
+    }
+
     public func removeInputHandling() {
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
         flagsMonitor = nil
