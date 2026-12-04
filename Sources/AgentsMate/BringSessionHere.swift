@@ -402,7 +402,7 @@ extension AgentLaneStore {
         reattach(id, origin: .person)   // Bring Session Here is the person's command
     }
 
-    private func sessionLabel(for id: AgentLane.ID) -> String { sessions[id]?.title ?? "This row" }
+    func sessionLabel(for id: AgentLane.ID) -> String { sessions[id]?.title ?? "This row" }
 
     // MARK: Attaching a row to a tmux session
 
