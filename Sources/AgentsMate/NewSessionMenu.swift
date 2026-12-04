@@ -46,6 +46,18 @@ public extension AgentLaneStore {
         return "Default Agent in \(name)"
     }
 
+    /// Where the list's + starts a session: the selected lane's section, with
+    /// that section's lanes so the folder panel opens beside them; no section
+    /// when no lane is selected or Home is showing.
+    var newSessionGroupForSelection: LaneGroup {
+        guard !isHomeShown, let id = selectedID, let lane = lanes.first(where: { $0.id == id }) else {
+            return LaneGroup(section: nil, lanes: [])
+        }
+        let section = layout.section(of: lane)
+        let members = groups.first { !$0.isPinned && !$0.isDetached && $0.section == section }?.lanes ?? []
+        return LaneGroup(section: section, lanes: members)
+    }
+
     /// The sections a new session can be started in, in the list's order.
     var sectionsForNewSession: [String] { sectionNames }
 
@@ -61,7 +73,7 @@ public extension AgentLaneStore {
         for agent in LaneAgentKind.allCases {
             if let id = newSessionBackendID(forAgent: agent) { entries.append(.agent(agent, backendID: id)) }
         }
-        entries.append(.shell)
+        if configuration.offersShellEverywhere || backend(id: CommandLaneBackend.shell.id) != nil { entries.append(.shell) }
         if includingSections, !startsOnly {
             let names = sectionsForNewSession
             if !names.isEmpty { entries.append(.inSection(names: names)) }

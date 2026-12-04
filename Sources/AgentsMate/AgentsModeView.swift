@@ -610,7 +610,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 if let accessory = lane.accessory { AgentAccessoryLaneButton(store: store, lane: lane, accessory: accessory) }
             }
             Menu {
-                newLaneItems(LaneGroup(section: nil, lanes: []), sections: true)
+                newLaneItems(store.newSessionGroupForSelection, sections: true)
             } label: {
                 Label("New \(labels.laneNoun.capitalized)", systemImage: "plus").labelStyle(.iconOnly)
             }

@@ -71,6 +71,10 @@ public final class AgentLaneStore: ObservableObject {
         /// The name the main folder goes by in that menu item; the folder's
         /// own name when nil.
         public var mainFolderName: String?
+        /// Whether the New Session menus offer Shell in this app even when it
+        /// registered no shell backend. On by default; off, Shell shows only
+        /// where the app registered one.
+        public var offersShellEverywhere = true
 
         /// `~/Library/Caches/<bundle id>/agent-summaries.json`, or the process
         /// name in place of the bundle id when there is none.

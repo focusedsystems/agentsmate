@@ -187,6 +187,58 @@ final class NewSessionMenuTests: XCTestCase {
         store.detachAll()
     }
 
+    private func storeWithoutShell(offering: Bool, registering shell: Bool) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
+                                                  displayedExportFile: nil)
+        config.offersShellEverywhere = offering
+        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "claude-wrapper",
+                                                 statusAgent: "claude", variantFlag: "-n",
+                                                 tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
+        return AgentLaneStore(configuration: config, backends: shell ? [claude, CommandLaneBackend.shell] : [claude], statusFeed: nil,
+                              defaults: UserDefaults(suiteName: "agentsmate-menu-\(UUID().uuidString)")!)
+    }
+
+    func testShellEverywhereIsOneSwitch() {
+        XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "T").offersShellEverywhere, "on by default")
+        XCTAssertTrue(storeWithoutShell(offering: true, registering: false).newSessionMenuEntries().contains(.shell))
+        XCTAssertFalse(storeWithoutShell(offering: false, registering: false).newSessionMenuEntries().contains(.shell),
+                       "off: only where the app registers a shell")
+        XCTAssertTrue(storeWithoutShell(offering: false, registering: true).newSessionMenuEntries().contains(.shell))
+    }
+
+    func testAListPlusStartsInTheSelectedLanesSection() throws {
+        let dir = try folder()
+        let store = store(mainFolder: nil)
+        store.sync(lanes: [AgentLane(id: "a", title: "A", directory: dir, backendID: "app.claude", section: "Ops"),
+                           AgentLane(id: "b", title: "B", directory: dir, backendID: "app.claude")])
+        store.selectedID = "a"
+        XCTAssertEqual(store.newSessionGroupForSelection.section, "Ops")
+        XCTAssertEqual(store.newSessionGroupForSelection.lanes.map(\.id), ["a"])
+        store.selectedID = "b"
+        XCTAssertNil(store.newSessionGroupForSelection.section)
+        store.selectedID = nil
+        XCTAssertNil(store.newSessionGroupForSelection.section, "no lane selected: no section")
+        store.detachAll()
+    }
+
+    func testASavedDirectChoiceStaysAndOnlyAutomaticFollowsTheDefaultRule() {
+        let codexRemote = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex", command: "true",
+                                                      statusAgent: "codex", variantFlag: "-n",
+                                                      tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
+        var direct = CommandLaneBackend(id: "app.codex-direct", displayName: "Codex", command: "true", returnsToShell: true,
+                                        statusAgent: "codex")
+        direct.codexBypassesHookTrust = true
+        let store = store(mainFolder: nil, extra: [codexRemote, direct])
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex", "automatic: tmux")
+        store.newSessionAgent = .codexDirect
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex-direct", "a saved direct choice stays")
+        store.newSessionAgent = nil
+        store.newSessionHosting = .direct
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex-direct", "so does a Sessions Run As choice")
+        store.detachAll()
+    }
+
     func testAnAgentTheAppDoesNotAllowIsNotOffered() throws {
         let tmux = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex", command: "codex-wrapper",
                                                statusAgent: "codex", variantFlag: "-n",

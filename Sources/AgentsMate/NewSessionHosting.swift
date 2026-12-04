@@ -69,6 +69,8 @@ public extension AgentLaneStore {
         func pick(_ hosting: LaneHosting) -> String? { usable.first { agentHosting(ofBackend: $0)?.hosting == hosting } }
         let wanted = newSessionHosting
         if wanted != .automatic, let id = pick(wanted) { return id }
+        // A direct choice the person saved for this agent stays as they set it; only Automatic follows the default rule.
+        if wanted == .automatic, let saved = newSessionAgent, saved.agentKind == agent, !saved.isRemote, let id = pick(.direct) { return id }
         // Automatic: Claude runs as a background session, Codex in a tmux session. Where an app lacks that
         // backend, the next best one stands in.
         return agent == .claude ? pick(.background) ?? pick(.persistent) ?? pick(.direct)
