@@ -9,7 +9,7 @@ import Foundation
 extension DevelopmentHub {
     /// An organization as a full lower-case address without a trailing slash,
     /// so a bare name and an address compare alike.
-    static func organizationKey(_ text: String) -> String {
+    nonisolated static func organizationKey(_ text: String) -> String {
         var key = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while key.hasSuffix("/") { key.removeLast() }
         key = key.lowercased()
@@ -18,7 +18,7 @@ extension DevelopmentHub {
 
     /// Whether `text` is 1 to `max` ASCII letters and digits plus `extra`, with
     /// no other character, and is not `.` or `..`.
-    private static func plain(_ text: String, extra: String = "", spaces: Bool = false, max: Int) -> Bool {
+    nonisolated private static func plain(_ text: String, extra: String = "", spaces: Bool = false, max: Int) -> Bool {
         guard !text.isEmpty, text.count <= max, text != ".", text != ".." else { return false }
         if spaces, text.hasPrefix(" ") || text.hasSuffix(" ") { return false }
         return text.unicodeScalars.allSatisfy { scalar in
@@ -28,17 +28,17 @@ extension DevelopmentHub {
         }
     }
 
-    private static func isOrganization(_ text: String) -> Bool { plain(text, extra: "-", max: 50) }
-    private static func isAzureName(_ text: String) -> Bool { plain(text, extra: "._-", spaces: true, max: 64) }
-    private static func isGitHubOwner(_ text: String) -> Bool { plain(text, extra: "-", max: 39) }
-    private static func isGitHubRepo(_ text: String) -> Bool { plain(text, extra: "._-", max: 100) }
+    nonisolated private static func isOrganization(_ text: String) -> Bool { plain(text, extra: "-", max: 50) }
+    nonisolated private static func isAzureName(_ text: String) -> Bool { plain(text, extra: "._-", spaces: true, max: 64) }
+    nonisolated private static func isGitHubOwner(_ text: String) -> Bool { plain(text, extra: "-", max: 39) }
+    nonisolated private static func isGitHubRepo(_ text: String) -> Bool { plain(text, extra: "._-", max: 100) }
 
     /// Digits only, and small enough for an `Int`.
-    private static func isNumber(_ text: String) -> Bool {
+    nonisolated private static func isNumber(_ text: String) -> Bool {
         !text.isEmpty && text.count <= 18 && text.unicodeScalars.allSatisfy { (48...57).contains($0.value) } && Int(text) != nil
     }
 
-    private static func isCommit(_ text: String) -> Bool {
+    nonisolated private static func isCommit(_ text: String) -> Bool {
         (7...40).contains(text.count) && text.unicodeScalars.allSatisfy {
             (48...57).contains($0.value) || (65...70).contains($0.value) || (97...102).contains($0.value)
         }
@@ -48,7 +48,7 @@ extension DevelopmentHub {
     /// the address does not carry enough to read it alone, has any part outside
     /// the allowed characters, or names an Azure DevOps organization the app
     /// does not read. `knownOrganizations` holds those, as names or addresses.
-    public static func address(of web: URL, kind: AgentsMateLink.Kind,
+    nonisolated public static func address(of web: URL, kind: AgentsMateLink.Kind,
                                knownOrganizations: Set<String> = []) -> DevItemAddress? {
         guard web.scheme == "https", web.user == nil, web.password == nil, web.port == nil,
               AgentsMateLink.kind(of: web) == kind,
@@ -63,7 +63,7 @@ extension DevelopmentHub {
                                                                            known: Set(knownOrganizations.map(organizationKey)))
     }
 
-    private static func github(_ parts: [String], _ kind: AgentsMateLink.Kind, _ text: String) -> DevItemAddress? {
+    nonisolated private static func github(_ parts: [String], _ kind: AgentsMateLink.Kind, _ text: String) -> DevItemAddress? {
         guard parts.count >= 4, isGitHubOwner(parts[0]), isGitHubRepo(parts[1]) else { return nil }
         let remote = parts[0] + "/" + parts[1]
         switch kind {
@@ -79,7 +79,7 @@ extension DevelopmentHub {
         }
     }
 
-    private static func azure(_ parts: [String], _ kind: AgentsMateLink.Kind, host: String, web: URL, text: String,
+    nonisolated private static func azure(_ parts: [String], _ kind: AgentsMateLink.Kind, host: String, web: URL, text: String,
                               known: Set<String>) -> DevItemAddress? {
         let organization: String
         let rest: [String]
