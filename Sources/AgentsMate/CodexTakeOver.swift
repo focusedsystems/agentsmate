@@ -32,7 +32,7 @@ enum CodexTakeOver {
         for root in roots {
             own.insert(root)
             own.formUnion(CodexHolders.descendants(of: root, in: snapshot).map(\.pid))
-            if let id = CodexHolders.startedThread(under: root, in: snapshot) { ids.insert(id) }
+            ids.formUnion(startedThreads(under: root, in: snapshot))
         }
         guard !roots.isEmpty else { return .unknown("This lane's Codex could not be found on this Mac.") }
         guard let id = ids.first else {
@@ -46,6 +46,18 @@ enum CodexTakeOver {
             return .unknown("This lane last reported another conversation than the one it was started with.")
         }
         return .thread(id)
+    }
+
+    /// Every conversation named by a `resume <id>` of a Codex at or under `pid`, so two that disagree are seen.
+    static func startedThreads(under pid: Int32, in snapshot: CodexHostSnapshot) -> Set<String> {
+        let all = [snapshot.processes[pid]].compactMap { $0 } + CodexHolders.descendants(of: pid, in: snapshot)
+        var ids: Set<String> = []
+        for process in all where CodexHolders.isInteractiveCodex(process.command) {
+            let words = process.command.split(separator: " ").map(String.init)
+            if let index = words.firstIndex(of: "resume"), index + 1 < words.count,
+               let id = CodexThreadID.normalized(words[index + 1]) { ids.insert(id) }
+        }
+        return ids
     }
 
     // MARK: The plan
