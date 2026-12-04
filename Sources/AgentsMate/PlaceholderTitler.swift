@@ -64,7 +64,11 @@ enum PlaceholderTitler {
                 guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
                     return continuation.resume(returning: nil)
                 }
-                defer { try? FileManager.default.removeItem(at: folder) }
+                // Removed before the result is handed back, so the folder is gone when the caller resumes.
+                func finish(_ value: String?) {
+                    try? FileManager.default.removeItem(at: folder)
+                    continuation.resume(returning: value)
+                }
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = leading
@@ -76,7 +80,7 @@ enum PlaceholderTitler {
                 process.standardOutput = out
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = input
-                do { try process.run() } catch { return continuation.resume(returning: nil) }
+                do { try process.run() } catch { return finish(nil) }
                 let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
                 // A command that ends without reading its input must not take the app down with a broken pipe.
@@ -86,7 +90,7 @@ enum PlaceholderTitler {
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 timer.cancel()
-                continuation.resume(returning: process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
+                finish(process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
             }
         }
     }
