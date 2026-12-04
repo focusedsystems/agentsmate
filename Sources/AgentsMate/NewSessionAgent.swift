@@ -179,6 +179,16 @@ public extension AgentLaneStore {
         }
     }
 
+    /// `id`, or the backend the person's hosting choice (``newSessionHosting``)
+    /// picks for `agent`, when they made one and the app has such a backend.
+    /// Automatic keeps what the app and the New Sessions agent chose, so the
+    /// plan and the New Session menus host a session the same way.
+    private func hosted(_ id: String, agent: LaneAgentKind?) -> String {
+        guard newSessionHosting != .automatic, let agent, let picked = newSessionBackendID(forAgent: agent),
+              agentHosting(ofBackend: picked)?.hosting == newSessionHosting else { return id }
+        return picked
+    }
+
     /// How full an agent's limits are, in percent, from the usage sources:
     /// its fullest window, or 100 when it is spent. Nil when unknown.
     func usagePercent(of agent: String, in usages: [AgentUsage]? = nil) -> Double? {
@@ -242,7 +252,7 @@ public extension AgentLaneStore {
         }
         if chosen == nil { chosen = agentKind(ofBackend: backendID) }
         guard let kind = chosen else { return NewSessionPlan(backendID: backendID) }
-        var plan = NewSessionPlan(backendID: backendID, kind: kind)
+        var plan = NewSessionPlan(backendID: hosted(backendID, agent: kind.agentKind), kind: kind)
         guard switchingOnUsage, switchesAgentNearLimit, canSwitchAgents, let agent = kind.agent,
               let other = kind.otherAgent, mayPick(other, in: folder, appAgent: appAgent) else { return plan }
         if usages == nil { usage?.start() }
@@ -257,7 +267,7 @@ public extension AgentLaneStore {
             plan.reason = "\(figure), \(other.agentName) at \(Int(otherUsed.rounded()))%"
             return plan
         }
-        return NewSessionPlan(backendID: otherID, kind: other, switchedFrom: kind,
+        return NewSessionPlan(backendID: hosted(otherID, agent: other.agentKind), kind: other, switchedFrom: kind,
                               reason: "\(figure), using \(other.agentName)")
     }
 }

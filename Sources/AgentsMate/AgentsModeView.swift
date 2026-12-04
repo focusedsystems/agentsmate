@@ -179,7 +179,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 LaneContextMenu(store: store, session: session, rowActions: rowActions)
             } else if ids.isEmpty {
                 // The list's empty space: the + button's menu.
-                newLaneItems(LaneGroup(section: nil, lanes: []))
+                newLaneItems(LaneGroup(section: nil, lanes: []), sections: true)
             }
         } primaryAction: { ids in
             if let id = ids.first { store.open(id, origin: .person) }
@@ -417,8 +417,9 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     /// The New Session menu for `group`, the same one the empty space's
     /// context menu and the Agent menu show.
     @ViewBuilder
-    private func newLaneItems(_ group: LaneGroup, scope: PastSessionScope = .wholeList) -> some View {
-        NewSessionMenuItems(store: store, group: group, pastSessionScope: scope)
+    private func newLaneItems(_ group: LaneGroup, scope: PastSessionScope = .wholeList,
+                              sections: Bool = false) -> some View {
+        NewSessionMenuItems(store: store, group: group, includingSections: sections, pastSessionScope: scope)
     }
 
     private var selectionBinding: Binding<AgentLane.ID?> {
@@ -609,7 +610,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 if let accessory = lane.accessory { AgentAccessoryLaneButton(store: store, lane: lane, accessory: accessory) }
             }
             Menu {
-                newLaneItems(LaneGroup(section: nil, lanes: []))
+                newLaneItems(LaneGroup(section: nil, lanes: []), sections: true)
             } label: {
                 Label("New \(labels.laneNoun.capitalized)", systemImage: "plus").labelStyle(.iconOnly)
             }
