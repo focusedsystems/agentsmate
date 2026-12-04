@@ -4467,6 +4467,7 @@ public final class AgentLaneStore: ObservableObject {
             var record = match.find(in: records)
             var polled = record?.isPolled == true ? record : match.find(in: listed)
             var remote: AgentLaneSession.RemoteStatus?
+            let exact = match.isExact || ownedSession(for: session.lane) != nil
             if !detachedIDs.contains(session.id), let host = remoteStatusHost(for: session.lane) {
                 (record, polled, remote) = remoteView(of: session, on: host, match: match, local: record,
                                                       localPolled: polled, now: now)
@@ -4484,7 +4485,7 @@ public final class AgentLaneStore: ObservableObject {
                 record = allowed(record)
                 polled = allowed(polled)
             }
-            session.update(record: record, polled: polled, remote: remote)
+            session.update(record: record, polled: polled, remote: remote, exact: exact)
             adoptDaemonTitle(of: session)
             guard !detachedIDs.contains(session.id) else { continue }
             if let own = ownedSession(for: session.lane) {

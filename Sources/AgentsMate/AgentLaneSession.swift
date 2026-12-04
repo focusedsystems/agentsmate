@@ -40,8 +40,20 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         didSet { if isStarted != oldValue { onAttachmentChange?(self) } }
     }
     @Published public private(set) var hasExited = false {
-        didSet { if hasExited != oldValue { onAttachmentChange?(self) } }
+        didSet {
+            guard hasExited != oldValue else { return }
+            terminalEndedAt = hasExited ? Date() : nil
+            onAttachmentChange?(self)
+        }
     }
+    /// When the terminal here ended, nil while it runs or was never started. The app's own fact about its own
+    /// process, never read from what the terminal printed.
+    public private(set) var terminalEndedAt: Date?
+    /// The terminal here has ended and the row waits for the person to reattach.
+    public var terminalEnded: Bool { isStarted && hasExited }
+    /// Whether the record came from a match that names this row's own session (its tmux name or its session id) and
+    /// not only a folder, which any session of the agent could be working in.
+    private(set) var recordMatchIsExact = true
     /// What the program calls itself: Claude's session name, or the shell's title.
     @Published public private(set) var programTitle: String?
     /// The shell's working directory, followed as it changes.
@@ -154,7 +166,12 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// The lane's session is running somewhere: a presence source or a
     /// daemon's session list has it, whether or not it is attached here.
     public var isAlive: Bool {
-        isPresent || (record.map { $0.isPolled && $0.state != .ended } ?? false)
+        // Once the terminal has ended, only the agent's own report for this exact session says it still runs:
+        // a tmux listing, an old hint or a record from before the terminal ended does not.
+        if terminalEnded {
+            return (speakingRecord.map { $0.state != .ended } ?? false) || (speakingPolled.map { $0.state != .ended } ?? false)
+        }
+        return isPresent || (record.map { $0.isPolled && $0.state != .ended } ?? false)
             || (polledRecord.map { $0.state != .ended } ?? false) || standingHint?.isAlive == true
     }
 
@@ -328,8 +345,34 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// Whether text typed in now reaches a program that takes a paste.
     var acceptsText: Bool { programIsForeground && view.acceptsBracketedPaste }
 
+    /// Whether a record may still speak for the row. While its terminal runs every record does. After the terminal
+    /// ended, only one that names this row's exact session and was written after the terminal ended, or that is
+    /// the agent's own list (read afresh on every poll). A Codex `notify` record from before it ended is stale.
+    func speaks(_ record: LaneStatus) -> Bool {
+        guard terminalEnded else { return true }
+        guard recordMatchIsExact else { return false }
+        if record.isPolled { return true }
+        guard let ended = terminalEndedAt else { return true }
+        return record.updatedAt > ended
+    }
+    var speakingRecord: LaneStatus? { record.flatMap { speaks($0) ? $0 : nil } }
+    var speakingPolled: LaneStatus? { polledRecord.flatMap { speaks($0) ? $0 : nil } }
+
+    /// The agent's own latest report for this exact session says the session is over. A Claude `SessionEnd` fires just
+    /// before its terminal's process exits, so this is not held to the time the terminal ended.
+    var agentSaysSessionEnded: Bool {
+        terminalEnded && recordMatchIsExact && record?.state == .ended
+    }
+
+    /// The agent, or tmux, has confirmed the session still runs although its terminal ended.
+    var sessionConfirmedRunning: Bool {
+        isAlive || (isPresentByName && !agentSaysSessionEnded)
+    }
+
     public var status: LaneDisplayStatus {
-        if let record, record.state != .ended {
+        // A row whose terminal ended is dark until its agent reports again for this exact session.
+        if terminalEnded, speakingRecord.map({ $0.state == .ended }) ?? true { return .detached }
+        if let record = speakingRecord, record.state != .ended {
             switch record.state {
             case .running: return .running
             case .waitingForInput: return .waitingForInput
@@ -453,7 +496,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     }
     @Published private(set) var remoteStatus: RemoteStatus?
 
-    func update(record new: LaneStatus?, polled: LaneStatus?, remote: RemoteStatus? = nil) {
+    func update(record new: LaneStatus?, polled: LaneStatus?, remote: RemoteStatus? = nil, exact: Bool = true) {
+        recordMatchIsExact = exact
         polledRecord = polled
         if remote != remoteStatus { remoteStatus = remote }
         update(record: new)
