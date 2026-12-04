@@ -243,6 +243,11 @@ public final class AgentLaneStore: ObservableObject {
         /// person's own close does (so another Mac's copy closes too), only after tmux and the operating system have shown
         /// that exact session is gone; whatever the reason it ended, and nothing else is a reason to close.
         public var closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)?
+        /// Whether a Claude background lane's row is closed when its pane ended and Claude's own list (`claude agents --json
+        /// --all`) shows that exact session as over, for example after `/exit`. On by default, for every app. A session the list
+        /// shows still running is never closed: the row shows its Reattach bar. A lane on another Mac, or a found (Detached)
+        /// row, is never closed. When ``closesLaneWhenSessionEnds`` is set and answers false for a lane, that lane stays.
+        public var closesClaudeLaneWhenSessionEnds: Bool = true
 
         /// `~/Library/Caches/<bundle id>/agent-pull-requests.json`.
         public static var defaultPullRequestLedgerFile: URL { PullRequestLedgerCache.defaultURL() }
@@ -283,7 +288,9 @@ public final class AgentLaneStore: ObservableObject {
                     isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
                     mainFolder: URL? = nil, mainFolderName: String? = nil,
                     closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
-                    followsSelectionAcrossMacs: Bool = true) {
+                    followsSelectionAcrossMacs: Bool = true,
+                    closesClaudeLaneWhenSessionEnds: Bool = true) {
+            self.closesClaudeLaneWhenSessionEnds = closesClaudeLaneWhenSessionEnds
             self.followsSelectionAcrossMacs = followsSelectionAcrossMacs
             self.closesLaneWhenSessionEnds = closesLaneWhenSessionEnds
             self.mainFolder = mainFolder

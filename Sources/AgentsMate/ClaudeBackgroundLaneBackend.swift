@@ -90,6 +90,18 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
 
     public var keepsRunningWhenDetached: Bool { true }
 
+    /// Whether a lane's pane ends when its session detaches, instead of showing Claude Code's sessions screen. On by
+    /// default for every app. See ``ClaudeAttachGuard``.
+    public var keepsToOwnSession = true
+
+    /// The line that attaches exactly `id`, with the guard.
+    func attachLine(claude: String, id: String) -> String {
+        attachGuard + "exec \(claude.isEmpty ? "claude" : claude) attach \(ShellQuote.quote(id))"
+    }
+
+    /// What runs before the attach so the pane never shows the sessions screen.
+    var attachGuard: String { keepsToOwnSession ? ClaudeAttachGuard.prefix : "" }
+
     public init(id: String = "claude-bg", displayName: String = "Claude (background)", claude: String = "claude",
                 startArguments: [String] = [], name: @escaping @Sendable (AgentLane) -> String = ClaudeBackgroundLaneBackend.folderName) {
         self.id = id
@@ -120,7 +132,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             if lane.agentSessionID == id, liveness(of: id) == .stopped {
                 line = Self.stoppedLine(name: name, id: id)
             } else {
-                line = "exec \(claude) attach \(ShellQuote.quote(id))"
+                line = attachLine(claude: claude, id: id)
                 runs = true
             }
         case .several(let ids):
@@ -130,7 +142,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             line = "printf '%s\\n' \(ShellQuote.quote(message)); exit 1"
         case .none:
             line = Self.startLine(claude: claude, name: name, arguments: startArguments,
-                                  recordingTo: startedIDFile(for: lane).path)
+                                  recordingTo: startedIDFile(for: lane).path, guarded: keepsToOwnSession)
             runs = true
         case .elsewhere(let host):
             let message = "“\(name)” runs on \(host), and its session id is not known here, so nothing was attached."
@@ -142,7 +154,8 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
 
     /// Start a new background session named `name` in the lane's folder,
     /// read the short id `claude --bg` prints, and attach that id.
-    static func startLine(claude: String, name: String?, arguments: [String], recordingTo file: String? = nil) -> String {
+    static func startLine(claude: String, name: String?, arguments: [String], recordingTo file: String? = nil,
+                          guarded: Bool = false) -> String {
         let named = name.map { ["-n", ShellQuote.quote($0)] } ?? []
         let start = ([claude, "--bg"] + named + arguments.map(ShellQuote.quote)).joined(separator: " ")
         // `backgrounded · <id> · <name>`, then `claude attach <id>` among the hints.
@@ -154,7 +167,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             return "mkdir -p \(dir) 2>/dev/null; printf '%s\\n' \"$id\" > \(ShellQuote.quote(path)) 2>/dev/null; "
         } ?? ""
         return "out=$(\(start)) || exit; id=$(printf '%s\\n' \"$out\" | \(parse)); "
-            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)exec \(claude) attach \"$id\""
+            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)\(guarded ? ClaudeAttachGuard.prefix : "")exec \(claude) attach \"$id\""
     }
 
     /// Whether the shared list shows a session.

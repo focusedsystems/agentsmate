@@ -58,7 +58,8 @@ extension AgentLaneStore {
     func setEndedSession(_ state: EndedSessionState?, on session: AgentLaneSession) {
         if session.endedSession != state { session.endedSession = state }
         var ids = defaults.stringArray(forKey: keys.endedSessions) ?? []
-        if state != nil {
+        // A Claude row's check lives only in memory: after a restart it attaches its own id again.
+        if state != nil, !(session.backend is ClaudeBackgroundLaneBackend) {
             if !ids.contains(session.id) { ids.append(session.id); defaults.set(ids, forKey: keys.endedSessions) }
         } else if ids.contains(session.id) {
             ids.removeAll { $0 == session.id }
@@ -115,6 +116,7 @@ extension AgentLaneStore {
     // MARK: The terminal ended
 
     func endedSessionTerminalEnded(_ session: AgentLaneSession) {
+        if session.backend is ClaudeBackgroundLaneBackend { return claudeTerminalEnded(session) }
         guard session.endedSession != .checking, endedSessionEligible(session), session.hasExited,
               let lane = lanes.first(where: { $0.id == session.id }), let name = sessionName(of: session, lane: lane),
               let tmux = tmuxPath(of: session) else { return }
@@ -184,7 +186,7 @@ extension AgentLaneStore {
     /// Close a row whose session is proved ended. As the person's own close it tells the other Mac, and only now, after the
     /// proof. No session is left running, so nothing is hidden from Detached and a later session with the same name shows
     /// as it would have. The app's own rule can still keep the row.
-    private func closeEndedLane(_ session: AgentLaneSession) {
+    func closeEndedLane(_ session: AgentLaneSession) {
         let id = session.id
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else {
             setEndedSession(.unconfirmed, on: session)
@@ -209,6 +211,10 @@ extension AgentLaneStore {
     func reattachEnded(_ session: AgentLaneSession, origin: LaneChangeOrigin) {
         guard origin == .person, !session.isAttached, session.endedSession != .checking else { return }
         let id = session.id
+        if session.backend is ClaudeBackgroundLaneBackend, session.attachOnlyLaunch == nil {
+            reattachClaudeEnded(session)
+            return
+        }
         if session.attachOnlyLaunch != nil {
             // Another command of the person's (Bring Session Here, Open Past Session) prepared its own attach.
             startEnded(session, bound: nil)
