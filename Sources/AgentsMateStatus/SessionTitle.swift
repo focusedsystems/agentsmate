@@ -77,7 +77,7 @@ public enum SessionTitle {
         let object: [String: String] = ["id": id.lowercased(), "thread_name": String(clean.prefix(200)),
                                         "updated_at": stamp.string(from: now)]
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
-              let handle = try? FileHandle(forWritingTo: index) else { return false }
+              let handle = try? FileHandle(forUpdating: index) else { return false }
         defer { try? handle.close() }
         guard let end = try? handle.seekToEnd() else { return false }
         // A last line with no newline would swallow ours.
