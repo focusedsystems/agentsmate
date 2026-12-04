@@ -218,6 +218,30 @@ public struct SharedLaneList: Equatable, Sendable {
         }
     }
 
+    /// The lane, or Home, the person had open on the Mac they last changed it
+    /// on, with when. Nil lane is Home. The later change wins. A Mac takes it
+    /// only when the person arrives there (see `docs/shared-lanes.md`).
+    public struct Selection: Equatable, Sendable {
+        /// The lane's shared id (``SharedFoundIDs/shared(_:selfName:)``), or nil for Home.
+        public var laneID: String?
+        public var updated: Date
+
+        public init(laneID: String?, updated: Date) {
+            self.laneID = laneID
+            self.updated = updated
+        }
+
+        /// The newest entry; on the same second, the greater id (Home least), so every Mac settles on one.
+        static func merge(_ copies: [Selection?]) -> Selection? {
+            var best: Selection?
+            for copy in copies.compactMap({ $0 }) {
+                guard let held = best else { best = copy; continue }
+                if copy.updated > held.updated || (copy.updated == held.updated && (copy.laneID ?? "") > (held.laneID ?? "")) { best = copy }
+            }
+            return best
+        }
+    }
+
     public static let currentVersion = 1
     /// How long a closed lane is remembered.
     public static let tombstoneLifetime: TimeInterval = 7 * 24 * 60 * 60
@@ -238,9 +262,14 @@ public struct SharedLaneList: Equatable, Sendable {
     /// The order of the person's sections and the sort. Nil until a Mac shares
     /// them, and never written when nil, so a file from before them reads the same.
     public var layout: LayoutSettings?
+    /// The lane or Home that is open. Nil until a Mac shares it, and never
+    /// written when nil, so a file from before it reads the same and an older
+    /// app ignores it.
+    public var selection: Selection?
 
     public init(lanes: [Lane] = [], closed: [Closed] = [], restore: Bool = true, filters: Filters? = nil,
-                layout: LayoutSettings? = nil) {
+                layout: LayoutSettings? = nil, selection: Selection? = nil) {
+        self.selection = selection
         self.filters = filters
         self.layout = layout
         self.version = Self.currentVersion
@@ -324,7 +353,8 @@ public struct SharedLaneList: Equatable, Sendable {
         }.map { $0.element }
         return SharedLaneList(lanes: ordered, closed: closed, restore: restore,
                               filters: Filters.merge(copies.map(\.filters)),
-                              layout: LayoutSettings.merge(copies.map(\.layout)))
+                              layout: LayoutSettings.merge(copies.map(\.layout)),
+                              selection: Selection.merge(copies.map(\.selection)))
     }
 
     /// How far ahead of this Mac's clock a name's time is believed. A Mac
@@ -363,7 +393,8 @@ public struct SharedLaneList: Equatable, Sendable {
                                  now: Date = SharedLaneList.now(), generated: Set<String> = [],
                                  filters localFilters: [String: Bool] = [:],
                                  layout localLayout: LayoutValues? = nil,
-                                 reopening: Set<String> = []) -> SharedLaneList {
+                                 reopening: Set<String> = [],
+                                 selection localSelection: Selection? = nil) -> SharedLaneList {
         // A found row's hide the person undid here: the list's record of it is dropped, so no Mac hides it.
         var remote = remote
         if !reopening.isEmpty { remote.closed.removeAll { reopening.contains($0.id) } }
@@ -409,7 +440,8 @@ public struct SharedLaneList: Equatable, Sendable {
         }
         let mine = SharedLaneList(lanes: stamped, closed: closing, restore: restores,
                                   filters: stampedFilters(local: localFilters, base: base.filters, remote: remote.filters, now: now),
-                                  layout: stampedLayout(local: localLayout, base: base.layout, remote: remote.layout, now: now))
+                                  layout: stampedLayout(local: localLayout, base: base.layout, remote: remote.layout, now: now),
+                                  selection: localSelection.map { Selection(laneID: $0.laneID, updated: min($0.updated, now)) })
         var merged = merge([remote, mine], now: now, generated: generated)
         if reordered {
             // The rows this Mac holds take its order, each into a place one
@@ -538,7 +570,7 @@ public struct SharedLaneList: Equatable, Sendable {
 // MARK: Coding
 
 extension SharedLaneList: Codable {
-    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore, filters, layout }
+    private enum CodingKeys: String, CodingKey { case version, lanes, closed, restore, filters, layout, selection }
 
     /// One lane or close that does not decode is skipped, not the file.
     private struct Lenient<T: Decodable>: Decodable {
@@ -554,6 +586,7 @@ extension SharedLaneList: Codable {
         restore = try container.decodeIfPresent(Bool.self, forKey: .restore) ?? true
         filters = (try? container.decodeIfPresent(Filters.self, forKey: .filters)) ?? nil
         layout = (try? container.decodeIfPresent(LayoutSettings.self, forKey: .layout)) ?? nil
+        selection = (try? container.decodeIfPresent(Selection.self, forKey: .selection)) ?? nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -564,6 +597,30 @@ extension SharedLaneList: Codable {
         try container.encode(restore, forKey: .restore)
         if let filters { try container.encode(filters, forKey: .filters) }
         if let layout { try container.encode(layout, forKey: .layout) }
+        if let selection { try container.encode(selection, forKey: .selection) }
+    }
+}
+
+extension SharedLaneList.Selection: Codable {
+    private enum CodingKeys: String, CodingKey { case lane, home, updated }
+
+    /// An entry that names neither a lane nor Home, or has no readable time, does not decode.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let at = try SharedLaneDate.decode(container.decode(String.self, forKey: .updated))
+        if let lane = try container.decodeIfPresent(String.self, forKey: .lane), !lane.isEmpty {
+            self.init(laneID: lane, updated: at)
+        } else if try container.decodeIfPresent(Bool.self, forKey: .home) == true {
+            self.init(laneID: nil, updated: at)
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .lane, in: container, debugDescription: "neither a lane nor Home")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let laneID { try container.encode(laneID, forKey: .lane) } else { try container.encode(true, forKey: .home) }
+        try container.encode(SharedLaneDate.encode(updated), forKey: .updated)
     }
 }
 

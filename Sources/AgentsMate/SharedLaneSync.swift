@@ -63,9 +63,19 @@ final class SharedLaneSync {
         observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.sync()
+                self?.arrived(after: 0, requiresView: false)
                 self?.startActiveTimer(interval: Self.activeInterval)
             }
+        })
+        // The person arrives at this Mac when the screen unlocks or the Mac wakes with the app in view, too. Those
+        // are the only times, besides the app becoming active, that the shared selection is taken.
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+                                                                           object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.arrived(after: Self.wakeSettle, requiresView: true) }
+        })
+        observers.append(DistributedNotificationCenter.default().addObserver(forName: Self.screenUnlocked, object: nil,
+                                                                             queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.arrived(after: Self.wakeSettle, requiresView: true) }
         })
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
@@ -73,6 +83,39 @@ final class SharedLaneSync {
         })
         startActiveTimer(interval: NSApp?.isActive == true ? Self.activeInterval : Self.idleInterval)
         sync()
+    }
+
+    /// Posted by the system when the person unlocks the screen.
+    static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
+    /// How long after a wake or an unlock to wait before asking the hub, so the network is back.
+    static let wakeSettle: TimeInterval = 2
+
+    /// Whether the app is frontmost, or one of its windows is on screen.
+    static func appIsInView() -> Bool {
+        guard let app = NSApp else { return false }
+        return app.isActive || app.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) }
+    }
+
+    /// The person has arrived at this Mac. Sync, then take the shared selection from what that sync read, and only if
+    /// it did read the hub. Nothing else ever applies the selection, so two Macs cannot take turns forcing one another.
+    private func arrived(after delay: TimeInterval, requiresView: Bool) {
+        guard store?.configuration.followsSelectionAcrossMacs == true else {
+            if !requiresView { sync() }
+            return
+        }
+        guard delay > 0 else { arriveNow(requiresView: requiresView); return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            self?.arriveNow(requiresView: requiresView)
+        }
+    }
+
+    private func arriveNow(requiresView: Bool) {
+        if requiresView, !Self.appIsInView() { return }
+        sync { [weak self] in
+            guard let self, self.lastError == nil, !requiresView || Self.appIsInView() else { return }
+            self.store?.followSharedSelection(self.base.selection)
+        }
     }
 
     /// Something about the lanes changed here: sync a second later.
@@ -104,7 +147,7 @@ final class SharedLaneSync {
 
     private func syncIfChanged() {
         guard let store else { return }
-        if pendingClosed.isEmpty, pendingReopened.isEmpty, let lastLocal, lastLocal == store.sharedLaneEntries() { return }
+        if pendingClosed.isEmpty, pendingReopened.isEmpty, store.pendingSharedSelection == nil, let lastLocal, lastLocal == store.sharedLaneEntries() { return }
         sync()
     }
 
@@ -141,24 +184,26 @@ final class SharedLaneSync {
         let generated = store.generatedRowIDs
         let filters = store.sharedFilterValues()
         let layout = store.sharedLayoutValues()
+        let selection = store.pendingSharedSelection
         io.async {
             let outcome = Result { () throws -> SharedLaneList in
                 let remote = try transport.read().map(SharedLaneList.decode) ?? SharedLaneList()
                 let merged = SharedLaneList.reconcile(local: local, base: base, remote: remote, closing: closing,
                                                         restores: restores, edited: edited, generated: generated,
-                                                        filters: filters, layout: layout, reopening: reopening)
+                                                        filters: filters, layout: layout, reopening: reopening,
+                                                        selection: selection)
                 if merged != remote { try transport.write(merged.encoded()) }
                 return merged
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, reopening: reopening, filters: filters, layout: layout) }
+                MainActor.assumeIsolated { self.finish(outcome, local: local, closing: closing, reopening: reopening, filters: filters, layout: layout, selection: selection) }
             }
         }
     }
 
     private func finish(_ outcome: Result<SharedLaneList, Error>, local: [SharedLaneList.Lane],
                         closing: [SharedLaneList.Closed], reopening: Set<String>, filters: [String: Bool],
-                        layout: SharedLaneList.LayoutValues) {
+                        layout: SharedLaneList.LayoutValues, selection: SharedLaneList.Selection?) {
         running = false
         switch outcome {
         case .success(let merged):
@@ -168,6 +213,8 @@ final class SharedLaneSync {
             saveCache(merged)
             for close in closing where pendingClosed[close.id] == close.at { pendingClosed.removeValue(forKey: close.id) }
             pendingReopened.subtract(reopening)
+            // What this Mac wrote is now the hub's; a change made while the sync ran is kept for the next one.
+            store?.sharedSelectionWritten(selection)
             // The section order first, so a section a lane is filed in is not added at the end of it.
             store?.applySharedLayout(merged.layout, captured: layout)
             store?.applyShared(merged, captured: local, skipping: Set(pendingClosed.keys))

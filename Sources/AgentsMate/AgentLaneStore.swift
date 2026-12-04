@@ -148,6 +148,15 @@ public final class AgentLaneStore: ObservableObject {
         /// registry (``AgentHosts``) is there. On by default for an app
         /// bundle; without the registry lanes stay per-Mac. Nil turns it off.
         public var sharedLanes: SharedLaneSettings?
+        /// Whether the lane or Home the person has open follows them from one
+        /// Mac to the next. On by default. With ``sharedLanes`` on, each Mac
+        /// writes its selection to the shared list when the person changes it,
+        /// and takes the list's only when the person arrives there (the app
+        /// becomes active, or the screen unlocks or wakes with the app in
+        /// view). Taking it selects the lane and attaches that exact session
+        /// only if it already runs (see `docs/shared-lanes.md`); it never
+        /// starts, resumes or creates one.
+        public var followsSelectionAcrossMacs: Bool = true
         /// Asks the person for a folder when a section header's + starts a
         /// lane, opening at the folder given (nil for the system's choice),
         /// and returns nil when they cancel. The default is an `NSOpenPanel`
@@ -273,7 +282,9 @@ public final class AgentLaneStore: ObservableObject {
                     ownerAppID: String? = nil,
                     isLaneShared: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
                     mainFolder: URL? = nil, mainFolderName: String? = nil,
-                    closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)? = nil) {
+                    closesLaneWhenSessionEnds: (@Sendable (_ lane: AgentLane) -> Bool)? = nil,
+                    followsSelectionAcrossMacs: Bool = true) {
+            self.followsSelectionAcrossMacs = followsSelectionAcrossMacs
             self.closesLaneWhenSessionEnds = closesLaneWhenSessionEnds
             self.mainFolder = mainFolder
             self.mainFolderName = mainFolderName
@@ -1293,6 +1304,11 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     // MARK: Shared lanes and hosts
+
+    /// The selection the person made here that the hub has not been told of yet.
+    var pendingSharedSelection: SharedLaneList.Selection?
+    /// The time of the newest shared selection this Mac has written or taken, so an older one is never taken.
+    var sharedSelectionHandled = Date.distantPast
 
     /// How long after launch sharing starts if nothing started it sooner.
     nonisolated(unsafe) static var sharedLanesStartDelay: TimeInterval = 5
@@ -2665,7 +2681,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Attach the selected lane when its session already runs, and never
     /// start one.
-    private func attachRunningSelected(focus: Bool) {
+    func attachRunningSelected(focus: Bool) {
         guard let id = selectedID, let session = sessions[id] else { return }
         if session.isAttached {
             if focus { session.wantsFocus = true }
@@ -4127,6 +4143,7 @@ public final class AgentLaneStore: ObservableObject {
         updateShown()
         if starting, !detachedIDs.contains(id) { claimAfterAttach() }
         if origin == .person {
+            noteSharedSelectionChange()
             // The person has taken the view: an earlier automatic attach no longer has a say in closing it.
             automaticViewOperations.removeValue(forKey: id)
             openLaneCoordinator?.personOpened(id); openLaneCoordinator?.personSelected(id)
@@ -4140,6 +4157,7 @@ public final class AgentLaneStore: ObservableObject {
         launchAttachPending = nil
         firstShowPending = false
         showingHome = true
+        noteSharedSelectionChange()
     }
 
     /// How long after a row attaches its wrapper is given to record the
@@ -5278,4 +5296,78 @@ public struct AgentsModeKeys: Sendable {
     public var switchesAgentNearLimit: String { prefix + "switchesAgentNearLimit" }
     /// The usage, in percent, at which that switch happens. 90 when absent.
     public var agentSwitchThreshold: String { prefix + "agentSwitchThreshold" }
+}
+
+// MARK: Following the selection from another Mac
+
+extension AgentLaneStore {
+    /// The person chose a lane, or Home, here: remember it to tell the hub. Never called for a change the app made
+    /// itself (a restore, a close that moves the selection, or taking another Mac's), so only the person's own
+    /// choices are shared.
+    func noteSharedSelectionChange() {
+        guard configuration.followsSelectionAcrossMacs, let sync = sharedLanes else { return }
+        let laneID: String?
+        if isHomeShown {
+            laneID = nil
+        } else {
+            guard let id = selectedID, lanes.contains(where: { $0.id == id && $0.accessory == nil }) else { return }
+            laneID = SharedFoundIDs.shared(id, selfName: agentHosts?.selfName)
+        }
+        let now = SharedLaneList.now()
+        pendingSharedSelection = SharedLaneList.Selection(laneID: laneID, updated: now)
+        sharedSelectionHandled = max(sharedSelectionHandled, now)
+        sync.localChanged()
+    }
+
+    /// A sync wrote `sent` to the hub. A choice made while it ran stays pending for the next one.
+    func sharedSelectionWritten(_ sent: SharedLaneList.Selection?) {
+        if let sent, pendingSharedSelection == sent { pendingSharedSelection = nil }
+    }
+
+    /// Whether a lane may attach its session when the selection is taken from another Mac. Only a backend whose
+    /// attach adds no second agent process for the same conversation: a tmux session (a second client of the same
+    /// session) or a Claude background session (a second view of the same session). Any other backend is selected only.
+    static func attachesWhenFollowing(_ backend: any LaneBackend) -> Bool {
+        if backend is ClaudeBackgroundLaneBackend { return true }
+        if let command = backend as? CommandLaneBackend { return command.keepsRunningWhenDetached && command.tmuxSessions != nil }
+        return false
+    }
+
+    /// Take the selection another Mac wrote. Called only when the person arrives at this Mac (see ``SharedLaneSync``),
+    /// never in the background. It does what the person clicking the row would, except that it never starts anything:
+    /// - Home is shown, or the lane is selected, and nothing is focused.
+    /// - A lane that is not on this Mac, or a found row hidden here, is left alone.
+    /// - A lane whose session ended shows its ended state, and one already attached is only shown.
+    /// - Otherwise a tmux or Claude background lane attaches the exact session it already holds, only if it runs
+    ///   (the same attach as at launch); any other lane is only selected.
+    /// A choice made here that the hub has not heard yet, or one no newer than what this Mac last handled, is left alone.
+    func followSharedSelection(_ selection: SharedLaneList.Selection?) {
+        guard configuration.followsSelectionAcrossMacs, let selection, pendingSharedSelection == nil,
+              selection.updated > sharedSelectionHandled else { return }
+        sharedSelectionHandled = selection.updated
+        guard let shared = selection.laneID else {
+            guard configuration.showsHome, !isHomeShown else { return }
+            launchAttachPending = nil
+            firstShowPending = false
+            showingHome = true
+            return
+        }
+        let id = SharedFoundIDs.local(shared, selfName: agentHosts?.selfName)
+        guard lanes.contains(where: { $0.id == id && $0.accessory == nil }), let session = sessions[id],
+              !sharedHiddenFound.contains(id) else { return }
+        launchAttachPending = nil
+        if showingHome { showingHome = false }
+        if selectedID != id {
+            recordVisit(id)
+            if id == splitID { splitID = selectedID == id ? nil : selectedID }
+            selectedID = id
+        }
+        updateShown()
+        guard Self.attachesWhenFollowing(session.backend), !session.isAttached, session.endedSession == nil,
+              !session.terminalEnded else { return }
+        let before = suppressOwnerClaim
+        suppressOwnerClaim = true
+        defer { suppressOwnerClaim = before }
+        attachRunningSelected(focus: false)
+    }
 }
