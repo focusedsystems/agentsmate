@@ -554,6 +554,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         if isStarted {
             view.cancelPaste()
             view.removeInputHandling()
+            view.shutDown()
             scaleHint = view.window?.backingScaleFactor ?? view.scaleHint
             view = AgentTerminalView(frame: view.frame)
         }
@@ -741,7 +742,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         poll?.invalidate()
         poll = nil
         view.cancelPaste()
-        if isAttached { view.terminate() }
+        view.shutDown()
         view.removeInputHandling()
         if isStarted { hasExited = true }
         showsCodexLock = false
