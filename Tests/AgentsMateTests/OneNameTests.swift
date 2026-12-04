@@ -63,3 +63,36 @@ final class PlaceholderNameTests: XCTestCase {
         XCTAssertFalse(SessionTitle.renameCodexThread(id: mine, to: "x", index: file.appendingPathExtension("none")))
     }
 }
+
+final class PlaceholderTitlerTests: XCTestCase {
+    func testAReplyOfTheRightFormIsKeptAndOthersAreNot() {
+        XCTAssertEqual(PlaceholderTitler.clean("Sample · Fix Login Redirect Loop\n", area: "Sample"), "Sample · Fix Login Redirect Loop")
+        XCTAssertEqual(PlaceholderTitler.clean("\"Other · Fix Login\"", area: "Sample"), "Sample · Fix Login", "the area is always the row's own")
+        XCTAssertEqual(PlaceholderTitler.clean("Fix Login", area: nil), "Fix Login")
+        XCTAssertNil(PlaceholderTitler.clean("Fix Login", area: "Sample"))
+        XCTAssertNil(PlaceholderTitler.clean("Sample · One Two Three Four Five Six Seven", area: "Sample"))
+        XCTAssertNil(PlaceholderTitler.clean("", area: "Sample"))
+    }
+
+    func testAStubbedCommandIsRunWithThePromptAndAFailureGivesNothing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("titler-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ok = dir.appendingPathComponent("ok.sh"), bad = dir.appendingPathComponent("bad.sh"), slow = dir.appendingPathComponent("slow.sh")
+        try "#!/bin/sh\nprintf 'Sample · Fix Login\\n'\n".write(to: ok, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexit 1\n".write(to: bad, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nsleep 30\n".write(to: slow, atomically: true, encoding: .utf8)
+        for file in [ok, bad, slow] { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path) }
+        let made = await PlaceholderTitler.generator(command: [ok.path])("Sample", "fix the login loop")
+        XCTAssertEqual(made, "Sample · Fix Login")
+        let failed = await PlaceholderTitler.generator(command: [bad.path])("Sample", "fix the login loop")
+        XCTAssertNil(failed)
+        let late = await PlaceholderTitler.run(executable: slow, leading: [], prompt: "x", timeout: 1)
+        XCTAssertNil(late, "a call that does not finish in time gives nothing")
+    }
+
+    func testThePromptCarriesTheAreaAndTheRequestAndAsksForTheForm() {
+        let text = PlaceholderTitler.prompt(area: "Sample", request: "fix the login loop")
+        XCTAssertTrue(text.contains("Area: Sample") && text.contains("fix the login loop") && text.contains("Area · Short Task Title"))
+    }
+}

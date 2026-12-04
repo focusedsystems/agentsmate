@@ -30,6 +30,12 @@ public final class AgentLaneStore: ObservableObject {
         /// Mark lanes whose session runs with no terminal attached anywhere.
         /// Off for an app whose lanes are kept running on purpose.
         public var highlightsOrphans: Bool
+        /// Whether a placeholder row's one-time title is made by a small model (`claude -p --model claude-haiku-5-5`,
+        /// one call of a few hundred tokens per session, 20 seconds at most) rather than cut from the first request. A
+        /// failed call falls back to the cut title. On by default.
+        public var titlesPlaceholdersWithModel: Bool
+        /// The command that prints the title for the prompt given as its last argument, in place of `claude`; for tests.
+        public var placeholderTitleCommand: [String]?
         /// No longer used. Closing a lane never stops its session: a lane
         /// attaches a session that outlives the app, so closing its row only
         /// ends the terminal here, the session is listed as a found session
@@ -253,7 +259,8 @@ public final class AgentLaneStore: ObservableObject {
         public init(termProgram: String, environment: [String: String] = [:],
                     baseFontSize: CGFloat = NSFont.systemFontSize,
                     scrollback: Int = 20_000, shortcuts: TerminalShortcut.Set = .fixedLanes,
-                    defaultsPrefix: String = "agentsmate.", highlightsOrphans: Bool = false,
+                    defaultsPrefix: String = "agentsmate.", highlightsOrphans: Bool = false, titlesPlaceholdersWithModel: Bool = true,
+                    placeholderTitleCommand: [String]? = nil,
                     closeStopsLane: Bool = false,
                     sessionFileDirectory: URL? = FileManager.default.temporaryDirectory
                         .appendingPathComponent("agentsmate-sessions", isDirectory: true),
@@ -326,6 +333,8 @@ public final class AgentLaneStore: ObservableObject {
             self.sessionFileDirectory = sessionFileDirectory
             self.cycleSkipsUnstarted = cycleSkipsUnstarted
             self.highlightsOrphans = highlightsOrphans
+            self.titlesPlaceholdersWithModel = titlesPlaceholdersWithModel
+            self.placeholderTitleCommand = placeholderTitleCommand
             self.closeStopsLane = closeStopsLane
             self.termProgram = termProgram
             self.environment = environment
@@ -3504,6 +3513,9 @@ public final class AgentLaneStore: ObservableObject {
         return true
     }
 
+    private var placeholderTitlingStore: Set<AgentLane.ID> = []
+    private var placeholderTitleGeneratorStore: (@Sendable (String?, String) async -> String?)?
+
     /// Rows already given a name for being placeholders, by lane id. Each is named once, ever.
     private var placeholderNamed: Set<AgentLane.ID> {
         get { Set(defaults.stringArray(forKey: keys.placeholderNamed) ?? []) }
@@ -3518,17 +3530,51 @@ public final class AgentLaneStore: ObservableObject {
     /// never named again, so it does not change as the summary does, and a rename by the person is just another name.
     func namePlaceholderRows() {
         var done = placeholderNamed
-        for (id, session) in sessions where !done.contains(id) {
+        for (id, session) in sessions where !done.contains(id) && !placeholderTitling.contains(id) {
             guard session.customTitle == nil, session.isAlive, session.recordMatchIsExact, session.lane.isClosable || detachedIDs.contains(id),
                   PlaceholderName.isPlaceholder(session.title, folder: session.lane.path, sessionName: session.lane.sessionName),
                   PlaceholderName.isPlaceholder(session.sessionTitle ?? "", folder: session.lane.path, sessionName: session.lane.sessionName)
                     || session.sessionTitle == nil,
                   let prompt = session.recentPrompts.first(where: { PlaceholderName.title(fromPrompt: $0) != nil }),
-                  let title = PlaceholderName.title(fromPrompt: prompt) else { continue }
-            done.insert(id)
-            rename(id, to: PlaceholderName.compose(area: session.lane.section, title: title))
+                  let cut = PlaceholderName.title(fromPrompt: prompt) else { continue }
+            let area = session.lane.section
+            let fallback = PlaceholderName.compose(area: area, title: cut)
+            guard configuration.titlesPlaceholdersWithModel else {
+                done.insert(id)
+                rename(id, to: fallback)
+                continue
+            }
+            // One call per session, never a second while it runs; the answer is applied only if the row is still a
+            // placeholder with no name of the person's when it comes back.
+            placeholderTitling.insert(id)
+            let request = (session.summary?.isEmpty == false ? session.summary : nil) ?? prompt
+            let generate = placeholderTitleGenerator
+            Task { [weak self] in
+                let made = await generate(area, request)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.placeholderTitling.remove(id)
+                    guard let session = self.sessions[id], session.customTitle == nil,
+                          PlaceholderName.isPlaceholder(session.title, folder: session.lane.path, sessionName: session.lane.sessionName),
+                          !self.placeholderNamed.contains(id) else { return }
+                    self.placeholderNamed = self.placeholderNamed.union([id])
+                    self.rename(id, to: made ?? fallback)
+                }
+            }
         }
-        if done != placeholderNamed { placeholderNamed = done }
+        if done != placeholderNamed { placeholderNamed = done.union(placeholderNamed) }
+    }
+
+    /// Rows whose title is being made now, so no second call starts for them.
+    private var placeholderTitling: Set<AgentLane.ID> {
+        get { placeholderTitlingStore }
+        set { placeholderTitlingStore = newValue }
+    }
+
+    /// Makes the one-time title; replaced in tests.
+    var placeholderTitleGenerator: @Sendable (String?, String) async -> String? {
+        get { placeholderTitleGeneratorStore ?? PlaceholderTitler.generator(command: configuration.placeholderTitleCommand) }
+        set { placeholderTitleGeneratorStore = newValue }
     }
 
     /// Retry every queued rename.
