@@ -4,8 +4,8 @@ import Foundation
 /// offer this: they say Claude, Codex or Shell, and the person's choice here
 /// (Settings, New Sessions) decides how the session is kept.
 public enum LaneHosting: String, CaseIterable, Codable, Sendable {
-    /// Whatever the app set up: a session that outlives the terminal where it
-    /// has one, else the agent run directly, else a Claude background session.
+    /// Claude as a background session and Codex in a tmux session; where the app
+    /// has no such backend, a persistent one, then the agent run directly.
     case automatic
     /// A Claude Code background session. Claude only.
     case background
@@ -55,9 +55,10 @@ public extension AgentLaneStore {
     /// The backend a New Session menu starts `agent` on, or nil when the app
     /// has none that is installed and can start a session of its own. The
     /// person's hosting wins when the app has a backend for it; otherwise a
-    /// persistent session, then a direct one, then a Claude background session.
+    /// Claude background session for Claude and a tmux session for Codex, then a direct one.
     /// Reads backends' own settings and runs nothing, so drawing a menu may ask.
     func newSessionBackendID(forAgent agent: LaneAgentKind) -> String? {
+        guard allowedAgentSet.contains(agent) else { return nil }
         let candidates = availableBackends.filter { backend in
             backend.id != Self.customBackendID && agentHosting(ofBackend: backend.id)?.agent == agent
                 && canStartSeparately(backendID: backend.id)
@@ -68,7 +69,10 @@ public extension AgentLaneStore {
         func pick(_ hosting: LaneHosting) -> String? { usable.first { agentHosting(ofBackend: $0)?.hosting == hosting } }
         let wanted = newSessionHosting
         if wanted != .automatic, let id = pick(wanted) { return id }
-        return pick(.persistent) ?? pick(.direct) ?? pick(.background)
+        // Automatic: Claude runs as a background session, Codex in a tmux session. Where an app lacks that
+        // backend, the next best one stands in.
+        return agent == .claude ? pick(.background) ?? pick(.persistent) ?? pick(.direct)
+            : pick(.persistent) ?? pick(.direct)
     }
 
     /// Open a lane running a plain shell, in `group`'s section, after asking

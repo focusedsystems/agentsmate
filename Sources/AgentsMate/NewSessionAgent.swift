@@ -165,7 +165,7 @@ public extension AgentLaneStore {
     var appDefaultAgent: LaneAgentKind? { agentKind(ofBackend: configuredNewLaneBackendID)?.agentKind }
 
     /// The agents the app lets the person or the switch pick at all.
-    private var allowedAgentSet: Set<LaneAgentKind> { configuration.allowedAgents ?? Set(LaneAgentKind.allCases) }
+    var allowedAgentSet: Set<LaneAgentKind> { configuration.allowedAgents ?? Set(LaneAgentKind.allCases) }
 
     /// The agents a new session can start on here, in menu order: the app
     /// default's agent in either mode, and the other agent only when the
@@ -181,11 +181,13 @@ public extension AgentLaneStore {
 
     /// `id`, or the backend the person's hosting choice (``newSessionHosting``)
     /// picks for `agent`, when they made one and the app has such a backend.
-    /// Automatic keeps what the app and the New Sessions agent chose, so the
-    /// plan and the New Session menus host a session the same way.
+    /// Automatic moves a Claude session onto a background session when the app has one, as the menus do.
     private func hosted(_ id: String, agent: LaneAgentKind?) -> String {
-        guard newSessionHosting != .automatic, let agent, let picked = newSessionBackendID(forAgent: agent),
-              agentHosting(ofBackend: picked)?.hosting == newSessionHosting else { return id }
+        guard let agent, let picked = newSessionBackendID(forAgent: agent),
+              let hosting = agentHosting(ofBackend: picked)?.hosting else { return id }
+        // Automatic moves only Claude, onto a background session; Codex keeps what the app and the choice gave it.
+        guard newSessionHosting == .automatic ? (agent == .claude && hosting == .background) : hosting == newSessionHosting
+        else { return id }
         return picked
     }
 

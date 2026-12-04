@@ -175,13 +175,27 @@ final class NewSessionMenuTests: XCTestCase {
 
     func testHostingDecidesWhichBackendClaudeStartsOn() throws {
         let store = store(mainFolder: nil, extra: [ClaudeBackgroundLaneBackend(id: "bg")])
-        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude", "automatic keeps the app's persistent session")
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg", "automatic runs Claude in the background")
+        store.newSessionHosting = .persistent
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude")
         store.newSessionHosting = .background
         XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg")
         XCTAssertTrue(store.newSessionMenuEntries().contains(.agent(.claude, backendID: "bg")))
         store.newSessionHosting = .direct
-        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude", "no direct backend, so automatic")
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude", "no direct backend: the persistent one")
         XCTAssertNil(store.newSessionBackendID(forAgent: .codex), "an app with no Codex offers none")
+        store.detachAll()
+    }
+
+    func testAnAgentTheAppDoesNotAllowIsNotOffered() throws {
+        let tmux = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex", command: "codex-wrapper",
+                                               statusAgent: "codex", variantFlag: "-n",
+                                               tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
+        let store = store(mainFolder: nil, extra: [tmux])
+        XCTAssertNotNil(store.newSessionBackendID(forAgent: .codex))
+        store.configuration.allowedAgents = [.claude]
+        XCTAssertNil(store.newSessionBackendID(forAgent: .codex))
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Shell…"])
         store.detachAll()
     }
 
