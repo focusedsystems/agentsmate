@@ -82,14 +82,26 @@ public extension AgentLaneStore {
         agent == .claude ? "agentsmate.claude-background" : "agentsmate.codex"
     }
 
-    /// What the menu registers for `agent` when the app has none: Claude as a background session, Codex run
-    /// directly. AgentsMate has no tmux wrapper of its own to host Codex in, so a persistent Codex needs the
-    /// app's own backend.
+    /// What the menu registers for `agent` when the app has none: Claude as a background session; Codex in tmux
+    /// through the app's ``AgentLaneStore/Configuration/codexTmuxCommand``, else run directly. These stand-ins
+    /// never discover sessions: no Detached sweep and no found rows come from them.
     func standardBackend(forAgent agent: LaneAgentKind) -> any LaneBackend {
         let id = Self.standardBackendID(forAgent: agent)
         switch agent {
-        case .claude: return ClaudeBackgroundLaneBackend(id: id)
-        case .codex: return CommandLaneBackend(id: id, displayName: "Codex", command: "codex", returnsToShell: true, statusAgent: "codex")
+        case .claude:
+            var background = ClaudeBackgroundLaneBackend(id: id)
+            background.discoversSessions = false
+            return background
+        case .codex:
+            let wrapper = configuration.codexTmuxCommand?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !wrapper.isEmpty else {
+                return CommandLaneBackend(id: id, displayName: "Codex", command: "codex", returnsToShell: true, statusAgent: "codex")
+            }
+            let prefix = configuration.codexTmuxSessionPrefix
+            return CommandLaneBackend.tmuxLane(
+                id: id, displayName: "Codex", command: wrapper, statusAgent: "codex", variantFlag: "-n",
+                tmuxSessions: TmuxLaneSessions(prefixes: [prefix], isRelevant: { @Sendable _ in false },
+                                               sessionName: TmuxLaneSessions.folderSessionName(prefix: prefix)))
         }
     }
 

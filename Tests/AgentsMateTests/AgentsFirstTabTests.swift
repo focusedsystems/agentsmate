@@ -250,6 +250,35 @@ final class NewSessionMenuTests: XCTestCase {
         XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Terminal (zsh)…"], "off: only what the app registered")
     }
 
+    func testAStandardClaudeBackendNeverDiscoversSessions() async throws {
+        let store = store(mainFolder: nil)
+        let claude = try XCTUnwrap(store.standardBackend(forAgent: .claude) as? ClaudeBackgroundLaneBackend)
+        XCTAssertFalse(claude.discoversSessions)
+        let found = await claude.discoverSessions()
+        XCTAssertTrue(found.isEmpty, "no Detached sweep and no found rows from a fallback backend")
+        let codex = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertNil(codex.tmuxSessions, "direct Codex lists nothing")
+        store.detachAll()
+    }
+
+    func testCodexRunsInTmuxOnlyWhenTheAppSuppliesAWrapper() async throws {
+        let store = store(mainFolder: nil)
+        let direct = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertEqual(direct.command, "codex")
+        XCTAssertFalse(direct.keepsRunningWhenDetached)
+        store.configuration.codexTmuxCommand = "wrapper-for-codex"
+        store.configuration.codexTmuxSessionPrefix = "cdx-"
+        let tmux = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertEqual(tmux.command, "wrapper-for-codex")
+        XCTAssertTrue(tmux.keepsRunningWhenDetached)
+        XCTAssertEqual(tmux.statusAgent, "codex")
+        let sessions = try XCTUnwrap(tmux.tmuxSessions)
+        XCTAssertEqual(sessions.sessionName?(AgentLane(id: "x", title: "x", directory: URL(fileURLWithPath: "/w/Thimble"), backendID: "i")), "cdx-thimble")
+        store.register(tmux)
+        XCTAssertEqual(store.agentHosting(ofBackend: tmux.id)?.hosting, .persistent)
+        store.detachAll()
+    }
+
     func testAMissingProgramDisablesTheItemInsteadOfHidingIt() {
         let store = store(mainFolder: nil)
         let reason = store.newSessionUnavailableReason(forAgent: .codex, backendID: "agentsmate.codex")
