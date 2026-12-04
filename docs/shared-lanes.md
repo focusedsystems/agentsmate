@@ -269,6 +269,12 @@ backends decide what counts as theirs, as on the hub.
   Mac's home. The folder is only used to decide whether the session is the
   app's; a row for a session on the hub never takes a folder here, and a session
   is still matched to a saved lane only by its exact id or tmux name.
+- A backend's rule is asked about a hub session as this Mac's own, with no host, for tmux
+  sessions as for Claude ones, so a rule or scope that keeps only this Mac's folders still
+  accepts it. The row keeps the hub as its host.
+- An app that shares its lanes and finds sessions but sets no `hostSessions` is still
+  given the hub's listing, with the default settings (no bindings command). That adds
+  no remote status and no attaching of lanes on another Mac.
 - A row for a session found on the hub shows the hub as its host in the
   displayed export, whatever its backend. A session that runs on this Mac is
   shown with this Mac.
