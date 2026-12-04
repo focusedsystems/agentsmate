@@ -174,3 +174,20 @@ struct NewSessionMenuItems: View {
         }
     }
 }
+
+/// The New Session menu's items, for an app that draws a + of its own (a dock
+/// header, say): the same items, order and wording as the list's +, starting
+/// in the selected lane's section. Put it inside a `Menu`.
+public struct AgentNewSessionMenuItems: View {
+    @ObservedObject var store: AgentLaneStore
+    var reveal: () -> Void
+
+    public init(store: AgentLaneStore, reveal: @escaping () -> Void = {}) {
+        self.store = store
+        self.reveal = reveal
+    }
+
+    public var body: some View {
+        NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, includingSections: true, reveal: reveal)
+    }
+}
