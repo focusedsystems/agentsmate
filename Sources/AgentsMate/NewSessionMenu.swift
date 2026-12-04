@@ -5,7 +5,7 @@ import SwiftUI
 /// build theirs from ``AgentLaneStore/newSessionMenuEntries()``. Every app
 /// shows the same entries in the same order and words: Claude, Codex and
 /// Terminal, never how a session is hosted (that is ``LaneHosting``, in
-/// Settings). An app differs only by lacking an agent.
+/// Settings). No app hides an item; one whose program is missing shows it disabled.
 public enum NewSessionMenuEntry: Equatable, Sendable {
     /// Start the default agent in the app's main folder, with no folder panel.
     case mainFolder(title: String)
@@ -71,9 +71,9 @@ public extension AgentLaneStore {
         var entries: [NewSessionMenuEntry] = []
         if includingMainFolder, let title = mainFolderItemTitle, canStartInMainFolder { entries.append(.mainFolder(title: title)) }
         for agent in LaneAgentKind.allCases {
-            if let id = newSessionBackendID(forAgent: agent) { entries.append(.agent(agent, backendID: id)) }
+            if let id = menuBackendID(forAgent: agent) { entries.append(.agent(agent, backendID: id)) }
         }
-        if configuration.offersShellEverywhere || backend(id: CommandLaneBackend.shell.id) != nil { entries.append(.terminal) }
+        if configuration.offersAllAgentsEverywhere || backend(id: CommandLaneBackend.shell.id) != nil { entries.append(.terminal) }
         if includingSections, !startsOnly {
             let names = sectionsForNewSession
             if !names.isEmpty { entries.append(.inSection(names: names)) }
@@ -136,11 +136,14 @@ struct NewSessionMenuItems: View {
                 store.newSessionInMainFolder(in: group, origin: .person)   // the person chose the item
             }
             .help("Start the default agent in the main folder, as a new session of its own")
-        case .agent(_, let backendID):
+        case .agent(let agent, let backendID):
+            let reason = store.newSessionUnavailableReason(forAgent: agent, backendID: backendID)
             Button(entry.title) {
                 reveal()
-                Task { await store.newLane(in: group, backendID: backendID, origin: .person) }
+                Task { await store.newAgentLane(in: group, agent: agent, backendID: backendID, origin: .person) }
             }
+            .disabled(reason != nil)
+            .help(reason ?? "Pick a folder, then start \(agent.title) there")
         case .terminal:
             Button(entry.title) {
                 reveal()

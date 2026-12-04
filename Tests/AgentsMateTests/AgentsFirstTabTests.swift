@@ -183,7 +183,8 @@ final class NewSessionMenuTests: XCTestCase {
         XCTAssertTrue(store.newSessionMenuEntries().contains(.agent(.claude, backendID: "bg")))
         store.newSessionHosting = .direct
         XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude", "no direct backend: the persistent one")
-        XCTAssertNil(store.newSessionBackendID(forAgent: .codex), "an app with no Codex offers none")
+        XCTAssertNil(store.newSessionBackendID(forAgent: .codex), "the app has no Codex backend of its own")
+        XCTAssertEqual(store.menuBackendID(forAgent: .codex), "agentsmate.codex", "the menu still offers it, on a standard backend")
         store.detachAll()
     }
 
@@ -191,7 +192,7 @@ final class NewSessionMenuTests: XCTestCase {
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
                                                   sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
                                                   displayedExportFile: nil)
-        config.offersShellEverywhere = offering
+        config.offersAllAgentsEverywhere = offering
         let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "claude-wrapper",
                                                  statusAgent: "claude", variantFlag: "-n",
                                                  tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
@@ -200,7 +201,7 @@ final class NewSessionMenuTests: XCTestCase {
     }
 
     func testShellEverywhereIsOneSwitch() {
-        XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "T").offersShellEverywhere, "on by default")
+        XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "T").offersAllAgentsEverywhere, "on by default")
         XCTAssertTrue(storeWithoutShell(offering: true, registering: false).newSessionMenuEntries().contains(.terminal))
         XCTAssertFalse(storeWithoutShell(offering: false, registering: false).newSessionMenuEntries().contains(.terminal),
                        "off: only where the app registers a shell")
@@ -239,16 +240,21 @@ final class NewSessionMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testAnAgentTheAppDoesNotAllowIsNotOffered() throws {
-        let tmux = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex", command: "codex-wrapper",
-                                               statusAgent: "codex", variantFlag: "-n",
-                                               tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
-        let store = store(mainFolder: nil, extra: [tmux])
-        XCTAssertNotNil(store.newSessionBackendID(forAgent: .codex))
+    func testAnAgentTheAppDoesNotAllowIsStillOffered() throws {
+        let store = store(mainFolder: nil)
         store.configuration.allowedAgents = [.claude]
-        XCTAssertNil(store.newSessionBackendID(forAgent: .codex))
-        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Terminal (zsh)…"])
-        store.detachAll()
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"],
+                       "allowedAgents no longer hides a menu item")
+        XCTAssertNil(store.backend(id: "agentsmate.codex"), "drawing the menu registers nothing")
+        store.configuration.offersAllAgentsEverywhere = false
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Terminal (zsh)…"], "off: only what the app registered")
+    }
+
+    func testAMissingProgramDisablesTheItemInsteadOfHidingIt() {
+        let store = store(mainFolder: nil)
+        let reason = store.newSessionUnavailableReason(forAgent: .codex, backendID: "agentsmate.codex")
+        XCTAssertTrue(LaunchLine.isInstalled("codex") ? reason == nil : reason == "Codex can't start here: codex isn't installed on this Mac.")
+        XCTAssertNotNil(store.newSessionUnavailableReason(forAgent: .claude, backendID: "app.claude"), "claude-wrapper is not a real command")
     }
 
     func testOpenSessionByIDIsLastWhenABackgroundBackendIsThere() throws {

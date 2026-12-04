@@ -362,8 +362,11 @@ One menu, defined once in `NewSessionMenuEntry`, in every app: the list's +,
 a section's +, the empty space's menu and the Agent menu. Top to bottom:
 
 - **Default Agent in** _the main folder_, when the app gave one.
-- **Claude…**, **Codex…** and **Terminal (zsh)…**. An app shows only the agents it has
-  a backend for.
+- **Claude…**, **Codex…** and **Terminal (zsh)…**, in every app. An app that
+  registered no backend for one gets a standard one when the item is chosen
+  (Claude as a background session, Codex and the terminal run directly;
+  `Configuration.offersAllAgentsEverywhere`, on by default). A program that
+  is not installed shows its item disabled, never hidden.
 - **In Section**, in the list's + only: a submenu of the sections, each with
   Claude…, Codex… and Terminal (zsh)…. A section's own + starts in that section.
 - **Open Past Session…** and **Open Session by ID…**.

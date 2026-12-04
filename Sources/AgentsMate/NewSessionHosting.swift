@@ -58,7 +58,6 @@ public extension AgentLaneStore {
     /// Claude background session for Claude and a tmux session for Codex, then a direct one.
     /// Reads backends' own settings and runs nothing, so drawing a menu may ask.
     func newSessionBackendID(forAgent agent: LaneAgentKind) -> String? {
-        guard allowedAgentSet.contains(agent) else { return nil }
         let candidates = availableBackends.filter { backend in
             backend.id != Self.customBackendID && agentHosting(ofBackend: backend.id)?.agent == agent
                 && canStartSeparately(backendID: backend.id)
@@ -75,6 +74,51 @@ public extension AgentLaneStore {
         // backend, the next best one stands in.
         return agent == .claude ? pick(.background) ?? pick(.persistent) ?? pick(.direct)
             : pick(.persistent) ?? pick(.direct)
+    }
+
+    /// The id of the backend the menu registers for `agent` when the app has none and
+    /// ``AgentLaneStore/Configuration/offersAllAgentsEverywhere`` is on.
+    nonisolated static func standardBackendID(forAgent agent: LaneAgentKind) -> String {
+        agent == .claude ? "agentsmate.claude-background" : "agentsmate.codex"
+    }
+
+    /// What the menu registers for `agent` when the app has none: Claude as a background session, Codex run
+    /// directly. AgentsMate has no tmux wrapper of its own to host Codex in, so a persistent Codex needs the
+    /// app's own backend.
+    func standardBackend(forAgent agent: LaneAgentKind) -> any LaneBackend {
+        let id = Self.standardBackendID(forAgent: agent)
+        switch agent {
+        case .claude: return ClaudeBackgroundLaneBackend(id: id)
+        case .codex: return CommandLaneBackend(id: id, displayName: "Codex", command: "codex", returnsToShell: true, statusAgent: "codex")
+        }
+    }
+
+    /// The backend a New Session menu shows for `agent`: the app's own, or, with
+    /// ``AgentLaneStore/Configuration/offersAllAgentsEverywhere``, the standard one it registers when chosen.
+    /// Nil only when the app has none and the setting is off.
+    func menuBackendID(forAgent agent: LaneAgentKind) -> String? {
+        newSessionBackendID(forAgent: agent) ?? (configuration.offersAllAgentsEverywhere ? Self.standardBackendID(forAgent: agent) : nil)
+    }
+
+    /// Why the menu item for `agent` on `backendID` is disabled: its program is not on this Mac's usual paths.
+    /// Nil when it can start. Looks for files and runs nothing.
+    func newSessionUnavailableReason(forAgent agent: LaneAgentKind, backendID: String) -> String? {
+        let program: String
+        switch backend(id: backendID) {
+        case let command as CommandLaneBackend: program = command.command
+        case let background as ClaudeBackgroundLaneBackend: program = background.claude
+        case nil: program = agent.rawValue
+        default: return nil
+        }
+        let name = program.split(separator: " ").first.map(String.init) ?? program
+        return LaunchLine.isInstalled(program) ? nil : "\(agent.title) can't start here: \(name) isn't installed on this Mac."
+    }
+
+    /// Open a lane for `agent` on `backendID`, registering the standard backend first when the app has none.
+    @discardableResult
+    func newAgentLane(in group: LaneGroup, agent: LaneAgentKind, backendID: String, origin: LaneChangeOrigin) async -> AgentLaneSession? {
+        if backend(id: backendID) == nil, backendID == Self.standardBackendID(forAgent: agent) { register(standardBackend(forAgent: agent)) }
+        return await newLane(in: group, backendID: backendID, origin: origin)
     }
 
     /// Open a lane running a plain terminal, in `group`'s section, after asking
