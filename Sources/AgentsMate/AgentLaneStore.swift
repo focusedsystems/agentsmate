@@ -3484,7 +3484,7 @@ public final class AgentLaneStore: ObservableObject {
                 guard own, let session = self.sessions[id], session.renameBinding == generation,
                       session.titleSync.pending == name else { return }
                 guard renamed else {
-                    session.showRenameNotice("Agent rename waits: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
+                    session.showRenameNotice("Rename queued: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
                     return
                 }
                 session.titleSync.typed()
@@ -4716,6 +4716,8 @@ public final class AgentLaneStore: ObservableObject {
         // The Claude sessions rows own on this Mac, by short id.
         var ownerOfShort: [String: AgentLane.ID] = [:]
         for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
+        // Rows whose session has just started running while a rename of the person's waits for it.
+        var startedRunning: [AgentLane.ID] = []
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
             var record = match.find(in: records)
@@ -4739,7 +4741,9 @@ public final class AgentLaneStore: ObservableObject {
                 record = allowed(record)
                 polled = allowed(polled)
             }
+            let wasRunning = session.isAlive
             session.update(record: record, polled: polled, remote: remote, exact: exact)
+            if !wasRunning, session.isAlive, session.titleSync.hasPending { startedRunning.append(session.id) }
             adoptDaemonTitle(of: session)
             guard !detachedIDs.contains(session.id) else { continue }
             if let own = ownedSession(for: session.lane) {
@@ -4754,6 +4758,8 @@ public final class AgentLaneStore: ObservableObject {
         }
         objectWillChange.send()
         defer { noticeStatusSessions(records) }
+        // A queued rename is applied as soon as its session runs, not at the next sweep.
+        for id in startedRunning { flushPendingRename(id) }
         // A row that has just picked up a session (its wrapper wrote the id,
         // or a hook reported it) takes it out of Detached now, not at the
         // next sweep. Nothing runs here: the last sweep is matched again.

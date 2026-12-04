@@ -396,7 +396,14 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// person opened, what the program running in it calls itself.
     public var title: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
-        guard lane.isClosable else { return lane.title }
+        guard lane.isClosable else {
+            // A found Codex session is named by its thread, which is the session's own name; its tmux name is only
+            // how it is attached. A found Claude session is already listed under its `/rename` title.
+            if SessionIdentity.agentName(of: backend) == "codex", let own = sessionTitle.map(LaneRename.cleanName), !own.isEmpty {
+                return own
+            }
+            return lane.title
+        }
         if let title = metadata?.title { return title }
         if let task = programTitle.flatMap(TerminalTitle.task(from:)) { return task }
         return lane.title
