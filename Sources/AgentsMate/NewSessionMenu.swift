@@ -4,7 +4,7 @@ import SwiftUI
 /// + button, a section's +, the sidebar's empty space and the Agent menu all
 /// build theirs from ``AgentLaneStore/newSessionMenuEntries()``. Every app
 /// shows the same entries in the same order and words: Claude, Codex and
-/// Shell, never how a session is hosted (that is ``LaneHosting``, in
+/// Terminal, never how a session is hosted (that is ``LaneHosting``, in
 /// Settings). An app differs only by lacking an agent.
 public enum NewSessionMenuEntry: Equatable, Sendable {
     /// Start the default agent in the app's main folder, with no folder panel.
@@ -12,8 +12,8 @@ public enum NewSessionMenuEntry: Equatable, Sendable {
     /// Ask for a folder, then start `agent` there, on the backend the person's
     /// hosting choice picks.
     case agent(LaneAgentKind, backendID: String)
-    /// Ask for a folder, then start a plain shell there.
-    case shell
+    /// Ask for a folder, then start a terminal there.
+    case terminal
     /// A submenu of the sections: each offers the starts above, in that section.
     case inSection(names: [String])
     /// Choose a conversation from the folder of the lane the list shows as
@@ -26,7 +26,7 @@ public enum NewSessionMenuEntry: Equatable, Sendable {
         switch self {
         case .mainFolder(let title): title
         case .agent(let agent, _): "\(agent.title)…"
-        case .shell: "Shell…"
+        case .terminal: "Terminal (zsh)…"
         case .inSection: "In Section"
         case .openPastSession: PastSessionMenu.title
         case .openSessionByID: "Open Session by ID…"
@@ -62,7 +62,7 @@ public extension AgentLaneStore {
     var sectionsForNewSession: [String] { sectionNames }
 
     /// The entries of every New Session menu, from one definition. Order:
-    /// the main folder, Claude, Codex, Shell, the sections, then Open Past
+    /// the main folder, Claude, Codex, Terminal, the sections, then Open Past
     /// Session… and Open Session by ID…. `includingSections` is for a menu
     /// that is not already for one section. `startsOnly` leaves out the two
     /// Open items and the sections, for the menu inside a section.
@@ -73,7 +73,7 @@ public extension AgentLaneStore {
         for agent in LaneAgentKind.allCases {
             if let id = newSessionBackendID(forAgent: agent) { entries.append(.agent(agent, backendID: id)) }
         }
-        if configuration.offersShellEverywhere || backend(id: CommandLaneBackend.shell.id) != nil { entries.append(.shell) }
+        if configuration.offersShellEverywhere || backend(id: CommandLaneBackend.shell.id) != nil { entries.append(.terminal) }
         if includingSections, !startsOnly {
             let names = sectionsForNewSession
             if !names.isEmpty { entries.append(.inSection(names: names)) }
@@ -115,7 +115,7 @@ struct NewSessionMenuItems: View {
     static func divides(_ previous: NewSessionMenuEntry, _ next: NewSessionMenuEntry) -> Bool {
         switch (previous, next) {
         case (.mainFolder, _): true
-        case (.agent, .agent), (.agent, .shell), (.openPastSession, .openSessionByID): false
+        case (.agent, .agent), (.agent, .terminal), (.openPastSession, .openSessionByID): false
         case (_, .inSection), (_, .openPastSession), (_, .openSessionByID): true
         default: false
         }
@@ -141,12 +141,12 @@ struct NewSessionMenuItems: View {
                 reveal()
                 Task { await store.newLane(in: group, backendID: backendID, origin: .person) }
             }
-        case .shell:
+        case .terminal:
             Button(entry.title) {
                 reveal()
-                Task { await store.newShellLane(in: group, origin: .person) }
+                Task { await store.newTerminalLane(in: group, origin: .person) }
             }
-            .help("Pick a folder, then start a shell there")
+            .help("Pick a folder, then start a terminal there")
         case .inSection(let names):
             Menu(entry.title) {
                 ForEach(names, id: \.self) { name in

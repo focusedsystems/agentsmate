@@ -179,7 +179,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 LaneContextMenu(store: store, session: session, rowActions: rowActions)
             } else if ids.isEmpty {
                 // The list's empty space: the + button's menu.
-                newLaneItems(LaneGroup(section: nil, lanes: []), sections: true)
+                newLaneItems(store.newSessionGroupForSelection, sections: true)
             }
         } primaryAction: { ids in
             if let id = ids.first { store.open(id, origin: .person) }

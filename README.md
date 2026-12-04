@@ -362,10 +362,10 @@ One menu, defined once in `NewSessionMenuEntry`, in every app: the list's +,
 a section's +, the empty space's menu and the Agent menu. Top to bottom:
 
 - **Default Agent in** _the main folder_, when the app gave one.
-- **Claude…**, **Codex…** and **Shell…**. An app shows only the agents it has
+- **Claude…**, **Codex…** and **Terminal (zsh)…**. An app shows only the agents it has
   a backend for.
 - **In Section**, in the list's + only: a submenu of the sections, each with
-  Claude…, Codex… and Shell…. A section's own + starts in that section.
+  Claude…, Codex… and Terminal (zsh)…. A section's own + starts in that section.
 - **Open Past Session…** and **Open Session by ID…**.
 
 The menu never says how a session is hosted: no tmux, background, remote or

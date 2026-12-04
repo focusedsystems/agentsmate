@@ -137,7 +137,7 @@ final class NewSessionMenuTests: XCTestCase {
         let entries = store.newSessionMenuEntries()
         XCTAssertEqual(entries.first, .mainFolder(title: "Default Agent in Home"))
         XCTAssertTrue(entries.contains(.agent(.claude, backendID: "app.claude")))
-        XCTAssertTrue(entries.contains(.shell))
+        XCTAssertTrue(entries.contains(.terminal))
         XCTAssertFalse(hasMainFolder(store.newSessionMenuEntries(includingMainFolder: false)))
         store.detachAll()
     }
@@ -165,11 +165,11 @@ final class NewSessionMenuTests: XCTestCase {
         let store = store(mainFolder: try folder(), name: "Home",
                           extra: [tmux, ClaudeBackgroundLaneBackend(id: "bg", displayName: "Claude (background)")])
         let entries = store.newSessionMenuEntries(includingSections: true)
-        XCTAssertEqual(entries.map(\.title), ["Default Agent in Home", "Claude…", "Codex…", "Shell…",
+        XCTAssertEqual(entries.map(\.title), ["Default Agent in Home", "Claude…", "Codex…", "Terminal (zsh)…",
                                               "Open Past Session…", "Open Session by ID…"])
         for entry in entries { for word in ["tmux", "background", "remote", "direct"] { XCTAssertFalse(entry.title.lowercased().contains(word)) } }
         XCTAssertEqual(dividers(entries), [1, 4])
-        XCTAssertEqual(store.newSessionMenuEntries(includingMainFolder: false, startsOnly: true).map(\.title), ["Claude…", "Codex…", "Shell…"])
+        XCTAssertEqual(store.newSessionMenuEntries(includingMainFolder: false, startsOnly: true).map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"])
         store.detachAll()
     }
 
@@ -201,10 +201,10 @@ final class NewSessionMenuTests: XCTestCase {
 
     func testShellEverywhereIsOneSwitch() {
         XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "T").offersShellEverywhere, "on by default")
-        XCTAssertTrue(storeWithoutShell(offering: true, registering: false).newSessionMenuEntries().contains(.shell))
-        XCTAssertFalse(storeWithoutShell(offering: false, registering: false).newSessionMenuEntries().contains(.shell),
+        XCTAssertTrue(storeWithoutShell(offering: true, registering: false).newSessionMenuEntries().contains(.terminal))
+        XCTAssertFalse(storeWithoutShell(offering: false, registering: false).newSessionMenuEntries().contains(.terminal),
                        "off: only where the app registers a shell")
-        XCTAssertTrue(storeWithoutShell(offering: false, registering: true).newSessionMenuEntries().contains(.shell))
+        XCTAssertTrue(storeWithoutShell(offering: false, registering: true).newSessionMenuEntries().contains(.terminal))
     }
 
     func testAListPlusStartsInTheSelectedLanesSection() throws {
@@ -247,7 +247,7 @@ final class NewSessionMenuTests: XCTestCase {
         XCTAssertNotNil(store.newSessionBackendID(forAgent: .codex))
         store.configuration.allowedAgents = [.claude]
         XCTAssertNil(store.newSessionBackendID(forAgent: .codex))
-        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Shell…"])
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Terminal (zsh)…"])
         store.detachAll()
     }
 

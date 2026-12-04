@@ -27,7 +27,7 @@ public struct AgentNewSessionsSettingsSection: View {
     /// The app's default, by the agent it runs when that is Claude or Codex.
     private var appDefaultTitle: String {
         let id = store.configuredNewLaneBackendID
-        let name = store.agentKind(ofBackend: id)?.agentName ?? store.backend(id: id)?.displayName ?? "Shell"
+        let name = store.agentKind(ofBackend: id)?.agentName ?? store.backend(id: id)?.displayName ?? "Terminal (zsh)"
         return "App Default (\(name))"
     }
 
@@ -64,7 +64,7 @@ public struct AgentNewSessionsSettingsSection: View {
                                                               set: { store.newSessionHosting = $0 })) {
                     ForEach(LaneHosting.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .help("How a new Claude or Codex session is kept. The New Session menus say only Claude, Codex or Shell. Automatic uses what the app sets up; a choice the app has no backend for falls back to Automatic.")
+                .help("How a new Claude or Codex session is kept. The New Session menus say only Claude, Codex or Terminal. Automatic uses what the app sets up; a choice the app has no backend for falls back to Automatic.")
                 if store.canSwitchAgents { switchControls }
                 if let reason = store.newSessionPlan().reason {
                     LabeledContent("Now", value: reason)

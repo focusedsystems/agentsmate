@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where a new Claude or Codex session is hosted. The New Session menus never
-/// offer this: they say Claude, Codex or Shell, and the person's choice here
+/// offer this: they say Claude, Codex or Terminal, and the person's choice here
 /// (Settings, New Sessions) decides how the session is kept.
 public enum LaneHosting: String, CaseIterable, Codable, Sendable {
     /// Claude as a background session and Codex in a tmux session; where the app
@@ -77,11 +77,11 @@ public extension AgentLaneStore {
             : pick(.persistent) ?? pick(.direct)
     }
 
-    /// Open a lane running a plain shell, in `group`'s section, after asking
+    /// Open a lane running a plain terminal, in `group`'s section, after asking
     /// for a folder. The shell backend is registered here, when the person
     /// chooses it, never while a menu is drawn.
     @discardableResult
-    func newShellLane(in group: LaneGroup, origin: LaneChangeOrigin) async -> AgentLaneSession? {
+    func newTerminalLane(in group: LaneGroup, origin: LaneChangeOrigin) async -> AgentLaneSession? {
         if backend(id: CommandLaneBackend.shell.id) == nil { register(CommandLaneBackend.shell) }
         return await newLane(in: group, backendID: CommandLaneBackend.shell.id, origin: origin)
     }

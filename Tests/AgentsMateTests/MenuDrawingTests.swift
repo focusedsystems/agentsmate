@@ -128,7 +128,7 @@ final class MenuDrawingTests: XCTestCase {
         XCTAssertFalse(store.canStartInMainFolder)
         XCTAssertFalse(store.canDuplicate("row"))
         XCTAssertFalse(store.canDuplicate("row", backendID: "app.nameless"))
-        XCTAssertEqual(store.newSessionMenuEntries(), [.shell], "no agent entry for it in any menu")
+        XCTAssertEqual(store.newSessionMenuEntries(), [.terminal], "no agent entry for it in any menu")
         XCTAssertNil(store.duplicate("row", focus: false, origin: .person), "and Duplicate starts nothing")
         XCTAssertNil(store.newSessionInMainFolder(focus: false, origin: .person))
         XCTAssertEqual(store.lanes, lanes)
