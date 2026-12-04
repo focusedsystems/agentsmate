@@ -40,7 +40,7 @@ final class BringSessionHereTests: XCTestCase {
         XCTAssertFalse(CodexLockScreen.isShowing(inRows: ["He said: This conversation is open in another app"] + lock.dropFirst()))
         XCTAssertFalse(CodexLockScreen.isShowing(inRows: Array(lock.prefix(2))))
         XCTAssertFalse(CodexLockScreen.isShowing(inRows: []))
-        XCTAssertFalse(CodexLockScreen.isShowing(inRows: lock + ["r retry f fork and then something else entirely"]))
+        XCTAssertFalse(CodexLockScreen.isShowing(inRows: lock + [String(repeating: "r retry f fork and then something else entirely ", count: 6)]))
     }
 
     // MARK: Thread ids

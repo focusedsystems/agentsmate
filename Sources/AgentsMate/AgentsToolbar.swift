@@ -58,12 +58,22 @@ public struct AgentsToolbarAgent {
         action()
     }
 
+    /// What a second click on the selected Agents segment says it does, or nil
+    /// when it does nothing: the app has no Home, or there are no lanes to show.
+    @MainActor
+    var secondClickHint: String? {
+        guard isOn, let store, store.configuration.showsHome, !store.lanes.isEmpty else { return nil }
+        return "Click again to show All Agents"
+    }
+
     /// Choose the Agents segment of the switcher: enters Agents mode (on All
-    /// Agents) when it is off, and does nothing when it is already on.
+    /// Agents) when it is off. When it is already on, it shows All Agents,
+    /// which only sets what the window shows and never opens a lane.
     @MainActor
     func chooseSegment() {
-        guard !isOn else { return }
-        press()
+        guard isOn else { return press() }
+        guard secondClickHint != nil else { return }
+        store?.showHome()
     }
 }
 
@@ -103,10 +113,14 @@ public enum AgentsTabID<ID: Hashable>: Hashable {
 
 enum AgentsSegments {
     /// Agents (when the app has it) followed by the app's tabs.
+    @MainActor
     static func tabs<ID: Hashable>(agent: AgentsToolbarAgent?, _ tabs: [CollapsingTab<ID>]) -> [CollapsingTab<AgentsTabID<ID>>] {
         var all: [CollapsingTab<AgentsTabID<ID>>] = []
         if let agent {
-            all.append(CollapsingTab(id: .agents, title: AgentsToolbar.agentsTitle, icon: agent.icon, shortcut: "⇧⌘A"))
+            var agentsTab = CollapsingTab<AgentsTabID<ID>>(id: .agents, title: AgentsToolbar.agentsTitle, icon: agent.icon,
+                                                           shortcut: "⇧⌘A")
+            agentsTab.hint = agent.secondClickHint
+            all.append(agentsTab)
         }
         all += tabs.map {
             var tab = CollapsingTab<AgentsTabID<ID>>(id: .tab($0.id), title: $0.title, systemImage: $0.systemImage,

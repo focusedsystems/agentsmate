@@ -16,6 +16,9 @@ public struct CollapsingTab<ID: Hashable>: Identifiable {
     public var icon: LaneIcon?
     /// Shown in the tooltip, such as `⌘2`.
     public var shortcut: String?
+    /// A short line for the tooltip and for VoiceOver, such as what a second
+    /// click does.
+    public var hint: String?
 
     public init(id: ID, title: String, systemImage: String, shortcut: String? = nil) {
         self.id = id
@@ -206,8 +209,9 @@ public struct CollapsingTabBar<ID: Hashable>: View {
         .buttonStyle(.plain)
         .focused($focused, equals: tab.id)
         .onHover { inside in hover(tab.id, inside) }
-        .help(tab.shortcut.map { "\(tab.title) (\($0))" } ?? tab.title)
+        .help([tab.shortcut.map { "\(tab.title) (\($0))" } ?? tab.title, tab.hint].compactMap { $0 }.joined(separator: ". "))
         .accessibilityLabel(tab.title)
+        .accessibilityHint(tab.hint ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

@@ -368,7 +368,7 @@ final class EndedSessionProofTests: XCTestCase {
         XCTAssertEqual(EndedSessionState.unconfirmed.message(title: "Alpha"),
                        "The terminal for Alpha ended. Whether its session is still running was not confirmed.")
         XCTAssertEqual(EndedSessionState.reattachRefused("Its session is not running.").message(title: "Alpha"),
-                       "Its session is not running. Nothing was started. New Session starts another.")
+                       "Its session is not running. Nothing was started. Open a new session for this folder from the + menu.")
         for state in [EndedSessionState.checking, .ended, .stillRunning, .unconfirmed] {
             XCTAssertFalse(state.message(title: "Alpha").contains("keeps running in its lane"))
         }
@@ -405,11 +405,12 @@ final class EndedSessionStoreTests: XCTestCase {
         XCTAssertNil(r.session?.endedSession)
         XCTAssertEqual(r.store.lanes.map(\.id), ["a"])
         XCTAssertTrue(r.closed.isEmpty)
+        // Nothing has confirmed that the session still runs, so the bar no longer says that it does.
+        XCTAssertEqual(LaneTerminalPane.endedBarText(for: r.session!), "The terminal for Alpha ended. Reattach opens its session if it's still running.")
         // What Reattach and an automatic open do is what they always did: the wrapper may start.
         r.store.reattach("a", origin: .person)
         XCTAssertEqual(r.starts.count, 1)
         XCTAssertNil(r.starts.first ?? nil, "the backend's own launch, not an attach-only one")
-        XCTAssertEqual(LaneTerminalPane.endedBarText(for: r.session!), "Detached from Alpha. The agent keeps running in its lane.")
     }
 
     func testAProvenEndClosesTheRowAsAClosedLaneAndHidesNothing() async {
@@ -678,7 +679,7 @@ final class EndedSessionStoreTests: XCTestCase {
         let said = await eventually { gone.session?.endedSession == .reattachRefused("Its session is not running.") }
         XCTAssertTrue(said)
         XCTAssertTrue(gone.starts.isEmpty)
-        XCTAssertEqual(LaneTerminalPane.endedBarText(for: gone.session!), "Its session is not running. Nothing was started. New Session starts another.")
+        XCTAssertEqual(LaneTerminalPane.endedBarText(for: gone.session!), "Its session is not running. Nothing was started. Open a new session for this folder from the + menu.")
 
         let another = await keptRow()
         another.stub.set(identity: identityLine(id: "$9", created: 1_800_000_900))

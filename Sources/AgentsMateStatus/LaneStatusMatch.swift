@@ -13,6 +13,16 @@ public enum LaneStatusMatch: Hashable, Sendable {
     /// The lane reports no status (a plain shell, say).
     case none
 
+    /// Whether the match names one session (a tmux name or an agent session id) and not a folder or nothing, so a
+    /// record it finds belongs to that session and no other.
+    public var isExact: Bool {
+        switch self {
+        case .lane, .session: true
+        case .firstOf(let matches): !matches.isEmpty && matches.allSatisfy(\.isExact)
+        case .directory, .none: false
+        }
+    }
+
     /// The newest record in `records` that belongs to this lane. Records
     /// outside any tmux session match only by name, so a conversation
     /// someone runs by hand in the same folder never colours a lane.
