@@ -1569,9 +1569,19 @@ public final class AgentLaneStore: ObservableObject {
         // Found rows are known in the list by the Mac their session runs on; here by the ids this Mac holds them under.
         let selfName = agentHosts?.selfName
         var list = list
+        let closedList = list.closed
         list.lanes = SharedFoundIDs.localEntries(list.lanes, selfName: selfName, hub: agentHosts?.hub?.name,
                                                  closed: Set(list.closed.map(\.id)))
         let captured = SharedFoundIDs.localEntries(captured, selfName: selfName)
+        // A hide undone here that the list has not yet been told of is not applied again from an older copy.
+        let reopening = sharedLanes?.pendingReopened ?? []
+        let hiddenElsewhere = Set(closedList.filter { SharedFoundIDs.isFound($0.id) && !reopening.contains($0.id) }
+            .map { SharedFoundIDs.local($0.id, selfName: selfName) })
+        if hiddenElsewhere != sharedHiddenFound {
+            sharedHiddenFound = hiddenElsewhere
+            // Rows not attached here go, or come back; one attached here stays until it is closed.
+            reconcileDetached()
+        }
         let before = Dictionary(captured.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var current = Dictionary(SharedFoundIDs.localEntries(sharedLaneEntries(), selfName: selfName).map { ($0.id, $0) },
                                  uniquingKeysWith: { a, _ in a })
@@ -1879,6 +1889,10 @@ public final class AgentLaneStore: ObservableObject {
     /// Sessions the person closed that keep running, hidden until they open
     /// one again: `id:<short id>` or `key:<found key>`, oldest first.
     private(set) var hiddenSessions: [String] = []
+    /// The found rows another Mac (or this one) hid through the shared list, by the ids this Mac holds them
+    /// under. Read from the list at each sync and never saved here: when the list stops holding the hide, the
+    /// row is listed again. It hides rows only; a session, a saved lane and a generated row are never touched.
+    private(set) var sharedHiddenFound: Set<String> = []
     /// The owner each row's session resolved to (``SessionIdentity/resolve(_:)``).
     private(set) var resolvedOwners: [AgentLane.ID: DetachedSessions.OwnedSession] = [:]
     /// Each lane's other live sessions by short id: those started for the same
@@ -2067,7 +2081,8 @@ public final class AgentLaneStore: ObservableObject {
         }
         let wanted = DetachedSessions.unclaimed(inScope, lanes: rows, backends: backends, heldSessionIDs: heldSessionIDs,
                                                 ownedSessionIDs: ownedSessionIDs,
-                                                exactHosts: Set(hubFound.compactMap(\.session.host))).filter { !isHidden($0.session) }
+                                                exactHosts: Set(hubFound.compactMap(\.session.host)))
+            .filter { !isHidden($0.session) && !sharedHiddenFound.contains(DetachedSessions.laneID($0)) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         for id in detachedIDs where !wantedIDs.contains(id) && sessions[id]?.isAttached != true {
             removeDetachedRow(id)
@@ -2394,18 +2409,32 @@ public final class AgentLaneStore: ObservableObject {
         defaults.set(list, forKey: keys.hiddenSessions)
     }
 
-    /// The person opened a row on this session: it is no longer hidden.
+    /// The person opened a row on this session: it is no longer hidden, here or, for a found row hidden through
+    /// the shared list, on any Mac.
     func unhide(_ lane: AgentLane) {
-        guard !hiddenSessions.isEmpty else { return }
+        guard !hiddenSessions.isEmpty || !sharedHiddenFound.isEmpty else { return }
         var ids = Set<String>()
         if let id = lane.agentSessionID { ids.insert(Self.hiddenID(host: lane.host, id: id)) }
         if let full = lane.agentConversationID { ids.insert(Self.hiddenID(host: lane.host, id: String(full.prefix(8)))) }
         if let own = DetachedSessions.ownSession(ofLaneID: lane.id) { ids.insert(Self.hiddenID(host: own.host, id: own.id)) }
+        // The found rows for this session whose hide the list holds: the list is told they are open again.
+        for item in discovered {
+            let foundID = DetachedSessions.laneID(item)
+            guard sharedHiddenFound.contains(foundID) || isHidden(item.session) else { continue }
+            let byID = item.session.agentID.map { ids.contains(Self.hiddenID(host: item.session.host, id: $0)) } ?? false
+            let byName = lane.sessionName == item.session.name && lane.host == item.session.host
+            guard byID || byName else { continue }
+            sharedHiddenFound.remove(foundID)
+            sharedLanes?.reopened(SharedFoundIDs.shared(foundID, selfName: agentHosts?.selfName))
+            sharedLanes?.localChanged()
+        }
         let kept = hiddenSessions.filter { entry in
             if entry.hasPrefix("id:") { return !ids.contains(entry) }
-            let last = entry.dropFirst(4).split(separator: "\u{1}", omittingEmptySubsequences: false).last.map(String.init)
-            guard let last else { return true }
-            return !(lane.sessionName == last && lane.host == nil)
+            let parts = entry.dropFirst(4).split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)
+            guard let last = parts.last else { return true }
+            // A row on another Mac undoes the hide of that Mac's session of the same name, as a local one does here.
+            let sameHost = lane.host == nil || (parts.count >= 3 && parts[parts.count - 2] == lane.host)
+            return !(lane.sessionName == last && sameHost)
         }
         guard kept != hiddenSessions else { return }
         hiddenSessions = kept
@@ -2439,6 +2468,9 @@ public final class AgentLaneStore: ObservableObject {
             entries.append("key:" + ["tmux", "", name].joined(separator: "\u{1}"))
         }
         hide(entries)
+        // Every other Mac hides the same row. Only the row: the session keeps running and nothing is stopped.
+        sharedLanes?.closed(SharedFoundIDs.shared(id, selfName: agentHosts?.selfName))
+        sharedLanes?.localChanged()
         removeDetachedRow(id)
         placeDetached()
         displayedExporter?.changed()

@@ -1,0 +1,164 @@
+import XCTest
+import AgentsMateStatus
+@testable import AgentsMate
+
+private final class HideHub: SharedLaneTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+    func read() throws -> Data? { lock.lock(); defer { lock.unlock() }; return data }
+    func write(_ data: Data) throws { lock.lock(); defer { lock.unlock() }; self.data = data }
+    var list: SharedLaneList? { lock.lock(); defer { lock.unlock() }; return try? data.map(SharedLaneList.decode) }
+    func seed(_ list: SharedLaneList) throws { try write(list.encoded()) }
+}
+
+/// Hiding a found row on one Mac hides it on the others, and showing the session again brings it back everywhere.
+/// Stand-ins only: a hub file, private preferences, no ssh, tmux, Claude or Codex.
+@MainActor
+final class SharedFoundHideTests: XCTestCase {
+    private func hosts(me: String) -> AgentHosts {
+        AgentHosts(hosts: [.init(name: "hub-mac", role: .hub), .init(name: "laptop", role: .client)], selfName: me)
+    }
+
+    private func makeStore(hub: HideHub, me: String) -> (AgentLaneStore, UserDefaults) {
+        let registry = hosts(me: me)
+        let settings = SharedLaneSettings(
+            appID: "example.app",
+            cacheFile: FileManager.default.temporaryDirectory.appendingPathComponent("hide-\(UUID().uuidString).json"),
+            transport: hub, hosts: registry)
+        let tmux = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "wrapper", statusAgent: "claude",
+                                               tmuxSessions: TmuxLaneSessions(prefixes: ["lane-"], tmux: "/usr/bin/true"))
+        let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: nil,
+                                                  sharedLanes: settings,
+                                                  hostSessions: HostSessionsConfiguration(ssh: "/usr/bin/false", hosts: registry))
+        let defaults = UserDefaults(suiteName: "agentsmate-hide-\(UUID().uuidString)")!
+        return (AgentLaneStore(configuration: config, backends: [tmux], statusFeed: nil, defaults: defaults), defaults)
+    }
+
+    private func sync(_ store: AgentLaneStore) {
+        let done = expectation(description: "sync")
+        store.sharedLanes?.sync { done.fulfill() }
+        wait(for: [done], timeout: 10)
+    }
+
+    private func listSession(_ store: AgentLaneStore, me: String, name: String = "lane-two") {
+        if me == "hub-mac" {
+            store.received(found: [.init(backendID: "t", session: DiscoveredSession(kind: TmuxLaneSessions.kind, name: name))])
+        } else {
+            store.received(HostSessionListing(claude: [], tmux: [name]), from: "hub-mac", hosts: hosts(me: me))
+        }
+    }
+
+    private func nothingStarted(_ store: AgentLaneStore, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached }, "nothing was opened, attached or started",
+                      file: file, line: line)
+    }
+
+    func testHidingAFoundRowHidesItOnTheOtherMacWithoutTouchingTheSession() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, laptopDefaults) = makeStore(hub: hub, me: "laptop")
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        let onDesktop = try XCTUnwrap(desktop.detachedIDs.first)
+        let onLaptop = try XCTUnwrap(laptop.detachedIDs.first)
+
+        desktop.close(onDesktop, origin: .person)
+        sync(desktop)
+        XCTAssertEqual(hub.list?.closed.map(\.id), [onLaptop], "recorded once, under the id every Mac shares")
+        XCTAssertTrue(desktop.detachedIDs.isEmpty)
+
+        sync(laptop)
+        XCTAssertTrue(laptop.detachedIDs.isEmpty, "the other Mac hides its row for the same session")
+        XCTAssertTrue(laptop.hiddenSessions.isEmpty, "the hide is read from the list, never saved as a per-Mac hide")
+        XCTAssertNil(laptopDefaults.stringArray(forKey: laptop.keys.hiddenSessions))
+        nothingStarted(desktop)
+        nothingStarted(laptop)
+    }
+
+    func testAHideThatLeavesTheListBringsTheRowBack() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        let onDesktop = try XCTUnwrap(desktop.detachedIDs.first)
+        desktop.close(onDesktop, origin: .person)
+        sync(desktop)
+        sync(laptop)
+        XCTAssertTrue(laptop.detachedIDs.isEmpty)
+
+        // Opening a row on the session again, on the Mac that hid it.
+        var again = AgentLane(id: "saved-two", title: "Two", directory: URL(fileURLWithPath: "/w/two"), backendID: "t")
+        again.sessionName = "lane-two"
+        desktop.unhide(again)
+        sync(desktop)
+        XCTAssertEqual(hub.list?.closed.count, 0, "the list forgets the hide")
+        XCTAssertTrue(desktop.hiddenSessions.isEmpty, "undone here the way it always was")
+        sync(laptop)
+        XCTAssertEqual(laptop.detachedIDs.count, 1, "the row is back on the other Mac")
+        nothingStarted(laptop)
+    }
+
+    func testUndoingOnTheOtherMacClearsItEverywhere() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        let onLaptop = try XCTUnwrap(laptop.detachedIDs.first)
+        laptop.close(onLaptop, origin: .person)
+        sync(laptop)
+        sync(desktop)
+        XCTAssertTrue(desktop.detachedIDs.isEmpty, "hidden on the hub too")
+
+        var again = AgentLane(id: "saved-two", title: "Two", directory: URL(fileURLWithPath: "/w/two"), backendID: "t")
+        again.sessionName = "lane-two"
+        again.host = "hub-mac"
+        laptop.unhide(again)
+        sync(laptop)
+        XCTAssertEqual(hub.list?.closed.count, 0)
+        sync(desktop)
+        XCTAssertEqual(desktop.detachedIDs.count, 1, "the other Mac lists the row again")
+        XCTAssertTrue(laptop.sharedHiddenFound.isEmpty, "and the Mac that undid it no longer hides it")
+        XCTAssertTrue(laptop.hiddenSessions.isEmpty)
+    }
+
+    func testHidesAlreadyKeptOnAMacAreLeftAsTheyAreAndNothingIsWrittenForThem() throws {
+        let hub = HideHub()
+        let (desktop, defaults) = makeStore(hub: hub, me: "hub-mac")
+        let hidden = ["id:aaaa1111", "key:something"]
+        defaults.set(hidden, forKey: desktop.keys.hiddenSessions)
+        listSession(desktop, me: "hub-mac")
+        sync(desktop)
+        XCTAssertEqual(defaults.stringArray(forKey: desktop.keys.hiddenSessions), hidden)
+        XCTAssertTrue(hub.list?.closed.isEmpty ?? true, "no migration writes old hides into the list")
+    }
+
+    func testAClosedSavedLaneOrOtherIDNeverHidesAFoundRow() throws {
+        let hub = HideHub()
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        listSession(laptop, me: "laptop")
+        try hub.seed(SharedLaneList(closed: [.init(id: "some-saved-lane", at: SharedLaneList.now())]))
+        sync(laptop)
+        XCTAssertEqual(laptop.detachedIDs.count, 1)
+        XCTAssertTrue(laptop.sharedHiddenFound.isEmpty)
+    }
+
+    func testAFoundRowHideIsRememberedLongerThanOtherCloses() {
+        let now = SharedLaneList.now()
+        let old = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        let found = "agentsmate.detached:t:tmux\u{1}hub-mac\u{1}lane-two"
+        let merged = SharedLaneList.merge([SharedLaneList(closed: [.init(id: found, at: old), .init(id: "saved", at: old)])], now: now)
+        XCTAssertEqual(merged.closed.map(\.id), [found])
+    }
+
+    func testReopeningDropsTheListsHideBeforeTheMerge() {
+        let now = SharedLaneList.now()
+        let found = "agentsmate.detached:t:tmux\u{1}hub-mac\u{1}lane-two"
+        let remote = SharedLaneList(closed: [.init(id: found, at: now.addingTimeInterval(-5))])
+        let kept = SharedLaneList.reconcile(local: [], base: remote, remote: remote, closing: [], now: now)
+        XCTAssertEqual(kept.closed.map(\.id), [found])
+        let reopened = SharedLaneList.reconcile(local: [], base: remote, remote: remote, closing: [], now: now, reopening: [found])
+        XCTAssertTrue(reopened.closed.isEmpty)
+    }
+}
