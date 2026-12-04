@@ -68,6 +68,9 @@ public final class DevelopmentHub: ObservableObject {
     /// What the toolbar's refresh does for the view that is open.
     public var currentTab: AgentsTab = .agents
     public var currentHost: DevelopmentHost = .github
+    /// The Azure DevOps organizations a link may name: the one this app reads.
+    /// A link into any other falls back to the plain search.
+    private(set) var azureOrganizations: Set<String> = []
 
     public var hosts: [DevelopmentHost] { DevelopmentHost.allCases.filter { development[$0] != nil } }
 
@@ -103,7 +106,9 @@ public final class DevelopmentHub: ObservableObject {
                 defaults: Self.defaults("github"))
         }
         let azure = hosted.filter { $0.provider == .azureDevOps }
+        var azureOrganization: String?
         if !azure.isEmpty, let organization = AzureOrigin.mostCommon(azure.prefix(8).compactMap { Self.origin(of: $0.path) }) {
+            azureOrganization = organization
             development[.azure] = DevelopmentModel(
                 provider: AzureDevelopmentProvider(organization: organization), source: source,
                 protectedBranches: protected, cache: DiskCache(namespace: RepoUnion.bundleID + ".azure"),
@@ -118,6 +123,7 @@ public final class DevelopmentHub: ObservableObject {
         }
         self.development = development
         self.projects = projects
+        azureOrganizations = azureOrganization.map { [Self.organizationKey($0)] } ?? []
     }
 
     private static func defaults(_ host: String) -> UserDefaults {
@@ -170,17 +176,26 @@ public final class DevelopmentHub: ObservableObject {
         if currentTab == .projects {
             projects[currentHost]?.refreshIfOlder(than: 0)
         } else {
+            model(for: currentHost)?.retryLinkIfFailed()
             model(for: currentHost)?.refreshIfOlder(than: 0)
         }
     }
 
-    /// Shows what an `agentsmate://` link names: the host's list, narrowed to it.
-    public func focus(_ kind: AgentsMateLink.Kind, on web: URL) -> DevelopmentHost {
+    /// Shows what an `agentsmate://` link names. The item is read by itself, so
+    /// it shows within seconds, or says why it could not, whatever the lists are
+    /// doing. An address the app cannot take apart falls back to narrowing the
+    /// list.
+    public func focus(_ kind: AgentsMateLink.Kind, on web: URL, defaults: UserDefaults = .standard) -> DevelopmentHost {
         let host: DevelopmentHost = web.host?.lowercased() == "github.com" ? .github : .azure
         guard let model = development[host] else { return hosts.first ?? host }
-        UserDefaults.standard.set(host.rawValue, forKey: "developmentHost")
-        model.repoFilter = nil
-        model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
+        defaults.set(host.rawValue, forKey: "developmentHost")
+        if let address = Self.address(of: web, kind: kind, knownOrganizations: azureOrganizations) {
+            model.openLink(address)
+        } else {
+            model.clearSelection()
+            model.repoFilter = nil
+            model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
+        }
         return host
     }
 }
