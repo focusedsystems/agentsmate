@@ -164,6 +164,18 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 AgentsSearchField(text: $searchText, prompt: "Search \(labels.laneNoun)s", controlSize: .small)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
+                if store.orphanSummaryCount > 0 {
+                    // One warning for what is true of every running row, instead of the same mark on each.
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("\(store.orphanSummaryCount) \(labels.laneNoun)s are running with nothing attached")
+                            .font(.caption).foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                    .accessibilityElement(children: .combine)
+                }
                 Divider()
             }
             // The bar material, as a standard sidebar header has, so rows
@@ -1096,7 +1108,7 @@ struct LaneRow: View {
     static let rowChipLimit = 4
 
     private var accessibilityValue: String {
-        let status = session.isOrphan ? "Running, nothing attached"
+        let status = session.showsOrphanMark ? "Running, nothing attached"
             : session.needsAttention ? "\(session.status.title), new" : session.status.title
         var parts = [loadStage?.title ?? status]
         if let badges { parts.append(badges.summary) }
@@ -1135,7 +1147,7 @@ struct LaneRow: View {
 
     private var statusSubtitle: String {
         if let loadStage { return loadStage.title }
-        if session.isOrphan, !session.isAttached { return "Running, nothing attached" }
+        if session.showsOrphanMark, !session.isAttached { return "Running, nothing attached" }
         if session.lane.isClosable, session.status == .attached || session.status == .detached {
             return session.shortDirectory
         }
@@ -1194,7 +1206,7 @@ struct LaneRow: View {
     /// outline when not attached here.
     @ViewBuilder
     private var statusDot: some View {
-        if session.isOrphan {
+        if session.showsOrphanMark {
             Circle().strokeBorder(Color.orange, lineWidth: 1.5).frame(width: 8, height: 8)
                 .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
         } else {

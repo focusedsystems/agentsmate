@@ -154,6 +154,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// The lane's session runs with no terminal attached anywhere.
     @Published public private(set) var isOrphan = false
+    /// Every running row has nothing attached, so the sidebar says it once at the top and the row carries no mark.
+    @Published public private(set) var orphanSummarised = false
+    func update(orphanSummarised summarised: Bool) { if summarised != orphanSummarised { orphanSummarised = summarised } }
+    /// Whether the row draws the "running, nothing attached" mark.
+    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised }
     /// A presence source lists the lane's session as running.
     @Published public private(set) var isPresent = false
     /// The presence source found the session by its tmux name, so it is

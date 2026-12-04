@@ -4889,6 +4889,9 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
+    /// How many running rows share the "nothing attached" warning when it holds for all of them; 0 when it does not.
+    @Published public private(set) var orphanSummaryCount = 0
+
     func apply(presence: [LanePresence]) {
         for session in sessions.values {
             let match = statusMatch(for: session)
@@ -4901,6 +4904,13 @@ public final class AgentLaneStore: ObservableObject {
             session.update(orphan: configuration.highlightsOrphans && found?.presence.attachedClients == 0 && !session.isAttached)
             session.update(present: found != nil, byName: found?.byName ?? false, name: found?.presence.name)
         }
+        // A warning that holds for every running row is one line at the top, not a mark on each.
+        let running = sessions.values.filter(\.isAlive)
+        let orphans = running.filter(\.isOrphan)
+        let summarised = orphans.count >= 2 && orphans.count == running.count
+        for session in sessions.values { session.update(orphanSummarised: summarised) }
+        let count = summarised ? orphans.count : 0
+        if count != orphanSummaryCount { orphanSummaryCount = count }
         objectWillChange.send()
     }
 
