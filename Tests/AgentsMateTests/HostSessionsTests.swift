@@ -80,6 +80,9 @@ final class HostSessionsParseTests: XCTestCase {
         listing?.ledger = nil
         // Nor are its agents' titles.
         listing?.titles = RemoteTitles()
+        // Nor is its home folder, which the script now prints; it must have been read.
+        XCTAssertNotNil(listing?.home)
+        listing?.home = nil
         XCTAssertEqual(listing, HostSessionListing())
     }
 }

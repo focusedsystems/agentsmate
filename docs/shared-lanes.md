@@ -259,6 +259,29 @@ backends decide what counts as theirs, as on the hub.
   written for a found row.
 - When the hub cannot be reached, rows already listed stay and nothing new is
   added.
+- The listing asks for each tmux session's folder (its active pane's current
+  folder, as a Mac's own tmux listing reads it) and the host's home folder, in
+  the same call. A line of the tmux section is `<name>` or `<name><TAB><folder>`,
+  and the home folder follows its own mark line (`<<agentsmate:<nonce>:home>>`)
+  after the tmux sessions. A listing without them reads as before, with no
+  folders. A backend's rule and the app's scope read a folder in this Mac's
+  terms, so a folder inside the hub's home is read as the same place under this
+  Mac's home. The folder is only used to decide whether the session is the
+  app's; a row for a session on the hub never takes a folder here, and a session
+  is still matched to a saved lane only by its exact id or tmux name.
+- A row for a session found on the hub shows the hub as its host in the
+  displayed export, whatever its backend. A session that runs on this Mac is
+  shown with this Mac.
+
+## Saved lanes always show
+
+A lane the person opened and the list holds is a row on every Mac. The app's
+`sessionScope` is not asked again for it, since the list is that app's own. If
+this Mac has no agent with the lane's `backendID`, the row is still there,
+dimmed, with its reason as its tooltip; it never starts or attaches here, and
+it is written back to the list as it was (including its `command` and
+`variantFlag`). A lane another row already holds the session of is still one
+row.
 
 ## Restore keeps every lane
 
