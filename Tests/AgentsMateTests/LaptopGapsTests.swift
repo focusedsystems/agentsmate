@@ -23,16 +23,19 @@ final class LaptopGapsTests: XCTestCase {
     }
 
     /// An app that only lists sessions working under `areas` in this Mac's home, as an area app does.
-    private func makeStore(me: String = "laptop", scope: (@Sendable (String?, String?) -> Bool)? = nil) -> AgentLaneStore {
+    /// With `thisMacOnly`, the rules turn down any session reported from another host, as an app's scope of its own
+    /// folders does.
+    private func makeStore(me: String = "laptop", thisMacOnly: Bool = false,
+                           scope: (@Sendable (String?, String?) -> Bool)? = nil) -> AgentLaneStore {
         let root = home + "/areas"
         var claude = ClaudeBackgroundLaneBackend(id: "bg", claude: "/usr/bin/true")
         claude.agentsListCache = folder.appendingPathComponent("agents.json")
         claude.startedIDDirectory = folder.appendingPathComponent("started", isDirectory: true)
         claude.localHostNames = ["laptop"]
         claude.registryHostNames = ["laptop"]
-        claude.isRelevant = { $0.isInside(anyOf: [root]) }
+        claude.isRelevant = { (thisMacOnly ? $0.host == nil : true) && $0.isInside(anyOf: [root]) }
         let tmux = CommandLaneBackend.tmuxLane(id: "t", displayName: "T", command: "wrapper", statusAgent: "claude",
-                                               tmuxSessions: TmuxLaneSessions(isRelevant: { $0.isInside(anyOf: [root]) },
+                                               tmuxSessions: TmuxLaneSessions(isRelevant: { (thisMacOnly ? $0.host == nil : true) && $0.isInside(anyOf: [root]) },
                                                                               tmux: "/usr/bin/true"))
         let codex = CommandLaneBackend.tmuxLane(id: "cx", displayName: "Cx", command: "cx-wrapper", statusAgent: "codex")
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
@@ -135,6 +138,18 @@ final class LaptopGapsTests: XCTestCase {
         let row = store.lanes.first { $0.title == "hub-docs" }
         XCTAssertNil(row?.directory, "a row for a session on the hub never takes a folder here")
         XCTAssertEqual(row?.host, "hub-mac")
+    }
+
+    func testAHubTmuxSessionShowsWhenTheRuleKeepsOnlyThisMacsFolders() {
+        let store = makeStore(thisMacOnly: true)
+        var listing = HostSessionListing(claude: [background("hub-bg", short: "aaaa1111", directory: hubHome + "/areas/bg")],
+                                         tmux: ["hub-docs", "hub-other"])
+        listing.tmuxFolders = ["hub-docs": hubHome + "/areas/docs", "hub-other": hubHome + "/elsewhere/x"]
+        listing.home = hubHome
+        store.received(listing, from: "hub-mac", hosts: hosts(me: "laptop"))
+        XCTAssertEqual(titles(store), ["hub-bg", "hub-docs"], "the rule is asked about the folder as this Mac's own")
+        XCTAssertEqual(store.lanes.first { $0.title == "hub-docs" }?.host, "hub-mac", "the row still runs on the hub")
+        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached })
     }
 
     func testAnOlderListingWithNoFoldersListsWhatNeedsNone() {

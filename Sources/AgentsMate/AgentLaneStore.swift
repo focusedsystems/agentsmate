@@ -657,6 +657,9 @@ public final class AgentLaneStore: ObservableObject {
         if configuration.hostSessions != nil {
             startHostListing()
             startRemoteStatus()
+        } else if hostListingConfiguration != nil {
+            // No remote status or lane attaching, only the hub's listing, for the sessions it has running.
+            startHostListing()
         }
         startLaneRequests()
         terminationObserver = NotificationCenter.default.addObserver(
@@ -2693,9 +2696,14 @@ public final class AgentLaneStore: ObservableObject {
                 }
             } else if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions, tmux.host == nil, tmux.discovers {
                 for name in listing.tmux where TmuxLaneSessions.isValidSessionName(name) {
-                    let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name,
-                                                    directory: here(listing.tmuxFolders[name]), host: hub)
-                    if tmux.isLaneSession(session) { out.append(.init(backendID: backend.id, session: session)) }
+                    // The rule is asked about the session as this Mac's own (its folder read under this Mac's
+                    // home, no host), as a Claude session is: an app's scope keeps only the folders of the Mac
+                    // it runs on, and would turn down any session reported from another host.
+                    var session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name,
+                                                    directory: here(listing.tmuxFolders[name]))
+                    guard tmux.isLaneSession(session) else { continue }
+                    session.host = hub
+                    out.append(.init(backendID: backend.id, session: session))
                 }
             }
         }
@@ -2763,10 +2771,30 @@ public final class AgentLaneStore: ObservableObject {
     /// ownership does not come and go with one host's answer.
     private var knownBindings: [String: [String: String]] = [:]
 
+    /// How the hosts are asked what they have running: the app's own setting, else, for an app that shares
+    /// its lanes and finds sessions but gave none, the plain default, so the hub's sessions are still listed
+    /// here as found rows. The default has no bindings command, and an app with no setting never gets
+    /// remote status or attaches lanes on another Mac through it.
+    private var hostListingConfiguration: HostSessionsConfiguration? {
+        if let own = configuration.hostSessions { return own }
+        guard configuration.findsDetachedSessions, configuration.sharedLanes != nil, findsHubSessions else { return nil }
+        return HostSessionsConfiguration()
+    }
+
+    /// Whether any backend here lists sessions of its own kind on the hub: Claude background sessions with
+    /// a rule, or tmux sessions on this Mac.
+    private var findsHubSessions: Bool {
+        backends.values.contains { backend in
+            if let claude = backend as? ClaudeBackgroundLaneBackend { return claude.discoversSessions }
+            if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions { return tmux.host == nil && tmux.discovers }
+            return false
+        }
+    }
+
     /// Ask every hub and lane host in the registry what it has running, or
     /// only this Mac when there is no registry.
     private func startHostListing() {
-        guard let config = configuration.hostSessions else { return }
+        guard let config = hostListingConfiguration else { return }
         lastHostAsk = Date()
         guard let hosts = config.hosts ?? agentHosts ?? AgentHosts.loadCached() else {
             guard config.bindingsCommand?.isEmpty == false, hostAsksGoing.insert("").inserted else { return }
@@ -2800,7 +2828,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Ask one host again, after it did not answer. Its rows go back to
     /// checking until it does.
     public func retryHost(_ name: String) {
-        guard let config = configuration.hostSessions, let hosts = listingHosts,
+        guard let config = hostListingConfiguration, let hosts = listingHosts,
               HostSessions.askedHosts(hosts).contains(where: { $0.name == name }),
               hostAsksGoing.insert(name).inserted else { return }
         unknownHosts.remove(name)
@@ -2814,7 +2842,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Ask the hosts again, when the last ask is ``hostAskSpacing`` old, so
     /// bindings made since launch are seen.
     private func refreshHostListingSoon() {
-        guard configuration.hostSessions != nil, Date().timeIntervalSince(lastHostAsk) >= Self.hostAskSpacing else { return }
+        guard hostListingConfiguration != nil, Date().timeIntervalSince(lastHostAsk) >= Self.hostAskSpacing else { return }
         startHostListing()
     }
 
