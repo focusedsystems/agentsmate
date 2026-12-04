@@ -46,7 +46,7 @@ public struct LaneBadges: Equatable, Sendable {
         case "claude": "Claude"
         case "codex": "Codex"
         case let other?: other.prefix(1).uppercased() + other.dropFirst()
-        case nil: "Shell"
+        case nil: "Terminal (zsh)"
         }
     }
 
