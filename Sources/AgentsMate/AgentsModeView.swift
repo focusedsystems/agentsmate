@@ -784,9 +784,11 @@ struct LaneTerminalPane: View {
     /// about that session; any other row keeps the text it always had.
     static func endedBarText(for session: AgentLaneSession) -> String {
         if let ended = session.endedSession { return ended.message(title: session.title) }
-        return session.backend.keepsRunningWhenDetached
-            ? "Detached from \(session.title). The agent keeps running in its lane."
-            : "\(session.title) has ended."
+        guard session.backend.keepsRunningWhenDetached else { return "\(session.title) has ended." }
+        // Said only when something has confirmed it: the agent's own report or list, or tmux listing this very session.
+        if session.agentSaysSessionEnded { return "The session for \(session.title) has ended. Reattach opens it again if it can." }
+        if session.sessionConfirmedRunning { return "Detached from \(session.title). The agent keeps running in its lane." }
+        return "The terminal for \(session.title) ended. Reattach opens its session if it's still running."
     }
 
     /// The bar for a row whose terminal is open but whose Claude has reported its session ended. The buttons are the
