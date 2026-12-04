@@ -1,4 +1,5 @@
 import Foundation
+import AgentsMateStatus
 
 /// Keeping Claude Code's own sessions screen out of a Claude background lane, and reading from Claude's own list whether
 /// the lane's exact session has ended.
