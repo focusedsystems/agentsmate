@@ -118,8 +118,9 @@ final class SharedFoundHideTests: XCTestCase {
         sync(laptop)
         XCTAssertEqual(hub.list?.closed.count, 0)
         sync(desktop)
-        XCTAssertEqual(desktop.detachedIDs.count, 1)
-        XCTAssertEqual(laptop.detachedIDs.count, 1)
+        XCTAssertEqual(desktop.detachedIDs.count, 1, "the other Mac lists the row again")
+        XCTAssertTrue(laptop.sharedHiddenFound.isEmpty, "and the Mac that undid it no longer hides it")
+        XCTAssertTrue(laptop.hiddenSessions.isEmpty)
     }
 
     func testHidesAlreadyKeptOnAMacAreLeftAsTheyAreAndNothingIsWrittenForThem() throws {
