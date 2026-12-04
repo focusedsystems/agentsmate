@@ -3589,6 +3589,7 @@ public final class AgentLaneStore: ObservableObject {
         // A found row is that session: it takes the name the daemon lists it under as soon as the list says it
         // changed, not at the next sweep.
         if detachedIDs.contains(session.id), let name = session.polledName,
+           let own = DetachedSessions.ownAgentID(ofLaneID: session.id), session.polledRecord?.agentID == own,
            let index = lanes.firstIndex(where: { $0.id == session.id }), !lanes[index].title.hasPrefix(name) {
             lanes[index].title = name
             session.update(lane: lanes[index])
