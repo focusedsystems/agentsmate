@@ -10,7 +10,7 @@ the switches, and nothing reads or writes the set until an app turns them on.
 Every switch is off by default and no app turns one on: in a normal launch nothing here reads, writes, records or attaches.
 A launch started with `--agentsmate-open-lanes-live-test` is the one exception, and "every switch off" does not describe it:
 for that launch of that app only, it turns on recording, automatic opening of tmux lanes (and only tmux) and the sync setting.
-Restore at launch and the Claude attach stay off. The next launch without the argument is a normal one again.
+Restore at launch and the Claude attach stay off. (The separate launch reattach, `Configuration.reattachesOpenLanesAtLaunch`, is on by default and is not part of this document's switches: it uses the host listing, not the open set, and is skipped while shared restore is on.) The next launch without the argument is a normal one again.
 
 The Claude attach path stays off and unwired, and is not part of any test. Its own notes say why: `claude attach` can restart a
 session that has stopped, so attaching to one that ended between the check and the attach could start it again. It is off until the
