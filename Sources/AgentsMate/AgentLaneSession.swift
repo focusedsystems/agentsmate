@@ -275,7 +275,26 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     public var programIsForeground: Bool {
         guard isAttached, let process = view.process, process.childfd >= 0 else { return false }
         let group = tcgetpgrp(process.childfd)
-        return group > 0 && group != process.shellPid
+        guard group > 0 else { return false }
+        // A launch line that ends in `exec <program>` makes the program the
+        // terminal's own process, so the front group is the child's own.
+        // That is a program in front unless the child is still a shell, or a
+        // relay such as tmux or ssh whose own front program is not known here.
+        return group != process.shellPid || !Self.isShellOrRelay(pid: process.shellPid)
+    }
+
+    /// Whether `pid` runs a shell or a relay (tmux, ssh), read from its
+    /// executable's name. A name that cannot be read counts as one, so
+    /// nothing is typed.
+    nonisolated static func isShellOrRelay(pid: pid_t) -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return true }
+        return isShellOrRelay(executable: String(cString: buffer))
+    }
+
+    nonisolated static func isShellOrRelay(executable path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return ["zsh", "bash", "sh", "dash", "ksh", "tcsh", "csh", "fish", "nu", "pwsh", "login", "tmux", "ssh", "mosh", "mosh-client", "et"].contains(name)
     }
 
     /// Type `text` into the lane's program as a paste. With `submit`, Return
