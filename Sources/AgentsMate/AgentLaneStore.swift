@@ -197,6 +197,15 @@ public final class AgentLaneStore: ObservableObject {
         /// picks a row, or the selected lane, reattached when its session
         /// already runs.
         public var launchShows: AgentsLaunchDestination
+        /// Whether launch reattaches every lane the restore snapshot brought
+        /// back whose exact session still runs, without showing or focusing
+        /// it: a tmux session of the same name on the same host, or the same
+        /// Claude background session id the host listing shows running. It
+        /// uses the attach-only launch, so a session that has ended stays an
+        /// inactive row and nothing is started, resumed, created, stopped
+        /// or renamed. A lane on any other backend is never attached by
+        /// itself. What shows stays ``launchShows``. On by default.
+        public var reattachesOpenLanesAtLaunch: Bool
         /// Whether a session in a folder, on a host (nil for this Mac), is this
         /// app's to list. Nil lists everything its backends find. Applied to
         /// found sessions and to saved or shared lanes before they get a row,
@@ -272,7 +281,8 @@ public final class AgentLaneStore: ObservableObject {
                     scrollSensitivity: CGFloat = 1, placesDetachedSessions: Bool = true,
                     hostSessions: HostSessionsConfiguration? = nil, showsSectionHeadings: Bool = true,
                     defaultRepositoryOrder: [String] = [], showsHome: Bool = true,
-                    launchShows: AgentsLaunchDestination = .home, showsLaneIcons: Bool = true,
+                    launchShows: AgentsLaunchDestination = .home, reattachesOpenLanesAtLaunch: Bool = true,
+                    showsLaneIcons: Bool = true,
                     showsPullRequestPills: Bool = false,
                     parallelSessions: ParallelSessionPlacement = .topLevel,
                     liveSnapshotFile: URL? = LiveSessionSnapshot.standardURL, opensActiveOnly: Bool = true,
@@ -300,6 +310,7 @@ public final class AgentLaneStore: ObservableObject {
             self.parallelSessions = parallelSessions
             self.showsHome = showsHome
             self.launchShows = launchShows
+            self.reattachesOpenLanesAtLaunch = reattachesOpenLanesAtLaunch
             self.hostSessions = hostSessions
             self.showsSectionHeadings = showsSectionHeadings
             self.defaultRepositoryOrder = defaultRepositoryOrder
@@ -628,6 +639,12 @@ public final class AgentLaneStore: ObservableObject {
         }
         presenceSubscription = statusFeed?.$presence.sink { [weak self] presence in
             MainActor.assumeIsolated { self?.apply(presence: presence) }
+        }
+        presenceAnsweredSubscription = statusFeed?.$presenceAnswered.sink { [weak self] answered in
+            MainActor.assumeIsolated {
+                self?.presenceAnswered = answered
+                if answered { self?.reattachOpenLanes() }
+            }
         }
         notesSubscription = statusFeed?.$notes.sink { [weak self] notes in
             MainActor.assumeIsolated { self?.apply(notes: notes) }
@@ -1723,6 +1740,7 @@ public final class AgentLaneStore: ObservableObject {
     func removeSharedLane(_ id: AgentLane.ID) {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         restoredPending.remove(id)
+        launchReattachPending.remove(id)
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
         lanes.remove(at: index)
@@ -1800,10 +1818,16 @@ public final class AgentLaneStore: ObservableObject {
             // them with the attach-only line, so it starts now and not after the delay. This restore only brings back
             // rows, never terminals, so the two cannot both open a lane. With the switch off nothing here changes.
             if OpenLaneSync.sharedRestoreEnabled { startOpenLaneSync() }
+            reattachOpenLanes()
         }
         reloadWorkspaces()
         if let restore = workspaces.restore, !restore.lanes.isEmpty {
             open(workspace: restore, resume: true, origin: .system)
+            if configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled {
+                launchReattachPending = restoredPending.filter { id in
+                    sessions[id].map { Self.attachesWhenFollowing($0.backend) } ?? false
+                }
+            }
             return true
         }
         if let launch = workspaces.launchWorkspace {
@@ -2696,6 +2720,129 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
+    /// The lanes the restore brought back that launch may still reattach
+    /// (``Configuration/reattachesOpenLanesAtLaunch``). A lane leaves this
+    /// once it is attached, once its session is known not to be running, or
+    /// once it can never be attached by itself. Every row joins it when it
+    /// first appears, at launch or later, not only those of the restore
+    /// snapshot: saved, shared and found rows, and rows on the hub. A row in it
+    /// whose session is running counts as active while it waits to attach.
+    private(set) var launchReattachPending: Set<AgentLane.ID> = [] {
+        didSet {
+            for id in oldValue.symmetricDifference(launchReattachPending) {
+                sessions[id]?.update(attachPending: launchReattachPending.contains(id))
+            }
+        }
+    }
+    /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
+    private var reattachConsidered: Set<AgentLane.ID> = []
+    /// The presence sources have answered once since launch, so a lane they do not list is not running here.
+    var presenceAnswered = false
+    private var presenceAnsweredSubscription: AnyCancellable?
+
+    /// Reattach each pending lane whose exact session is running, and let go of the rest, as the answers come in.
+    ///
+    /// - Only a tmux lane (it keeps running when detached and has tmux sessions) or a Claude background lane is ever
+    ///   attached; any other backend is left alone, so one conversation never gets a second agent process.
+    /// - A session on this Mac is attached when a presence source lists it under the lane's own tmux name. A session
+    ///   on any host, this Mac included when the app has a hosts registry, is attached only once that host has
+    ///   answered and lists the same tmux name or the same Claude session id as running. A host that has not
+    ///   answered is waited for; one that never does leaves its lanes inactive.
+    /// - The attach is the attach-only launch (``LaneBackend/attachLaunch(for:sessionName:shell:)``,
+    ///   ``HostSessions/launch(_:lane:shell:config:)``), started on the terminal alone: nothing is selected, shown,
+    ///   focused or claimed, and nothing is resumed, created, stopped or renamed. A session that has ended stays an
+    ///   inactive row.
+    func reattachOpenLanes() {
+        queueUnconsideredRows()
+        guard !launchReattachPending.isEmpty else { return }
+        if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil {
+            launchReattachPending = []
+            return
+        }
+        if presenceAnswered, let presence = statusFeed?.presence, !presence.isEmpty { apply(presence: presence) }
+        for id in launchReattachPending.sorted() {
+            guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
+                  !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded,
+                  session.unavailableReason == nil, Self.attachesWhenFollowing(session.backend) else {
+                launchReattachPending.remove(id)
+                continue
+            }
+            // A found row that shows a session on the hub: exactly that session over ssh, once the hub lists it.
+            if hubFoundRowIDs.contains(id) {
+                if let launch = hubFoundLaunch(for: session.lane) {
+                    reattachQuietly(id, with: launch)
+                } else if let host = hubFoundHost(of: id), hostIsSettled(host) {
+                    launchReattachPending.remove(id)
+                }
+                continue
+            }
+            if session.backend.keepsRunningWhenDetached, let name = session.presenceName,
+               let attach = session.backend.attachLaunch(for: session.lane, sessionName: name, shell: AgentLaneSession.loginShell) {
+                reattachQuietly(id, with: attach)
+                continue
+            }
+            // A Claude background session on this Mac, by the exact id the row owns or is named by, listed as running.
+            if let launch = exactClaudeAttach(for: session) {
+                reattachQuietly(id, with: launch)
+                continue
+            }
+            guard let config = configuration.hostSessions else {
+                if presenceAnswered { launchReattachPending.remove(id) }
+                continue
+            }
+            guard let host = sessionHost(for: session.lane) else {
+                launchReattachPending.remove(id)
+                continue
+            }
+            guard let listing = hostListings[host] else {
+                if hostIsSettled(host) { launchReattachPending.remove(id) }
+                continue
+            }
+            launchReattachPending.remove(id)
+            let remote = host == listingHosts?.selfName ? nil : host
+            guard let target = HostSessions.target(for: session.lane, backend: session.backend, listing: listing,
+                                                   config: config, remoteHost: remote),
+                  let launch = HostSessions.launch(target, lane: session.lane, shell: AgentLaneSession.loginShell,
+                                                   config: config) else { continue }
+            reattachQuietly(id, with: launch)
+        }
+    }
+
+    /// Whether a host will not answer for now: it was asked and failed, or it is never asked.
+    private func hostIsSettled(_ host: String) -> Bool {
+        let asked = listingHosts.map { HostSessions.askedHosts($0).contains { $0.name == host } } ?? false
+        return unknownHosts.contains(host) || !asked
+    }
+
+    /// Put every row that has appeared since launch in the set the reattach works through.
+    /// A row is looked at once: one the person closes, or one whose session ends, is not put back.
+    private func queueUnconsideredRows() {
+        guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled else { return }
+        for lane in lanes where reattachConsidered.insert(lane.id).inserted {
+            guard let session = sessions[lane.id], !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
+            launchReattachPending.insert(lane.id)
+        }
+    }
+
+    /// The attach of a Claude background session by the exact id a row owns (a binding, a merge, the ledger or a found
+    /// row's own id), when the list of running sessions has it running here. Nothing that matches by name or folder.
+    private func exactClaudeAttach(for session: AgentLaneSession) -> TerminalLaunch? {
+        if let launch = boundSessionLaunch(for: session) { return launch }
+        guard detachedIDs.contains(session.id), let own = DetachedSessions.ownSession(ofLaneID: session.id), own.host == nil,
+              isLive(.init(host: nil, agentID: own.id)) else { return nil }
+        return HostSessions.launch(.claude(id: own.id, host: nil), lane: session.lane, shell: AgentLaneSession.loginShell,
+                                   config: configuration.hostSessions ?? HostSessionsConfiguration())
+    }
+
+    /// Start the terminal on an attach-only launch and nothing else: no selection, no view, no focus, no ownership claim.
+    private func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
+        launchReattachPending.remove(id)
+        guard let session = sessions[id] else { return }
+        session.resumeOnStart = false
+        session.attachOnlyLaunch = launch
+        session.start(configuration: configuration, font: font)
+    }
+
     private func attachOnly(_ id: AgentLane.ID, with launch: TerminalLaunch, focus: Bool) {
         guard let session = sessions[id] else { return }
         session.resumeOnStart = false
@@ -3110,6 +3257,7 @@ public final class AgentLaneStore: ObservableObject {
             unknownHosts.insert(host)
         }
         attachPendingFromHosts()
+        reattachOpenLanes()
         bindingsChanged()
         retireLiveHints()
     }
@@ -4557,6 +4705,7 @@ public final class AgentLaneStore: ObservableObject {
         retireNames(of: closed, sessionTitle: sessions[id]?.title)
         if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
+        launchReattachPending.remove(id)
         forgetEndedSession(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
         defer {
@@ -4753,7 +4902,11 @@ public final class AgentLaneStore: ObservableObject {
             if !ids.isEmpty { held[session.id] = ids }
         }
         objectWillChange.send()
-        defer { noticeStatusSessions(records) }
+        defer {
+            noticeStatusSessions(records)
+            // Rows and sessions appear and answer as the status feed does; launch's reattach follows them for a while.
+            reattachOpenLanes()
+        }
         // A row that has just picked up a session (its wrapper wrote the id,
         // or a hook reported it) takes it out of Detached now, not at the
         // next sweep. Nothing runs here: the last sweep is matched again.

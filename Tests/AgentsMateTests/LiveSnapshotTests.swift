@@ -429,6 +429,9 @@ final class AllAgentsAllColumnsTests: XCTestCase {
         store.sync(lanes: [lane("one"), lane("two"), lane("three")])
         store.sessions["one"]?.liveHint = LiveSessionHint(state: .working, host: nil, seen: Date())
         store.sessions["two"]?.liveHint = LiveSessionHint(state: .needsYou, host: nil, seen: Date())
+        // A running row is being attached, as launch does it, so it counts as active.
+        store.sessions["one"]?.update(attachPending: true)
+        store.sessions["two"]?.update(attachPending: true)
         return store
     }
 

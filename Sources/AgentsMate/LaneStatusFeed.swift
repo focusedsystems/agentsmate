@@ -22,6 +22,8 @@ public final class LaneStatusFeed: ObservableObject {
     @Published public private(set) var notes: [String: LaneNote] = [:]
     /// The running sessions the presence sources list.
     @Published public private(set) var presence: [LanePresence] = []
+    /// The presence sources have answered at least once, so a session absent from ``presence`` is not running rather than not yet asked.
+    @Published public private(set) var presenceAnswered = false
     public let presenceSources: [any LanePresenceSource]
     public let directory: LaneStatusDirectory
     public let sources: [any LaneStatusSource]
@@ -100,6 +102,7 @@ public final class LaneStatusFeed: ObservableObject {
             for source in presenceSources { running += await source.sessions() }
             self?.sourceRecords = all
             if self?.presence != running { self?.presence = running }
+            if self?.presenceAnswered == false { self?.presenceAnswered = true }
             self?.polling = false
             self?.publish()
         }

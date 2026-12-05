@@ -180,8 +180,18 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
             || (polledRecord.map { $0.state != .ended } ?? false) || standingHint?.isAlive == true
     }
 
-    /// Attached here, or running somewhere: what the Active filter shows.
-    public var isActive: Bool { isAttached || isAlive }
+    /// Launch is attaching this row's running session right now: it has been queued to reattach and has not been
+    /// attached or let go yet.
+    @Published public private(set) var isAttachPending = false
+
+    func update(attachPending pending: Bool) {
+        if pending != isAttachPending { isAttachPending = pending }
+    }
+
+    /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
+    /// here does not count, since launch attaches every running session it can and a row left over is either one that
+    /// cannot be attached by itself (a Codex session that is not in tmux) or one the person closed.
+    public var isActive: Bool { isAttached || (isAttachPending && isAlive) }
     /// Bumped on every start, so SwiftUI re-hosts the new view.
     @Published public private(set) var generation = 0
     @Published public var wantsFocus = false
