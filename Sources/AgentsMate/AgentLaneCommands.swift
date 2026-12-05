@@ -47,9 +47,6 @@ public struct AgentLaneCommands: Commands {
     /// front, and on the selected lane otherwise.
     private var markReadTarget: AgentLane.ID? { inboxSelection ?? store.selectedID }
 
-    /// The group of the selected lane, where New Lane in Section starts one.
-    private var selectedGroup: LaneGroup? { store.selectedID.flatMap { store.group(containing: $0) } }
-
     public var body: some Commands {
         CommandGroup(before: .sidebar) {
             if store.configuration.showsHome {
@@ -138,17 +135,8 @@ public struct AgentLaneCommands: Commands {
                     .disabled(!store.canGoForward)
             }
             Divider()
-            if let title = store.mainFolderItemTitle, store.canStartInMainFolder {
-                Button(title) {
-                    reveal()
-                    store.newSessionInMainFolder(origin: .person)   // the person chose the menu item
-                }
-            }
-            Menu("New \(noun) in Section") {
-                NewSessionMenuItems(store: store, group: selectedGroup ?? LaneGroup(section: nil, lanes: []),
-                                    includingMainFolder: false, reveal: reveal)
-            }
-            .disabled(selectedGroup.map { !store.canAddLane(to: $0) } ?? true)
+            // The same menu as the list's +, starting in the selected lane's section.
+            NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, includingSections: true, reveal: reveal)
             // The selected lane's own menu, the one its row shows: the same
             // commands, names and shortcuts. Mark Read and Message Agent are
             // listed above, where Mark Read also follows the inbox's selection.

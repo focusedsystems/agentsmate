@@ -44,7 +44,7 @@ final class OpenPastSessionMenuTests: XCTestCase {
         XCTAssertTrue(store.newSessionMenuEntries(includingMainFolder: false).contains(.openPastSession), "the Agent menu's list too")
         XCTAssertEqual(PastSessionMenu.title, "Open Past Session…")
         XCTAssertFalse(NewSessionMenuItems.divides(.openPastSession, .openSessionByID), "the two share a group")
-        XCTAssertTrue(NewSessionMenuItems.divides(.backend(id: "x", title: "X…"), .openPastSession))
+        XCTAssertTrue(NewSessionMenuItems.divides(.agent(.claude, backendID: "x"), .openPastSession))
         store.detachAll()
     }
 
