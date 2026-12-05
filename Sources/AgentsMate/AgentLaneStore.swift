@@ -30,6 +30,12 @@ public final class AgentLaneStore: ObservableObject {
         /// Mark lanes whose session runs with no terminal attached anywhere.
         /// Off for an app whose lanes are kept running on purpose.
         public var highlightsOrphans: Bool
+        /// Whether a placeholder row's one-time title is made by a small model (`claude -p --model claude-haiku-5-5`,
+        /// one call of a few hundred tokens per session, 20 seconds at most) rather than cut from the first request. A
+        /// failed call falls back to the cut title. On by default.
+        public var titlesPlaceholdersWithModel: Bool
+        /// The command that prints the title for the prompt given as its last argument, in place of `claude`; for tests.
+        public var placeholderTitleCommand: [String]?
         /// No longer used. Closing a lane never stops its session: a lane
         /// attaches a session that outlives the app, so closing its row only
         /// ends the terminal here, the session is listed as a found session
@@ -253,7 +259,8 @@ public final class AgentLaneStore: ObservableObject {
         public init(termProgram: String, environment: [String: String] = [:],
                     baseFontSize: CGFloat = NSFont.systemFontSize,
                     scrollback: Int = 20_000, shortcuts: TerminalShortcut.Set = .fixedLanes,
-                    defaultsPrefix: String = "agentsmate.", highlightsOrphans: Bool = false,
+                    defaultsPrefix: String = "agentsmate.", highlightsOrphans: Bool = false, titlesPlaceholdersWithModel: Bool = true,
+                    placeholderTitleCommand: [String]? = nil,
                     closeStopsLane: Bool = false,
                     sessionFileDirectory: URL? = FileManager.default.temporaryDirectory
                         .appendingPathComponent("agentsmate-sessions", isDirectory: true),
@@ -326,6 +333,8 @@ public final class AgentLaneStore: ObservableObject {
             self.sessionFileDirectory = sessionFileDirectory
             self.cycleSkipsUnstarted = cycleSkipsUnstarted
             self.highlightsOrphans = highlightsOrphans
+            self.titlesPlaceholdersWithModel = titlesPlaceholdersWithModel
+            self.placeholderTitleCommand = placeholderTitleCommand
             self.closeStopsLane = closeStopsLane
             self.termProgram = termProgram
             self.environment = environment
@@ -3336,6 +3345,15 @@ public final class AgentLaneStore: ObservableObject {
     /// first check the exact thread, since a match can change or end between two checks.
     func flushPendingRename(_ id: AgentLane.ID) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
+        // A Codex thread is named in Codex's own name index, with no keystrokes, whether or not the row is open,
+        // idle or in tmux. Only the thread the row's own status record names exactly; a match by folder or name never.
+        if renamesAgentSession, let record = session.record, record.agent == "codex", session.recordMatchIsExact,
+           let thread = record.sessionID, SessionTitle.renameCodexThread(id: thread, to: name) {
+            session.titleSync.typed()
+            saveTitleSync(id)
+            session.showRenameNotice(nil)
+            return
+        }
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
         let outcome = AgentRenameOutcome.decide(command: command, enabled: renamesAgentSession,
                                                 attached: session.isAttached, agentInForeground: session.acceptsText,
@@ -3484,7 +3502,7 @@ public final class AgentLaneStore: ObservableObject {
                 guard own, let session = self.sessions[id], session.renameBinding == generation,
                       session.titleSync.pending == name else { return }
                 guard renamed else {
-                    session.showRenameNotice("Agent rename waits: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
+                    session.showRenameNotice("Rename queued: couldn’t confirm the session took it, trying again later", for: nil, kind: .waiting)
                     return
                 }
                 session.titleSync.typed()
@@ -3493,6 +3511,70 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         return true
+    }
+
+    private var placeholderTitlingStore: Set<AgentLane.ID> = []
+    private var placeholderTitleGeneratorStore: (@Sendable (String?, String) async -> String?)?
+
+    /// Rows already given a name for being placeholders, by lane id. Each is named once, ever.
+    private var placeholderNamed: Set<AgentLane.ID> {
+        get { Set(defaults.stringArray(forKey: keys.placeholderNamed) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: keys.placeholderNamed) }
+    }
+
+    /// Name a row once when what it shows is a placeholder (see ``PlaceholderName``): a folder name with or without a
+    /// counter or id, a bare tmux name. The name is derived from the person's own first request in the session, with no
+    /// model call, in the form "Area · Short Task Title", and goes through ``rename(_:to:)``, the path a rename by the
+    /// person takes, so the session and the row get it together, the same way, on every Mac. Only a placeholder is ever
+    /// named: a name the person gave, a title the agent has, or any real name is never touched. Once named, a row is
+    /// never named again, so it does not change as the summary does, and a rename by the person is just another name.
+    func namePlaceholderRows() {
+        var done = placeholderNamed
+        for (id, session) in sessions where !done.contains(id) && !placeholderTitling.contains(id) {
+            guard session.customTitle == nil, session.isAlive, session.recordMatchIsExact, session.lane.isClosable || detachedIDs.contains(id),
+                  PlaceholderName.isPlaceholder(session.title, folder: session.lane.path, sessionName: session.lane.sessionName),
+                  PlaceholderName.isPlaceholder(session.sessionTitle ?? "", folder: session.lane.path, sessionName: session.lane.sessionName)
+                    || session.sessionTitle == nil,
+                  let prompt = session.recentPrompts.first(where: { PlaceholderName.title(fromPrompt: $0) != nil }),
+                  let cut = PlaceholderName.title(fromPrompt: prompt) else { continue }
+            let area = session.lane.section
+            let fallback = PlaceholderName.compose(area: area, title: cut)
+            guard configuration.titlesPlaceholdersWithModel else {
+                done.insert(id)
+                rename(id, to: fallback)
+                continue
+            }
+            // One call per session, never a second while it runs; the answer is applied only if the row is still a
+            // placeholder with no name of the person's when it comes back.
+            placeholderTitling.insert(id)
+            let request = (session.summary?.isEmpty == false ? session.summary : nil) ?? prompt
+            let generate = placeholderTitleGenerator
+            Task { [weak self] in
+                let made = await generate(area, request)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.placeholderTitling.remove(id)
+                    guard let session = self.sessions[id], session.customTitle == nil,
+                          PlaceholderName.isPlaceholder(session.title, folder: session.lane.path, sessionName: session.lane.sessionName),
+                          !self.placeholderNamed.contains(id) else { return }
+                    self.placeholderNamed = self.placeholderNamed.union([id])
+                    self.rename(id, to: made ?? fallback)
+                }
+            }
+        }
+        if done != placeholderNamed { placeholderNamed = done.union(placeholderNamed) }
+    }
+
+    /// Rows whose title is being made now, so no second call starts for them.
+    private var placeholderTitling: Set<AgentLane.ID> {
+        get { placeholderTitlingStore }
+        set { placeholderTitlingStore = newValue }
+    }
+
+    /// Makes the one-time title; replaced in tests.
+    var placeholderTitleGenerator: @Sendable (String?, String) async -> String? {
+        get { placeholderTitleGeneratorStore ?? PlaceholderTitler.generator(command: configuration.placeholderTitleCommand) }
+        set { placeholderTitleGeneratorStore = newValue }
     }
 
     /// Retry every queued rename.
@@ -3504,6 +3586,14 @@ public final class AgentLaneStore: ObservableObject {
     /// or one on another Mac) takes its title from the name the daemon lists
     /// its session under, which is its `/rename` title. The others read their file.
     func adoptDaemonTitle(of session: AgentLaneSession) {
+        // A found row is that session: it takes the name the daemon lists it under as soon as the list says it
+        // changed, not at the next sweep.
+        if detachedIDs.contains(session.id), let name = session.polledName,
+           let own = DetachedSessions.ownAgentID(ofLaneID: session.id), session.polledRecord?.agentID == own,
+           let index = lanes.firstIndex(where: { $0.id == session.id }), !lanes[index].title.hasPrefix(name) {
+            lanes[index].title = name
+            session.update(lane: lanes[index])
+        }
         guard let name = session.polledName,
               LaneTranscriptCache.Source(session.record).flatMap({ transcripts.path(for: $0) }) == nil else { return }
         adopt(sessionTitle: name, for: session.id)
@@ -4716,6 +4806,8 @@ public final class AgentLaneStore: ObservableObject {
         // The Claude sessions rows own on this Mac, by short id.
         var ownerOfShort: [String: AgentLane.ID] = [:]
         for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
+        // Rows whose session has just started running while a rename of the person's waits for it.
+        var startedRunning: [AgentLane.ID] = []
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
             var record = match.find(in: records)
@@ -4739,7 +4831,9 @@ public final class AgentLaneStore: ObservableObject {
                 record = allowed(record)
                 polled = allowed(polled)
             }
+            let wasRunning = session.isAlive
             session.update(record: record, polled: polled, remote: remote, exact: exact)
+            if !wasRunning, session.isAlive, session.titleSync.hasPending { startedRunning.append(session.id) }
             adoptDaemonTitle(of: session)
             guard !detachedIDs.contains(session.id) else { continue }
             if let own = ownedSession(for: session.lane) {
@@ -4754,6 +4848,8 @@ public final class AgentLaneStore: ObservableObject {
         }
         objectWillChange.send()
         defer { noticeStatusSessions(records) }
+        // A queued rename is applied as soon as its session runs, not at the next sweep.
+        for id in startedRunning { flushPendingRename(id) }
         // A row that has just picked up a session (its wrapper wrote the id,
         // or a hook reported it) takes it out of Detached now, not at the
         // next sweep. Nothing runs here: the last sweep is matched again.
@@ -4958,6 +5054,7 @@ public final class AgentLaneStore: ObservableObject {
                 for (id, title) in boundTitles { self.adoptBoundTitle(id, binding: bound[id]!, title: title, now: now) }
                 self.adoptRemoteTitles()
                 self.flushPendingRenames()
+                self.namePlaceholderRows()
                 for (id, source) in wanted {
                     guard let path = cache.path(for: source), let transcript = changed[path] else { continue }
                     self.sessions[id]?.update(transcript: transcript)
@@ -5274,6 +5371,7 @@ public struct AgentsModeKeys: Sendable {
     public var renameAgentSession: String { prefix + "renameAgentSession" }
     /// The agent session title each row has already settled with, by lane.
     public var titleSync: String { prefix + "titleSync" }
+    public var placeholderNamed: String { prefix + "placeholderNamed" }
     public var nameTimes: String { prefix + "nameTimes" }
     public var retiredVariants: String { prefix + "retiredVariants" }
     /// The names of rows closed earlier, so a new session never takes one.

@@ -670,7 +670,7 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
             store.flushPendingRenames()
             // Sending moves the name from waiting to typed (`typed()`), so a name still waiting was never sent.
             XCTAssertEqual(session.titleSync.pending, "Mine", "thread \(thread)")
-            XCTAssertEqual(session.renameNotice, "Agent rename waits: can’t safely send it through tmux yet")
+            XCTAssertEqual(session.renameNotice, "Rename queued: Codex in tmux takes it once sending through tmux is allowed")
         }
     }
 
@@ -700,11 +700,11 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let store = store()
         let session = try XCTUnwrap(store.sessions["a"])
         let cases: [(String, Bool, LaneStatus?, String)] = [
-            ("not attached", false, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Agent rename waits: the session isn’t open here"),
-            ("tmux codex", true, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Agent rename waits: can’t safely send it through tmux yet"),
-            ("busy", true, LaneStatus(agent: "codex", state: .running, lane: "cx-one", event: "e"), "Agent rename waits: it is working"),
-            ("permission", true, LaneStatus(agent: "codex", state: .permissionRequested, lane: "cx-one", event: "e"), "Agent rename waits: it is asking permission"),
-            ("not confirmed as codex", true, nil, "Agent rename waits: it isn’t running here"),
+            ("not attached", false, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Rename queued: it applies once the session is open here"),
+            ("tmux codex", true, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Rename queued: Codex in tmux takes it once sending through tmux is allowed"),
+            ("busy", true, LaneStatus(agent: "codex", state: .running, lane: "cx-one", event: "e"), "Rename queued: it applies when the agent is idle"),
+            ("permission", true, LaneStatus(agent: "codex", state: .permissionRequested, lane: "cx-one", event: "e"), "Rename queued: it applies after the permission answer"),
+            ("not confirmed as codex", true, nil, "Rename queued: it applies when the agent next runs here"),
         ]
         for (name, attached, record, notice) in cases {
             if attached { session.markStartedForTests() }

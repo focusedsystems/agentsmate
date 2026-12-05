@@ -47,8 +47,8 @@ whether it runs here or on another Mac. A rename made on the row reaches a
 session running (not stopped) in the daemon even when the row is not open
 here or the agent is mid-turn: the app attaches the session in a
 pseudo-terminal of its own, types the command, waits for Claude to confirm,
-and detaches. A stopped session is never started for it; the rename waits,
-and is kept across restarts.
+and detaches. A stopped session is never started for it; the rename stays queued
+and is applied as soon as the session next runs, and is kept across restarts.
 
 ### Could it replace tmux for Claude lanes?
 

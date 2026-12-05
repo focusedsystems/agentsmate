@@ -69,13 +69,13 @@ public enum AgentRenameOutcome: Equatable, Sendable {
     public var notice: String? {
         switch self {
         case .sent, .notSupported, .disabled: nil
-        case .notAttached: "Agent rename waits: the session isn’t open here"
-        case .agentNotInForeground: "Agent rename waits: it isn’t running here"
-        case .busy: "Agent rename waits: it is working"
-        case .askingPermission: "Agent rename waits: it is asking permission"
-        case .inputNotEmpty: "Agent rename waits: its input has text"
-        case .inputUnknown: "Agent rename waits: input line unclear"
-        case .cannotSendThroughTmux: "Agent rename waits: can’t safely send it through tmux yet"
+        case .notAttached: "Rename queued: it applies once the session is open here"
+        case .agentNotInForeground: "Rename queued: it applies when the agent next runs here"
+        case .busy: "Rename queued: it applies when the agent is idle"
+        case .askingPermission: "Rename queued: it applies after the permission answer"
+        case .inputNotEmpty: "Rename queued: it applies when the input line is empty"
+        case .inputUnknown: "Rename queued: it applies once the input line is clear"
+        case .cannotSendThroughTmux: "Rename queued: Codex in tmux takes it once sending through tmux is allowed"
         }
     }
 
