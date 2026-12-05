@@ -715,11 +715,17 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     }
 
     /// An app started from inside another terminal or agent inherits its
-    /// identity; a lane must not believe it is that pane.
+    /// identity; a lane must not believe it is that pane. That includes the
+    /// lane wrappers' own switches: an app opened by a script that runs the
+    /// wrappers detached (`CLAUDE_BG_LANE_MODE=detached`) would otherwise
+    /// make every lane print its id and exit instead of attaching. What a
+    /// lane needs is set again after this, from the lane and the app.
     nonisolated static func scrubbed(_ environment: [String: String]) -> [String: String] {
         var env = environment
         for key in env.keys where key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE_CODE_")
-            || ["TMUX", "TMUX_PANE", "CLAUDECODE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_LANE_KEY"].contains(key) {
+            || key.hasPrefix("CLAUDE_BG_LANE_") || key.hasPrefix("AGENTSMATE_LANE")
+            || ["TMUX", "TMUX_PANE", "CLAUDECODE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_LANE_KEY",
+                "CLAUDE_JOB_DIR"].contains(key) {
             env.removeValue(forKey: key)
         }
         return env
