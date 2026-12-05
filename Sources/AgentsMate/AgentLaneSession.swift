@@ -275,7 +275,24 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     public var programIsForeground: Bool {
         guard isAttached, let process = view.process, process.childfd >= 0 else { return false }
         let group = tcgetpgrp(process.childfd)
-        return group > 0 && group != process.shellPid
+        guard group > 0 else { return false }
+        // A launch line that ends in `exec <agent>` makes the agent the
+        // terminal's own process, so the front group is the child's own. That
+        // counts only when the child is a known agent; anything else in that
+        // place (a shell, a relay, an editor) counts as no program.
+        return group != process.shellPid || Self.isAgent(pid: process.shellPid)
+    }
+
+    /// Whether `pid` runs a known agent, read from its executable's name. A
+    /// name that cannot be read is not one, so nothing is typed.
+    nonisolated static func isAgent(pid: pid_t) -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+        return isAgent(executable: String(cString: buffer))
+    }
+
+    nonisolated static func isAgent(executable path: String) -> Bool {
+        ["claude", "codex"].contains((path as NSString).lastPathComponent)
     }
 
     /// Type `text` into the lane's program as a paste. With `submit`, Return
