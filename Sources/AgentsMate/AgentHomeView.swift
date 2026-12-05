@@ -351,7 +351,7 @@ public struct AgentHomeView: View {
         let backends = store.availableBackends
         if backends.count > 1 {
             Menu("New Session") {
-                NewSessionMenuItems(store: store, group: LaneGroup(section: nil, lanes: []))
+                NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, includingSections: true)
             }
             .fixedSize()
             .controlSize(.small)

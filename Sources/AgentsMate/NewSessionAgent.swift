@@ -165,7 +165,7 @@ public extension AgentLaneStore {
     var appDefaultAgent: LaneAgentKind? { agentKind(ofBackend: configuredNewLaneBackendID)?.agentKind }
 
     /// The agents the app lets the person or the switch pick at all.
-    private var allowedAgentSet: Set<LaneAgentKind> { configuration.allowedAgents ?? Set(LaneAgentKind.allCases) }
+    var allowedAgentSet: Set<LaneAgentKind> { configuration.allowedAgents ?? Set(LaneAgentKind.allCases) }
 
     /// The agents a new session can start on here, in menu order: the app
     /// default's agent in either mode, and the other agent only when the
@@ -177,6 +177,18 @@ public extension AgentLaneStore {
             guard agent == own || configuration.agentAllowedForFolder != nil else { return false }
             return backendID(forAgent: kind) != nil
         }
+    }
+
+    /// `id`, or the backend the person's own Sessions Run As choice (``newSessionHosting``)
+    /// picks for `agent`, when they made one and the app has such a backend. Automatic
+    /// changes nothing here: a plan keeps the app's configured backend, so duplicates,
+    /// the main-folder start and every automatic start run as the app set them up.
+    /// Only the New Session menu's Claude and Codex items follow the Automatic rule
+    /// (``newSessionBackendID(forAgent:)``).
+    private func hosted(_ id: String, agent: LaneAgentKind?) -> String {
+        guard newSessionHosting != .automatic, let agent, let picked = newSessionBackendID(forAgent: agent),
+              agentHosting(ofBackend: picked)?.hosting == newSessionHosting else { return id }
+        return picked
     }
 
     /// How full an agent's limits are, in percent, from the usage sources:
@@ -242,7 +254,8 @@ public extension AgentLaneStore {
         }
         if chosen == nil { chosen = agentKind(ofBackend: backendID) }
         guard let kind = chosen else { return NewSessionPlan(backendID: backendID) }
-        var plan = NewSessionPlan(backendID: backendID, kind: kind)
+        let hostedID = hosted(backendID, agent: kind.agentKind)
+        var plan = NewSessionPlan(backendID: hostedID, kind: hostedID == backendID ? kind : agentKind(ofBackend: hostedID) ?? kind)
         guard switchingOnUsage, switchesAgentNearLimit, canSwitchAgents, let agent = kind.agent,
               let other = kind.otherAgent, mayPick(other, in: folder, appAgent: appAgent) else { return plan }
         if usages == nil { usage?.start() }
@@ -257,7 +270,7 @@ public extension AgentLaneStore {
             plan.reason = "\(figure), \(other.agentName) at \(Int(otherUsed.rounded()))%"
             return plan
         }
-        return NewSessionPlan(backendID: otherID, kind: other, switchedFrom: kind,
+        return NewSessionPlan(backendID: hosted(otherID, agent: other.agentKind), kind: other, switchedFrom: kind,
                               reason: "\(figure), using \(other.agentName)")
     }
 }
