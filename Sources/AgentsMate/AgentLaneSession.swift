@@ -251,6 +251,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     /// start a new session) or attach another session of the same name.
     @Published var endedSession: EndedSessionState?
     var permitsGuardedStart = false
+    /// The route of the launch this terminal started with, so a Claude pane that only printed a refusal is told from an attach.
+    var launchedRoute: PasteRoute?
+    /// The Claude background session id this row's ended pane was attached to, kept for Reattach.
+    var claudeEndedID: String?
     /// Called when the terminal's process ends by itself (not when the app ended it), and, at most every few seconds, when
     /// the terminal prints.
     var onTerminalEnded: ((AgentLaneSession) -> Void)?
@@ -663,6 +667,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
                 ?? backend.launch(for: lane, shell: shell)
         }
         resumeOnStart = false
+        launchedRoute = launch.route
         var env = Self.scrubbed(ProcessInfo.processInfo.environment)
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
