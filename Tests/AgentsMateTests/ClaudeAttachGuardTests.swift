@@ -1,0 +1,106 @@
+import XCTest
+@testable import AgentsMate
+
+final class ClaudeAttachGuardTests: XCTestCase {
+    private func lane() -> AgentLane {
+        var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
+        lane.agentSessionID = "7c4cc4bb"
+        return lane
+    }
+
+    func testAnAttachRunsUnderTheGuardByDefaultForEveryApp() {
+        let backend = ClaudeBackgroundLaneBackend(id: "bg")
+        XCTAssertTrue(backend.keepsToOwnSession)
+        let line = backend.launch(for: lane(), shell: "/bin/zsh").arguments.last ?? ""
+        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
+        XCTAssertTrue(line.hasSuffix("exec claude attach '7c4cc4bb'"), line)
+    }
+
+    func testAnAppCanTurnTheGuardOff() {
+        var backend = ClaudeBackgroundLaneBackend(id: "bg")
+        backend.keepsToOwnSession = false
+        XCTAssertEqual(backend.launch(for: lane(), shell: "/bin/zsh").arguments.last, "exec claude attach '7c4cc4bb'")
+    }
+
+    func testANewSessionIsGuardedJustBeforeItsAttach() {
+        let line = ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: [], guarded: true)
+        XCTAssertTrue(line.hasSuffix(ClaudeAttachGuard.prefix + "exec claude attach \"$id\""), line)
+        XCTAssertFalse(ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: []).contains("pgrep -P"))
+    }
+
+    func testTheGuardIsValidShellAndNeverNamesTheScreenOrASession() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("guard-\(UUID().uuidString).sh")
+        try (ClaudeAttachGuard.prefix + "exit 0\n").write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-n", file.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" agents"), "the watcher's own command line must not match")
+        XCTAssertFalse(ClaudeAttachGuard.prefix.contains("claude "), "it runs no Claude command")
+    }
+
+    private func list(_ entries: [[String: Any]]) -> Data { (try? JSONSerialization.data(withJSONObject: entries)) ?? Data() }
+
+    func testOnlyAnExactOverEntryIsProofTheSessionEnded() {
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "done"]]), id: "7c4cc4bb"), .ended)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "stopped"]]), id: "7c4cc4bb"), .ended)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "done", "pid": 42]]), id: "7c4cc4bb"), .running)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "working", "pid": 42]]), id: "7c4cc4bb"), .running)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "blocked"]]), id: "7c4cc4bb"), .running)
+    }
+
+    func testAnythingElseKeepsTheRow() {
+        XCTAssertEqual(ClaudeSessionEnd.judge(nil, id: "7c4cc4bb"), .unconfirmed, "a failed read")
+        XCTAssertEqual(ClaudeSessionEnd.judge(Data("not json".utf8), id: "7c4cc4bb"), .unconfirmed)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([]), id: "7c4cc4bb"), .unconfirmed, "a missing entry is not proof")
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4b", "state": "done"]]), id: "7c4cc4bb"), .unconfirmed, "never part of an id")
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "done"], ["id": "7c4cc4bb", "state": "done"]]), id: "7c4cc4bb"), .unconfirmed)
+        XCTAssertEqual(ClaudeSessionEnd.judge(list([["id": "7c4cc4bb", "state": "mystery"]]), id: "7c4cc4bb"), .unconfirmed)
+    }
+
+    func testClosingAClaudeLaneIsOnByDefault() {
+        XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "t").closesClaudeLaneWhenSessionEnds)
+    }
+}
+
+final class EveryClaudeAttachIsGuardedTests: XCTestCase {
+    /// Every `claude attach` line in the package comes from `ClaudeAttachGuard.line`, so none can show Claude Code's sessions screen.
+    func testNoSourceBuildsAClaudeAttachLineItself() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let walker = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var checked = 0
+        var bare: [String] = []
+        for case let file as URL in walker where file.pathExtension == "swift" {
+            checked += 1
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || line.contains("-e 's/") { continue }
+                // `claude`, a quoted claude, or `config.claude`, then the word attach as shell text.
+                let builds = line.range(of: #"claude[^\n]{0,30}[ "]attach[ "]"#, options: .regularExpression) != nil
+                    || line.contains("exec claude attach") || line.contains("exec \\(claude) attach")
+                if builds, !line.contains("ClaudeAttachGuard.line") { bare.append("\(file.lastPathComponent):\(number + 1): \(trimmed)") }
+            }
+        }
+        XCTAssertGreaterThan(checked, 50, "the scan found the sources")
+        let own = bare.filter { !$0.hasPrefix("ClaudeSessionEnd.swift:") }
+        XCTAssertEqual(own, [], "build the attach with ClaudeAttachGuard.line")
+    }
+
+    func testTheHelperGuardsByDefaultAndAnAppCanOptOut() {
+        XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'"), ClaudeAttachGuard.prefix + "exec claude attach 'ab12cd34'")
+        XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'", guarded: false), "exec claude attach 'ab12cd34'")
+    }
+
+    func testAHostsAttachIsGuardedToo() throws {
+        let launch = try XCTUnwrap(HostSessions.launch(.claude(id: "f4eced18", host: nil), lane: AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w"), backendID: "bg"),
+                                                       shell: "/bin/zsh", config: HostSessionsConfiguration()))
+        let line = try XCTUnwrap(launch.arguments.last)
+        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
+        XCTAssertTrue(line.hasSuffix("attach 'f4eced18'"), line)
+    }
+}
