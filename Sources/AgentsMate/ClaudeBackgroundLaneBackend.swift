@@ -41,6 +41,16 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
     /// one file per lane id, for the store to bind to the row.
     public var startedIDDirectory: URL = ClaudeBackgroundLaneBackend.defaultStartedIDDirectory
 
+    /// Claude's `~/.claude/jobs` folder, one `<short id>/state.json` per
+    /// background session, kept after the session stops. Nil outside an app
+    /// bundle, so a test runner never reads the machine's jobs.
+    public var jobsFolder: URL? = ClaudeBackgroundLaneBackend.defaultJobsFolder
+
+    public static var defaultJobsFolder: URL? {
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return nil }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/jobs", isDirectory: true)
+    }
+
     /// Names that mean this Mac, compared ignoring case. A lane whose host is
     /// one of them runs here, the same as a lane with no host. That includes
     /// the name the hosts registry gives this Mac, which is the name lanes carry.
@@ -174,13 +184,36 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
     }
 
     /// The full session id of the conversation behind a row's short id: the
-    /// one the row recorded, else the one the list shows for that short id.
-    /// Nil when neither is known. Never found by name or folder.
+    /// one the row recorded, else the one the list shows for that short id,
+    /// else the one Claude's job record for that short id keeps. A stopped
+    /// session leaves the list but keeps its job record. Nil when none is
+    /// known. Never found by name or folder.
     public func conversationID(for lane: AgentLane) -> String? {
         if let held = lane.agentConversationID, Self.isValidConversationID(held) { return held }
-        guard let id = lane.agentSessionID, let data = try? Data(contentsOf: agentsListCache) else { return nil }
-        return ClaudeAgentsList.parse(data, includeInteractive: false)
-            .first { $0.agentID == id && $0.sessionID.map(Self.isValidConversationID) == true }?.sessionID
+        guard let id = lane.agentSessionID else { return nil }
+        if let data = try? Data(contentsOf: agentsListCache),
+           let listed = ClaudeAgentsList.parse(data, includeInteractive: false)
+            .first(where: { $0.agentID == id && $0.sessionID.map(Self.isValidConversationID) == true })?.sessionID {
+            return listed
+        }
+        return jobConversationID(for: id)
+    }
+
+    /// The conversation id in `<jobs>/<short id>/state.json`: its
+    /// `resumeSessionId`, else its `sessionId`. Nil unless the record names
+    /// the same short id, or names none.
+    func jobConversationID(for id: String) -> String? {
+        guard let jobs = jobsFolder, HostSessions.isValidAgentID(id) else { return nil }
+        let state = jobs.appendingPathComponent(id, isDirectory: true).appendingPathComponent("state.json")
+        guard let values = try? state.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? 0) <= 2 << 20,
+              let data = try? Data(contentsOf: state),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let short = object["daemonShort"] as? String, short != id { return nil }
+        for key in ["resumeSessionId", "sessionId"] {
+            if let full = object[key] as? String, Self.isValidConversationID(full) { return full }
+        }
+        return nil
     }
 
     static func isValidConversationID(_ id: String) -> Bool {
