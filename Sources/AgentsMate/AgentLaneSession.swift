@@ -683,9 +683,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         // environment the process really gets, saved with this generation.
         view.pasteConfiguration = PasteTargets.resolve(route: launch.route, environment: env, command: launch.command,
                                                        state: AgentHosts.state(), generation: generation)
-        view.startProcess(executable: launch.executable, args: launch.arguments,
-                          environment: env.map { "\($0.key)=\($0.value)" },
-                          execName: nil, currentDirectory: launch.directory)
+        let ended = ObjectIdentifier(view)
+        view.onChildExit = { [weak self] in self?.processEnded(ofView: ended) }
+        view.startWatchedProcess(executable: launch.executable, args: launch.arguments,
+                                 environment: env.map { "\($0.key)=\($0.value)" },
+                                 execName: nil, currentDirectory: launch.directory)
     }
 
     /// What tells the lane wrappers which host to run a lane on: nothing
