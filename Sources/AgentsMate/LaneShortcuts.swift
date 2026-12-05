@@ -4,7 +4,7 @@ import AppKit
 /// A command in the lanes that has a keyboard shortcut a person can change.
 public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case next, previous, clear, newLane, closeLane, closeKeepRunning, split, maximize, togglePanel
-    case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home
+    case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home, takeOverHere
     case reopenSameAgent, reopenClaudeRemote, reopenCodexRemote, reopenClaudeDirect, reopenCodexDirect
 
     /// The kind of Reopen As choice this action picks.
@@ -41,6 +41,7 @@ public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identif
         case .back: "Back"
         case .forward: "Forward"
         case .reattach: "Reattach"
+        case .takeOverHere: "Take Over Here"
         case .home: "All Agents"
         case .reopenSameAgent: "Reopen As Same Agent"
         case .reopenClaudeRemote: "Reopen As Claude (remote)"
@@ -185,6 +186,8 @@ public struct LaneShortcutBindings: Codable, Equatable, Sendable {
         .back: .init("[", command: true),
         .forward: .init("]", command: true),
         .reattach: .init("r", command: true, shift: true),
+        // H for Here; ⌘H and ⌥⌘H are the system's Hide and Hide Others.
+        .takeOverHere: .init("h", command: true, control: true),
         // ⇧⌘A, A for Agents; ⌘0 is Actual Size, here and in the apps.
         .home: .init("a", command: true, option: true),
         .reopenSameAgent: .init("r", command: true, option: true),
