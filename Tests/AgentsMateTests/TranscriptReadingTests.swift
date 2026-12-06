@@ -80,16 +80,29 @@ final class TranscriptReadingTests: XCTestCase {
         XCTAssertEqual(session.lastReply, "Done.")
     }
 
-    func testPresenceOrASessionListMakesALaneActive() {
+    func testPresenceOrASessionListMakesALaneAliveAndActiveOnlyWhileAttachedOrAttaching() {
         let session = AgentLaneSession(lane: AgentLane(id: "a", title: "A", backendID: "x"), backend: CommandLaneBackend(id: "x", displayName: "X", command: "true"))
         XCTAssertFalse(session.isActive)
         session.update(present: true)
-        XCTAssertTrue(session.isActive)
+        XCTAssertTrue(session.isAlive)
+        XCTAssertFalse(session.isActive, "running with nothing attached is not active")
         XCTAssertFalse(session.isAttached)
-        session.update(present: false)
+        session.update(attachPending: true)
+        XCTAssertTrue(session.isActive, "running and being attached")
+        session.update(attachPending: false)
+        session.markStartedForTests()
+        XCTAssertTrue(session.isActive, "attached")
+    }
+
+    func testASessionListMakesALaneAliveUntilItIsDone() {
+        let session = AgentLaneSession(lane: AgentLane(id: "a", title: "A", backendID: "x"), backend: CommandLaneBackend(id: "x", displayName: "X", command: "true"))
         session.update(record: LaneStatus(agent: "claude", state: .running, lane: "a", event: ClaudeAgentsList.event))
+        XCTAssertTrue(session.isAlive)
+        XCTAssertFalse(session.isActive)
+        session.update(attachPending: true)
         XCTAssertTrue(session.isActive)
         session.update(record: LaneStatus(agent: "claude", state: .done, lane: "a", event: "Stop"))
+        XCTAssertFalse(session.isAlive)
         XCTAssertFalse(session.isActive)
     }
 }

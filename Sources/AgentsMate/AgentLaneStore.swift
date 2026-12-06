@@ -2143,7 +2143,9 @@ public final class AgentLaneStore: ObservableObject {
                                                 exactHosts: Set(hubFound.compactMap(\.session.host)))
             .filter { !isHidden($0.session) && !sharedHiddenFound.contains(DetachedSessions.laneID($0)) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
-        for id in detachedIDs where !wantedIDs.contains(id) && sessions[id]?.isAttached != true {
+        // An attached row stays when its session is no longer listed, but a hide another Mac recorded is the person's
+        // choice, and applies to a row this Mac attached by itself as well.
+        for id in detachedIDs where !wantedIDs.contains(id) && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id)) {
             removeDetachedRow(id)
         }
         let shared = DetachedSessions.sharedNames(wanted)

@@ -205,7 +205,8 @@ final class LiveSnapshotStoreTests: XCTestCase {
         store.sync(lanes: [lane("one"), lane("two", tmux: "two"), lane("three")])
         XCTAssertEqual(store.sessions["one"]?.status, .running)
         XCTAssertEqual(store.sessions["two"]?.status, .waitingForInput)
-        XCTAssertEqual(store.sessions["one"]?.isActive, true)
+        XCTAssertEqual(store.sessions["one"]?.isAlive, true)
+        XCTAssertEqual(store.sessions["one"]?.isActive, false, "the snapshot shows it running; nothing is attached yet")
         XCTAssertEqual(store.sessions["three"]?.status, .notOpened)
         XCTAssertEqual(store.sessions["three"]?.isActive, false)
         XCTAssertTrue(store.startsFromLiveSnapshot)
@@ -291,7 +292,7 @@ final class LiveSnapshotStoreTests: XCTestCase {
                                                  in: LiveSessionSnapshot.load(url)!)
         store.retireLiveHints()
         XCTAssertEqual(session.liveHint?.isStale, true)
-        XCTAssertTrue(session.isActive)
+        XCTAssertTrue(session.isAlive)
         store.received(.init(tmux: []), from: "lane-mac", hosts: hosts)
         XCTAssertNil(session.liveHint, "once the host answers without it, the session has gone")
     }
