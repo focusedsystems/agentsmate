@@ -58,6 +58,7 @@ final class LaunchReattachTests: XCTestCase {
     }
 
     private func probe(_ store: AgentLaneStore) {
+        store.sessionStartProbeForTests = { [unowned self] id, launch in self.starts[id] = .some(launch) }
         for session in store.sessions.values {
             let id = session.id
             session.startProbeForTests = { [unowned self] launch in self.starts[id] = .some(launch) }
@@ -106,13 +107,14 @@ final class LaunchReattachTests: XCTestCase {
         let store = store(file: file)
         _ = store.restoreAtLaunch()
         probe(store)
+        XCTAssertEqual(store.launchReattachPending, ["a"], "not listed yet, so waiting for the first answer")
+        XCTAssertTrue(starts.isEmpty, "nothing is attached for a session nobody has listed")
         store.apply(presence: [LanePresence(name: "cx-alpha", directory: "/w/a", attachedClients: 0, hasAgent: true)])
         store.reattachOpenLanes()
-        XCTAssertEqual(store.launchReattachPending, ["a"], "still waiting for the first answer")
-        XCTAssertTrue(starts.isEmpty)
-        store.presenceAnswered = true
-        store.reattachOpenLanes()
-        XCTAssertEqual(Set(starts.keys), ["a"])
+        XCTAssertEqual(Set(starts.keys), ["a"], "a session listed as running attaches as soon as it is listed")
+        XCTAssertTrue(store.launchReattachPending.isEmpty)
+        let line = try XCTUnwrap(starts["a"]??.arguments.last)
+        XCTAssertTrue(line.contains("attach-session") && line.contains("cx-alpha"), line)
     }
 
     func testAPaneWithNoAgentIsNotARunningSession() throws {
@@ -185,25 +187,25 @@ final class LaunchReattachTests: XCTestCase {
 
     func testARunningRowCountsAsActiveOnlyWhileItIsAttachingOrAttached() throws {
         let file = try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "cx-alpha", id: "a"),
-                              .init(directory: "/w/b", backendID: "cx", sessionName: "cx-beta", id: "b")])
+                              .init(directory: "/w/b", backendID: "cx", sessionName: "cx-beta", id: "b"),
+                              .init(directory: "/w/c", backendID: "cx", sessionName: "cx-gamma", id: "c")])
         let store = store(file: file)
         _ = store.restoreAtLaunch()
         probe(store)
-        let running = [LanePresence(name: "cx-alpha", directory: "/w/a", attachedClients: 0, hasAgent: true),
-                       LanePresence(name: "cx-beta", directory: "/w/b", attachedClients: 0, hasAgent: true)]
-        store.apply(presence: running)
-        XCTAssertEqual(store.launchReattachPending, ["a", "b"])
-        XCTAssertTrue(store.sessions["a"]?.isAlive ?? false)
-        XCTAssertTrue(store.sessions["a"]?.isActive ?? false, "running and being attached counts as active")
+        XCTAssertEqual(store.launchReattachPending, ["a", "b", "c"])
+        XCTAssertFalse(store.sessions["a"]?.isActive ?? true, "nothing known to run yet")
 
         store.presenceAnswered = true
+        store.apply(presence: [LanePresence(name: "cx-alpha", directory: "/w/a", attachedClients: 0, hasAgent: true),
+                               LanePresence(name: "cx-beta", directory: "/w/b", attachedClients: 0, hasAgent: true)])
         store.reattachOpenLanes()
         XCTAssertEqual(Set(starts.keys), ["a", "b"])
         XCTAssertTrue(store.launchReattachPending.isEmpty)
         XCTAssertFalse(store.sessions["a"]?.isAttachPending ?? true)
-        store.sessions["a"]?.markStartedForTests()
-        XCTAssertTrue(store.sessions["a"]?.isActive ?? false, "attached")
-        XCTAssertFalse(store.sessions["b"]?.isActive ?? true, "running, but nothing is attached and nothing is attaching")
+        XCTAssertTrue(store.sessions["a"]?.isActive ?? false, "running and attached")
+        XCTAssertTrue(store.sessions["b"]?.isActive ?? false, "running and attached")
+        XCTAssertFalse(store.sessions["c"]?.isActive ?? true, "not running, so nothing is attached or attaching")
+        XCTAssertNil(starts["c"], "and nothing is started for it")
     }
 
     func testARowThatAppearsAfterTheRestoreJoinsTheReattach() throws {

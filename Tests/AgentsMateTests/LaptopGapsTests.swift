@@ -50,6 +50,31 @@ final class LaptopGapsTests: XCTestCase {
                    sessionID: sessionID, event: ClaudeAgentsList.event, agentID: short)
     }
 
+    /// Every attach a row made by itself, by row title, as the launch it was started with.
+    private var attaches: [(title: String, line: String)] = []
+
+    private func probed(_ store: AgentLaneStore) {
+        store.sessionStartProbeForTests = { [unowned self, unowned store] id, launch in
+            self.attaches.append((store.lanes.first { $0.id == id }?.title ?? id, launch?.arguments.joined(separator: " ") ?? "<backend's own>"))
+        }
+    }
+
+    /// Listing started only exact attaches of what the hub runs, once each, and nothing was started, resumed or created.
+    private func assertOnlyExactAttaches(_ store: AgentLaneStore, expected: [String: String], _ message: String = "",
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(attaches.map(\.title).sorted(), expected.keys.sorted(), "one attach per listed row, none doubled", file: file, line: line)
+        for (title, needle) in expected {
+            let text = attaches.first { $0.title == title }?.line ?? ""
+            XCTAssertTrue(text.contains("hub-mac") && text.contains(needle), "\(title): \(text)", file: file, line: line)
+            for word in ["--bg", "new-session", "--resume", "--continue", "kill-", "respawn", "send-keys"] {
+                XCTAssertFalse(text.contains(word), "\(title): \(word)", file: file, line: line)
+            }
+        }
+        let rows = Set(store.lanes.filter { expected.keys.contains($0.title) }.map(\.id))
+        XCTAssertTrue(rows.allSatisfy { store.sessions[$0]?.isStarted == true }, "the listed rows attach", file: file, line: line)
+        XCTAssertTrue(store.sessions.filter { !rows.contains($0.key) }.allSatisfy { !$0.value.isStarted }, "nothing else starts", file: file, line: line)
+    }
+
     private func titles(_ store: AgentLaneStore) -> [String] {
         store.detachedIDs.compactMap { id in store.lanes.first { $0.id == id }?.title }.sorted()
     }
@@ -129,12 +154,14 @@ final class LaptopGapsTests: XCTestCase {
 
     func testAHubTmuxSessionShowsWhenTheBackendsRuleNeedsItsFolder() {
         let store = makeStore()
+        probed(store)
         var listing = HostSessionListing(tmux: ["hub-docs", "hub-other", "no-folder"])
         listing.tmuxFolders = ["hub-docs": hubHome + "/areas/docs", "hub-other": hubHome + "/elsewhere/x"]
         listing.home = hubHome
         store.received(listing, from: "hub-mac", hosts: hosts(me: "laptop"))
         XCTAssertEqual(titles(store), ["hub-docs"], "the folder is read under this Mac's home; the rest are not the app's")
-        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached }, "listing starts nothing")
+        assertOnlyExactAttaches(store, expected: ["hub-docs": "attach-session"])
+        XCTAssertTrue(attaches.first?.line.contains("hub-docs") ?? false)
         let row = store.lanes.first { $0.title == "hub-docs" }
         XCTAssertNil(row?.directory, "a row for a session on the hub never takes a folder here")
         XCTAssertEqual(row?.host, "hub-mac")
@@ -142,6 +169,7 @@ final class LaptopGapsTests: XCTestCase {
 
     func testAHubTmuxSessionShowsWhenTheRuleKeepsOnlyThisMacsFolders() {
         let store = makeStore(thisMacOnly: true)
+        probed(store)
         var listing = HostSessionListing(claude: [background("hub-bg", short: "aaaa1111", directory: hubHome + "/areas/bg")],
                                          tmux: ["hub-docs", "hub-other"])
         listing.tmuxFolders = ["hub-docs": hubHome + "/areas/docs", "hub-other": hubHome + "/elsewhere/x"]
@@ -149,7 +177,7 @@ final class LaptopGapsTests: XCTestCase {
         store.received(listing, from: "hub-mac", hosts: hosts(me: "laptop"))
         XCTAssertEqual(titles(store), ["hub-bg", "hub-docs"], "the rule is asked about the folder as this Mac's own")
         XCTAssertEqual(store.lanes.first { $0.title == "hub-docs" }?.host, "hub-mac", "the row still runs on the hub")
-        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached })
+        assertOnlyExactAttaches(store, expected: ["hub-bg": "aaaa1111", "hub-docs": "attach-session"])
     }
 
     func testAnOlderListingWithNoFoldersListsWhatNeedsNone() {
@@ -171,6 +199,7 @@ final class LaptopGapsTests: XCTestCase {
 
     func testAHubClaudeSessionShowsWhenTheRuleReadsFoldersUnderThisMacsHome() {
         let store = makeStore()
+        probed(store)
         var listing = HostSessionListing(claude: [
             background("hub-docs", short: "aaaa1111", directory: hubHome + "/areas/docs"),
             background("hub-other", short: "bbbb2222", directory: hubHome + "/elsewhere/x"),
@@ -178,7 +207,7 @@ final class LaptopGapsTests: XCTestCase {
         listing.home = hubHome
         store.received(listing, from: "hub-mac", hosts: hosts(me: "laptop"))
         XCTAssertEqual(titles(store), ["hub-docs"])
-        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached })
+        assertOnlyExactAttaches(store, expected: ["hub-docs": "aaaa1111"])
     }
 
     // MARK: 4. The host a hub row exports

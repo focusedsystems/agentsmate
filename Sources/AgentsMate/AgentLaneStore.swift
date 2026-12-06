@@ -2771,7 +2771,10 @@ public final class AgentLaneStore: ObservableObject {
             launchReattachPending = []
             return
         }
-        if presenceAnswered, let presence = statusFeed?.presence, !presence.isEmpty { apply(presence: presence) }
+        // A row that has just appeared is matched against what the presence sources last listed, so a session that
+        // was already running is attached now and not let go as unlisted.
+        let fed = statusFeed?.presence ?? []
+        if presenceAnswered, case let presence = fed.isEmpty ? (lastPresence ?? []) : fed, !presence.isEmpty { apply(presence: presence) }
         for id in launchReattachPending.sorted() {
             guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
                   !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded,
@@ -5054,7 +5057,10 @@ public final class AgentLaneStore: ObservableObject {
     /// How many running rows share the "nothing attached" warning when it holds for all of them; 0 when it does not.
     @Published public private(set) var orphanSummaryCount = 0
 
+    private var lastPresence: [LanePresence]?
+
     func apply(presence: [LanePresence]) {
+        lastPresence = presence
         for session in sessions.values {
             let match = statusMatch(for: session)
             var found = presence.locate(for: session.lane, match: match)
