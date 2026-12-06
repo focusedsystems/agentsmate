@@ -47,8 +47,8 @@ whether it runs here or on another Mac. A rename made on the row reaches a
 session running (not stopped) in the daemon even when the row is not open
 here or the agent is mid-turn: the app attaches the session in a
 pseudo-terminal of its own, types the command, waits for Claude to confirm,
-and detaches. A stopped session is never started for it; the rename waits,
-and is kept across restarts.
+and detaches. A stopped session is never started for it; the rename stays queued
+and is applied as soon as the session next runs, and is kept across restarts.
 
 ### Could it replace tmux for Claude lanes?
 
@@ -73,6 +73,33 @@ What keeps tmux the default for now:
 
 Switching an app is one change: register `ClaudeBackgroundLaneBackend` and set
 its Claude lanes' `backendID` to it.
+
+## A Codex conversation open somewhere else
+
+Codex keeps `thread-writer-locks/<conversation id>.lock` open for as long as a process has the conversation. A
+second Codex that asks for it shows "This conversation is open in another app" and waits for R. A tmux client never
+holds that lock; the holder is always the process with the lock file open, read with `lsof`, `ps` and
+`tmux list-panes` (`CodexHolders`), and the lane's own Codex is what shows the lock screen (`CodexLockScreen`).
+
+While a Codex lane shows that screen, its bar offers **Take Over Here** as the primary button, and the lane's menu
+and the Agent menu list it too, on ⌃⌘H (rebindable under Keyboard Shortcuts). One click is the whole confirmation,
+so no dialog follows. The lock screen does not name its conversation, so the click acts only on the one the
+lane's own Codex was started with (`codex resume <id>`); a status record may agree with it but never replaces it,
+and a lane whose Codex was not started that way, or already holds a conversation, gets a message instead.
+
+What the click does depends on the one process that has that exact conversation open:
+
+| Holder | What happens |
+| --- | --- |
+| Nothing (the lock was released) | The conversation is resumed in this lane. |
+| A Codex in another tmux session | That session's other clients are detached (`tmux detach-client -s =<session>`, not done for a pane several grouped sessions share), then this row shows the session. Undo is offered. |
+| One idle Codex in a terminal that has only this conversation open | That process, matched by process id, start time and command line, is sent a normal terminate signal. Once its lock is released the conversation is resumed here. |
+| Anything else: an app, an app server, a busy Codex, several processes, one process with several conversations open, a process that cannot be read, another Mac | A plain message; nothing is changed. |
+
+A Codex counts as idle when it has written nothing to its log for two minutes, runs no tool of its own, and its
+agent does not report a turn in progress. The click never ends a tmux session, never ends or changes the
+conversation, never touches a process it cannot tie to that conversation, and never escalates past the terminate
+signal. Bring Session Here… stays beside it for choosing a conversation by hand.
 
 ## Stopping lanes and orphans
 

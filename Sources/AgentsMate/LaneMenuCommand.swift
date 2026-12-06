@@ -10,7 +10,7 @@ import AppKit
 /// ``LaneMenuPlan`` never lists them, ``detach`` does nothing, and Open Past
 /// Session… now lives in the New Session menus.
 public enum LaneMenuCommand: String, CaseIterable, Sendable {
-    case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, switchToClaude, switchToCodex, detach, message, markRead
+    case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, takeOverHere, switchToClaude, switchToCodex, detach, message, markRead
     case changeIcon, rename, automaticName, pin
     case close, stop
     case copyBranch, copyPath, copySummary, copyLastPrompt, showInFinder, copySessionName
@@ -26,6 +26,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .resumeHere: "Resume Here (Stop Background)"
         case .resumeSession: "Open Past Session…"
         case .bringSessionHere: "Bring Session Here…"
+        case .takeOverHere: "Take Over Here"
         // Both sit at the top of the Switch Agent submenu.
         case .switchToClaude: "Claude"
         case .switchToCodex: "Codex"
@@ -58,6 +59,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .switchToClaude: .reopenClaudeRemote
         case .switchToCodex: .reopenCodexRemote
         case .message: .messageAgent
+        case .takeOverHere: .takeOverHere
         case .close: .closeKeepRunning
         default: nil
         }
@@ -74,6 +76,8 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .resumeHere: "Stop the background session, then continue its conversation in this pane"
         case .resumeSession: "Choose a conversation from this lane's folder: a running one is attached, a stopped one resumes in a new row"
         case .bringSessionHere: "This conversation is open in another app. Find who has it and move it into this row, without stopping anything unasked"
+        case .takeOverHere:
+            "This conversation is open in another app or terminal. Make it usable here: a terminal's tmux clients are detached, or that one idle Codex is asked to exit. Nothing else is touched, and if the holder is not certain nothing is done."
         case .switchToClaude, .switchToCodex:
             "Run this lane on the other agent. The session it was on keeps running."
         case .reattach:
@@ -135,6 +139,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var canResumeSession = false
     /// A Codex lane is on the lock screen: its conversation is open elsewhere.
     public var canBringSession = false
+    /// The same lock screen, where Take Over Here acts on the one conversation the lane was started with.
+    public var canTakeOver = false
     /// The lane's session outlives its terminal, so closing it leaves it running.
     public var keepsRunningWhenDetached = true
     public var hasReopenChoices = false
@@ -170,6 +176,7 @@ public enum LaneMenuPlan {
         // A found session open here has nothing to reattach.
         if !s.isDetached { items.append(.command(.reattach)) }
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
+        if s.canTakeOver { items.append(.command(.takeOverHere)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.divider)
 
@@ -212,6 +219,7 @@ public enum LaneMenuPlan {
     private static func detachedItems(_ s: LaneMenuState) -> [LaneMenuItem] {
         var items: [LaneMenuItem] = [.command(.reattach)]
         if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
+        if s.canTakeOver { items.append(.command(.takeOverHere)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.submenu(.adopt))
         if s.canMerge { items.append(.submenu(.mergeInto)) }
@@ -251,6 +259,7 @@ extension AgentLaneStore {
         state.canResume = canResumeBackground(lane.id)
         state.canResumeSession = canResumeSession(lane.id)
         state.canBringSession = canBringSession(lane.id)
+        state.canTakeOver = canTakeOver(lane.id)
         state.keepsRunningWhenDetached = session.backend.keepsRunningWhenDetached
         state.hasReopenChoices = !configuration.reopenChoices.isEmpty
         state.hasRunOnHosts = !runOnHosts(for: lane.id).isEmpty
@@ -283,6 +292,7 @@ extension AgentLaneStore {
         case .resumeHere: return isBackgroundLive(id)
         case .resumeSession: return canResumeSession(id)
         case .bringSessionHere: return canBringSession(id)
+        case .takeOverHere: return canTakeOver(id)
         case .switchToClaude: return canSwitch(id, to: .claude)
         case .switchToCodex: return canSwitch(id, to: .codex)
         // Retired: no menu lists it, and an old binding must find it off.
@@ -304,6 +314,7 @@ extension AgentLaneStore {
         case .resumeHere: resumeBackground(lane.id, stoppingBackground: true)
         case .resumeSession: chooseSessionToResume(in: lane.id)
         case .bringSessionHere: startBringSession(lane.id)
+        case .takeOverHere: takeOverHere(lane.id)
         case .switchToClaude: switchAgent(lane.id, to: .claude)
         case .switchToCodex: switchAgent(lane.id, to: .codex)
         // Retired: a saved or custom binding to it does nothing.
