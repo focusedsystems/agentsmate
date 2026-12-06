@@ -2038,6 +2038,7 @@ public final class AgentLaneStore: ObservableObject {
         // the rows then own them before the found rows are matched.
         apply(statusFeed?.records ?? [])
         reconcileDetached()
+        reattachOpenLanes()
         retireLiveHints()
         if reconsiderSoleLaneAfterSweep {
             reconsiderSoleLaneAfterSweep = false
@@ -2785,7 +2786,7 @@ public final class AgentLaneStore: ObservableObject {
     func reattachOpenLanes() {
         queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
-        if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil {
+        if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil, discovered.isEmpty {
             launchReattachPending = []
             return
         }
@@ -2807,6 +2808,14 @@ public final class AgentLaneStore: ObservableObject {
                 } else if let host = hubFoundHost(of: id), hostIsSettled(host) {
                     launchReattachPending.remove(id)
                 }
+                continue
+            }
+            // A found row for a tmux session this Mac's own sweep just listed as running: attached by that exact name.
+            if detachedIDs.contains(id), session.backend.keepsRunningWhenDetached,
+               let found = discovered.first(where: { DetachedSessions.laneID($0) == id }),
+               found.session.host == nil, found.session.kind == TmuxLaneSessions.kind,
+               let attach = session.backend.attachLaunch(for: session.lane, sessionName: found.session.name, shell: AgentLaneSession.loginShell) {
+                reattachQuietly(id, with: attach)
                 continue
             }
             if session.backend.keepsRunningWhenDetached, let name = session.presenceName,

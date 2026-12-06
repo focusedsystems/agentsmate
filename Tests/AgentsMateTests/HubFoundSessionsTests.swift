@@ -174,4 +174,22 @@ final class HubFoundSessionsTests: XCTestCase {
         XCTAssertTrue(store.detachedIDs.isEmpty, "the hub lists what its own backends find")
         XCTAssertTrue(store.hubFound.isEmpty)
     }
+
+    func testTheHubAttachesItsOwnFoundTmuxSessionByExactNameAndStartsNothing() throws {
+        let store = makeStore(me: "hub-mac")
+        probed(store)
+        store.received(found: [.init(backendID: "t", session: DiscoveredSession(kind: TmuxLaneSessions.kind, name: "lane-two"))])
+        let row = try XCTUnwrap(store.lanes.first { $0.title == "lane-two" })
+        XCTAssertEqual(attaches.count, 1, "attached once")
+        let line = try XCTUnwrap(attaches.first?.line)
+        XCTAssertTrue(line.contains("attach-session") && line.contains("lane-two"), line)
+        for word in ["new-session", "--bg", "--resume", "kill-", "respawn", "send-keys", "ssh"] {
+            XCTAssertFalse(line.contains(word), word)
+        }
+        XCTAssertEqual(store.sessions[row.id]?.isStarted, true)
+        store.received(found: [.init(backendID: "t", session: DiscoveredSession(kind: TmuxLaneSessions.kind, name: "lane-two"))])
+        XCTAssertEqual(attaches.count, 1, "the next sweep attaches nothing again")
+        store.close(row.id, origin: .person)
+        XCTAssertEqual(attaches.count, 1, "closing only lets go of the row; it starts, stops and kills nothing")
+    }
 }
