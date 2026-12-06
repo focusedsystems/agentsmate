@@ -229,4 +229,50 @@ final class LaunchReattachTests: XCTestCase {
         let line = try XCTUnwrap(starts["late"]??.arguments.last)
         XCTAssertTrue(line.contains("attach-session") && line.contains("cx-late"), line)
     }
+    /// An app whose backend names its sessions after the folder and gives no variant status name matches a row to its
+    /// status by folder, so the row holds no session name; the exact derived name still attaches, and a session that
+    /// only shares the folder does not.
+    func testARowNamedByItsFolderAttachesTheSessionOfThatExactName() throws {
+        let folderBackend = CommandLaneBackend.tmuxLane(
+            id: "fx", displayName: "Fx", command: "fx-wrapper", statusAgent: "codex", variantFlag: "-n",
+            tmuxSessions: TmuxLaneSessions(prefixes: ["fx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "fx-")))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reattach-status-\(UUID().uuidString)")
+        let suite = "agentsmate-reattach-\(UUID().uuidString)"
+        var config = AgentLaneStore.Configuration(termProgram: "T")
+        config.sessionFileDirectory = nil
+        config.notifies = false
+        config.findsDetachedSessions = false
+        config.sharedLanes = nil
+        config.defaultsPrefix = "reattach.\(UUID().uuidString)."
+        let store = AgentLaneStore(configuration: config, backends: [folderBackend],
+                                   statusFeed: LaneStatusFeed(directory: LaneStatusDirectory(url: dir)),
+                                   defaults: UserDefaults(suiteName: suite)!)
+        cleanup.append {
+            store.detachAll()
+            UserDefaults().removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let folder = URL(fileURLWithPath: "/w/Alpha")
+        var second = AgentLane(id: "second", title: "Alpha 2", directory: folder, backendID: "fx")
+        second.variant = "4242"
+        store.sync(lanes: [AgentLane(id: "first", title: "Alpha", directory: folder, backendID: "fx"), second,
+                           AgentLane(id: "idle", title: "Beta", directory: URL(fileURLWithPath: "/w/Beta"), backendID: "fx")])
+        _ = store.restoreAtLaunch()
+        probe(store)
+        XCTAssertEqual(store.launchReattachPending, ["first", "second", "idle"])
+
+        store.presenceAnswered = true
+        store.apply(presence: [LanePresence(name: "fx-alpha", directory: "/w/Alpha", attachedClients: 0, hasAgent: true),
+                               LanePresence(name: "fx-alpha-4242", directory: "/w/Alpha", attachedClients: 0, hasAgent: true),
+                               LanePresence(name: "fx-other", directory: "/w/Beta", attachedClients: 0, hasAgent: true)])
+        store.reattachOpenLanes()
+
+        XCTAssertEqual(Set(starts.keys), ["first", "second"], "each by its own name; a session of another name in the folder is not the row's")
+        XCTAssertTrue(try XCTUnwrap(starts["first"]??.arguments.last).contains("fx-alpha"))
+        let line = try XCTUnwrap(starts["second"]??.arguments.last)
+        XCTAssertTrue(line.contains("attach-session") && line.contains("fx-alpha-4242"), line)
+        XCTAssertFalse(line.contains("||"), "no fallback that starts a session")
+        XCTAssertNil(starts["idle"])
+        XCTAssertTrue(store.launchReattachPending.isEmpty)
+    }
 }
