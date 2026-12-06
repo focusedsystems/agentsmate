@@ -346,6 +346,23 @@ open class AgentTerminalView: LocalProcessTerminalView {
         guard let process else { return }
         if process.running { process.terminate() }
         Self.keepAlive(process, turns: 2)
+        if let held = heldChildMonitor { heldChildMonitor = nil; Self.keepAlive(held, turns: 2) }
+    }
+
+    /// SwiftTerm's `LocalProcess` stops its child-exit source from two queues
+    /// at once: the read queue does it when the terminal reaches end of file,
+    /// and the main queue does it from the source's own exit handler. Both
+    /// read and clear the same property without a lock, and a child that exits
+    /// right after closing its terminal makes them overlap, so one retains the
+    /// source while the other releases it: "Resurrection of an object", signal
+    /// 5. A reference held here keeps the source alive through that overlap.
+    /// The property is internal to SwiftTerm, so it is found by name; if a
+    /// SwiftTerm release renames it nothing is held and behaviour is as before.
+    nonisolated(unsafe) private var heldChildMonitor: DispatchSourceProcess?
+
+    /// The child-exit source of a SwiftTerm process, or nil if it has none.
+    nonisolated static func childMonitor(of process: LocalProcess) -> DispatchSourceProcess? {
+        Mirror(reflecting: process).children.first { $0.label == "childMonitor" }?.value as? DispatchSourceProcess
     }
 
     /// Called once, on the main queue, when the terminal's child has exited
@@ -364,6 +381,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
                                     execName: String? = nil, currentDirectory: String? = nil) {
         startProcess(executable: executable, args: args, environment: environment, execName: execName,
                      currentDirectory: currentDirectory)
+        if let process { heldChildMonitor = Self.childMonitor(of: process) }
         watchChild()
     }
 
@@ -420,7 +438,12 @@ open class AgentTerminalView: LocalProcessTerminalView {
     deinit {
         childWatch?.cancel()
         if watchedPid > 0, waitpid(watchedPid, nil, WNOHANG) == 0 { kill(watchedPid, SIGHUP); kill(watchedPid, SIGTERM) }
-        if let process, process.running { process.terminate() }
+        if let process {
+            if process.running { process.terminate() }
+            // The process can outlive this view with exit events still queued, so it is released after them.
+            nonisolated(unsafe) let kept: [AnyObject] = [process] + (heldChildMonitor.map { [$0] } ?? [])
+            DispatchQueue.main.async { DispatchQueue.main.async { withExtendedLifetime(kept) {} } }
+        }
     }
 
     public func removeInputHandling() {
