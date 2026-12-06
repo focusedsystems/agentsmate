@@ -39,7 +39,9 @@ final class ListedSessionTests: XCTestCase {
         let session = try XCTUnwrap(store.sessions["compass"])
         XCTAssertEqual(session.record?.event, "Stop", "the hook's question is what the row reads")
         XCTAssertTrue(session.isAlive, "the daemon still lists the session, so it is running")
-        XCTAssertEqual(store.displayedExport().rows.map(\.laneID), ["compass"], "so Open keeps its row")
+        XCTAssertTrue(store.displayedExport().rows.isEmpty, "running with nothing attached is not active, so Open does not list it")
+        session.markStartedForTests()
+        XCTAssertEqual(store.displayedExport().rows.map(\.laneID), ["compass"], "attached, so Open keeps its row")
         store.detachAll()
     }
 

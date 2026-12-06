@@ -8,8 +8,21 @@ final class ClaudeAttachGuardTests: XCTestCase {
         return lane
     }
 
+    /// A backend whose list of Claude's sessions is an empty file of its own, so what this Mac's real list says about
+    /// a session (stopped, say) never changes the line under test.
+    private func backend() -> ClaudeBackgroundLaneBackend {
+        var backend = ClaudeBackgroundLaneBackend(id: "bg")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("guard-list-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        backend.agentsListCache = folder.appendingPathComponent("agents.json")
+        backend.startedIDDirectory = folder.appendingPathComponent("started", isDirectory: true)
+        backend.jobsFolder = nil
+        return backend
+    }
+
     func testAnAttachRunsUnderTheGuardByDefaultForEveryApp() {
-        let backend = ClaudeBackgroundLaneBackend(id: "bg")
+        let backend = backend()
         XCTAssertTrue(backend.keepsToOwnSession)
         let line = backend.launch(for: lane(), shell: "/bin/zsh").arguments.last ?? ""
         XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
@@ -17,7 +30,7 @@ final class ClaudeAttachGuardTests: XCTestCase {
     }
 
     func testAnAppCanTurnTheGuardOff() {
-        var backend = ClaudeBackgroundLaneBackend(id: "bg")
+        var backend = backend()
         backend.keepsToOwnSession = false
         XCTAssertEqual(backend.launch(for: lane(), shell: "/bin/zsh").arguments.last, "exec claude attach '7c4cc4bb'")
     }

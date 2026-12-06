@@ -31,7 +31,11 @@ final class SharedFoundHideTests: XCTestCase {
                                                   sharedLanes: settings,
                                                   hostSessions: HostSessionsConfiguration(ssh: "/usr/bin/false", hosts: registry))
         let defaults = UserDefaults(suiteName: "agentsmate-hide-\(UUID().uuidString)")!
-        return (AgentLaneStore(configuration: config, backends: [tmux], statusFeed: nil, defaults: defaults), defaults)
+        let store = AgentLaneStore(configuration: config, backends: [tmux], statusFeed: nil, defaults: defaults)
+        store.sessionStartProbeForTests = { [unowned self, unowned store] _, launch in
+            self.launched[ObjectIdentifier(store), default: []].append(launch?.arguments.joined(separator: " ") ?? "<backend's own>")
+        }
+        return (store, defaults)
     }
 
     private func sync(_ store: AgentLaneStore) {
@@ -48,9 +52,17 @@ final class SharedFoundHideTests: XCTestCase {
         }
     }
 
+    /// Every attach a store made by itself, as the launch it was started with.
+    private var launched: [ObjectIdentifier: [String]] = [:]
+
+    /// A listed session attaches by itself, by its exact name and nothing else: nothing is started, resumed, created or claimed.
     private func nothingStarted(_ store: AgentLaneStore, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isStarted && !$0.isAttached }, "nothing was opened, attached or started",
-                      file: file, line: line)
+        let lines = launched[ObjectIdentifier(store)] ?? []
+        XCTAssertTrue(lines.allSatisfy { $0.contains("attach-session") && $0.contains("lane-two") }, "\(lines)", file: file, line: line)
+        for word in ["new-session", "--bg", "--resume", "--continue", "kill-", "respawn", "send-keys"] {
+            XCTAssertFalse(lines.joined().contains(word), word, file: file, line: line)
+        }
+        XCTAssertLessThanOrEqual(lines.count, 2, "a row is attached once, and again only after it was shown again", file: file, line: line)
     }
 
     func testHidingAFoundRowHidesItOnTheOtherMacWithoutTouchingTheSession() throws {
