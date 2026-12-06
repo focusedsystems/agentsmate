@@ -32,6 +32,36 @@ final class TerminalExitRaceTests: XCTestCase {
         settle(0.5)
     }
 
+    /// A child's exit is seen twice by SwiftTerm: as end of file on a
+    /// background queue and as a process event on the main queue. Both stop
+    /// the same process object, so a view kept alive while many children
+    /// exit must not trap inside it.
+    func testManyChildrenExitingUnderLiveViews() {
+        var views: [AgentTerminalView] = []
+        for _ in 0..<150 {
+            let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+            view.startWatchedProcess(executable: "/bin/sh", args: ["-c", "exit 0"], environment: ["TERM=xterm-256color"])
+            views.append(view)
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while views.contains(where: { $0.process.running }), Date() < deadline {
+            settle(0.05)
+        }
+        XCTAssertFalse(views.contains { $0.process.running })
+        for view in views { view.shutDown() }
+        settle(0.3)
+    }
+
+    /// The guard against SwiftTerm's own race needs its exit source to be
+    /// found; if a SwiftTerm release renames it, this fails instead of the
+    /// guard quietly doing nothing.
+    func testTheChildExitSourceOfSwiftTermIsFound() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        view.startProcess(executable: "/bin/sh", args: ["-c", "sleep 5"], environment: ["TERM=xterm-256color"])
+        XCTAssertNotNil(AgentTerminalView.childMonitor(of: view.process))
+        view.shutDown()
+    }
+
     func testShutDownTwiceAndAfterExit() {
         let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
         view.startProcess(executable: "/bin/sh", args: ["-c", "exit 0"], environment: ["TERM=xterm-256color"])

@@ -84,6 +84,8 @@ jobs:
           # The checker also requires every result file to be newer than the marker made here.
           RESULTS="$(mktemp -d "$RUNNER_TEMP/results.XXXXXX")"
           touch "$RESULTS/started"
+          # Crash reports are collected from this marker onward, so only this run's crashes are kept.
+          touch "$RESULTS/crash-marker"
           sleep 1
           echo "RESULTS=$RESULTS" >> "$GITHUB_ENV"
 
@@ -134,3 +136,29 @@ jobs:
           grep -E 'TmuxHubProbeTests' .github/scripts/required-tmux-tests.txt > "$RESULTS/probe-required.txt"
           python3 .github/scripts/check_attach_tests.py "$RESULTS/probe-test.log" \
             --required "$RESULTS/probe-required.txt" --exit-file "$RESULTS/probe-test.exit" --bundles 1 --minimum 2 --labels TmuxHubProbeTests --no-facts --after "$RESULTS/started"
+
+      - name: Keep the crash reports of this run, and print where each one faulted
+        if: ${{ failure() }}
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          # A test run that dies on a signal leaves its report in DiagnosticReports, which is gone with the runner's job.
+          mkdir -p "$RESULTS/crash-reports"
+          for dir in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            [ -d "$dir" ] || continue
+            find "$dir" -maxdepth 2 \( -name 'xctest*' -o -name '*.ips' \) -newer "$RESULTS/crash-marker" -exec cp {} "$RESULTS/crash-reports/" \;
+          done
+          ls -l "$RESULTS/crash-reports"
+          python3 .github/scripts/crash_frames.py "$RESULTS"/crash-reports/*.ips || true
+          exit 0
+
+      - name: Upload the crash reports and test logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RESULTS }}/crash-reports
+            ${{ env.RESULTS }}/*.log
+          if-no-files-found: ignore
+          retention-days: 14

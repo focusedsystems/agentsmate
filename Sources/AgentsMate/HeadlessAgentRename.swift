@@ -19,6 +19,8 @@ final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "agentsmate.headless-rename")
     private var process: LocalProcess?
+    /// Keeps SwiftTerm's child-exit source alive through its own race (see `AgentTerminalView.heldChildMonitor`).
+    private var heldChildMonitor: DispatchSourceProcess?
     private var output = ""
     private var stage = Stage.starting
     private var continuation: CheckedContinuation<Bool, Never>?
@@ -61,6 +63,7 @@ final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
                 process.startProcess(executable: launch.executable, args: launch.arguments,
                                      environment: env.map { "\($0.key)=\($0.value)" }, execName: nil,
                                      currentDirectory: launch.directory)
+                self.heldChildMonitor = AgentTerminalView.childMonitor(of: process)
                 self.queue.asyncAfter(deadline: .now() + timing.ready) { [weak self] in
                     guard let self, self.stage == .starting else { return }
                     // The prompt never showed: an unreadable screen is not typed into.
