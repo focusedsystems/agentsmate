@@ -59,4 +59,34 @@ public enum SessionTitle {
         }
         return names
     }
+
+    /// Whether `id` looks like a Codex thread id: a UUID, which is all that is ever written to the name index.
+    public static func isThreadID(_ id: String) -> Bool { UUID(uuidString: id) != nil }
+
+    /// Name a Codex thread the way Codex itself does: one more line in its name index, the last line for a thread being
+    /// its current name. Nothing is typed into any terminal. Only a thread id given exactly, and only an index that
+    /// already exists, so nothing is created and no other thread's line is touched. True when the line was written.
+    @discardableResult
+    public static func renameCodexThread(id: String, to name: String, index: URL = codexIndex(), now: Date = Date()) -> Bool {
+        let clean = String(String.UnicodeScalarView(name.unicodeScalars.map {
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : $0
+        })).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard isThreadID(id), !clean.isEmpty, FileManager.default.fileExists(atPath: index.path) else { return false }
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let object: [String: String] = ["id": id.lowercased(), "thread_name": String(clean.prefix(200)),
+                                        "updated_at": stamp.string(from: now)]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let handle = try? FileHandle(forUpdating: index) else { return false }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd() else { return false }
+        // A last line with no newline would swallow ours.
+        var prefix = Data()
+        if end > 0, (try? handle.seek(toOffset: end - 1)) != nil, let last = try? handle.read(upToCount: 1), last.first != 0x0A {
+            prefix = Data([0x0A])
+        }
+        _ = try? handle.seekToEnd()
+        do { try handle.write(contentsOf: prefix + data + Data([0x0A])) } catch { return false }
+        return true
+    }
 }
