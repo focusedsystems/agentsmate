@@ -71,6 +71,18 @@ public final class AgentLaneStore: ObservableObject {
         /// The name the main folder goes by in that menu item; the folder's
         /// own name when nil.
         public var mainFolderName: String?
+        /// Whether the New Session menus offer Claude, Codex and Terminal (zsh) in this app even when it
+        /// registered no backend for one: choosing it registers a standard backend (Claude as a background
+        /// session, Codex and the terminal run directly). An agent whose program is not installed shows
+        /// disabled, never hidden. On by default; off, an item shows only where the app registered a backend.
+        public var offersAllAgentsEverywhere = true
+        /// A command that starts Codex in a persistent tmux session, for the Codex backend the menu registers
+        /// when the app has none. It follows the lane wrapper contract: it takes the lane's folder as its
+        /// argument and `-n <variant>` for a second session in that folder. Nil, the default, runs Codex
+        /// directly. The package names no wrapper of its own.
+        public var codexTmuxCommand: String?
+        /// What that wrapper puts before the tmux session names it keeps for a folder.
+        public var codexTmuxSessionPrefix = "codex-"
 
         /// `~/Library/Caches/<bundle id>/agent-summaries.json`, or the process
         /// name in place of the bundle id when there is none.
@@ -5463,6 +5475,9 @@ public struct AgentsModeKeys: Sendable {
     /// value (`claudeRemote`, `codexRemote`, `claudeDirect`, `codexDirect`);
     /// absent follows the app's default.
     public var newSessionAgent: String { prefix + "newSessionAgent" }
+    /// How a new Claude or Codex session is hosted, as a ``LaneHosting`` raw
+    /// value; absent is automatic.
+    public var newSessionHosting: String { prefix + "newSessionHosting" }
     /// Whether a new session starts on the other agent when the chosen one
     /// is near its usage limit. On when absent.
     public var switchesAgentNearLimit: String { prefix + "switchesAgentNearLimit" }

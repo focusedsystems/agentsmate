@@ -313,7 +313,7 @@ public struct CommandLaneBackend: LaneBackend {
     }
 
     /// The person's login shell.
-    public static let shell = CommandLaneBackend(id: "shell", displayName: "Shell", command: "")
+    public static let shell = CommandLaneBackend(id: "shell", displayName: "Terminal (zsh)", command: "")
 
     public func remoteHost(for lane: AgentLane) -> String? {
         tmuxSessions?.validHost

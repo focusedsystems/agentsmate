@@ -102,7 +102,7 @@ final class LaneBadgeTests: XCTestCase {
                        "Claude · background · Running on hub-mac")
         XCTAssertEqual(LaneBadges(hostKind: .remote, hostName: "hub-mac", runKind: .bg, agent: "claude", hostBasis: .configured).summary,
                        "Claude · background · Set to run on hub-mac")
-        XCTAssertEqual(LaneBadges(hostKind: .local, runKind: .terminal).summary, "Shell · terminal")
+        XCTAssertEqual(LaneBadges(hostKind: .local, runKind: .terminal).summary, "Terminal (zsh) · terminal")
         XCTAssertEqual(LaneBadges(hostKind: .unknown, runKind: .tmux, agent: "codex").summary, "Codex · tmux")
         XCTAssertEqual(LaneBadges(hostKind: .local, runKind: .tmux, agent: "codex").agentName, "Codex")
         XCTAssertEqual(LaneBadges(hostKind: .local, runKind: .tmux, agent: "gemini").agentName, "Gemini")
