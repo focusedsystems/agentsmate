@@ -341,10 +341,75 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// never hit.
     public func shutDown() {
         processDelegate = nil
+        onChildExit = nil
+        signalWatchedChild()
         guard let process else { return }
         if process.running { process.terminate() }
         Self.keepAlive(process, turns: 2)
     }
+
+    /// Called once, on the main queue, when the terminal's child has exited
+    /// and been reaped, whichever way it ended.
+    var onChildExit: (() -> Void)?
+    private var childWatch: DispatchSourceProcess?
+    private var watchedPid: pid_t = 0
+
+    /// Starts the child and watches it until it exits. SwiftTerm stops
+    /// watching its child once the terminal reads end of file, which happens
+    /// when the child closes the terminal before it exits. A child that then
+    /// exits, by a signal or otherwise, would stay a zombie nobody reaps, and
+    /// the pane would never learn it ended. This watch is the app's own: it
+    /// reaps the child when it exits and calls ``onChildExit``.
+    public func startWatchedProcess(executable: String, args: [String] = [], environment: [String]? = nil,
+                                    execName: String? = nil, currentDirectory: String? = nil) {
+        startProcess(executable: executable, args: args, environment: environment, execName: execName,
+                     currentDirectory: currentDirectory)
+        watchChild()
+    }
+
+    private func watchChild() {
+        childWatch?.cancel()
+        childWatch = nil
+        guard let process, process.shellPid > 0 else { return }
+        let pid = process.shellPid
+        watchedPid = pid
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reapWatchedChild() } }
+        childWatch = source
+        source.activate()
+        // A child that exited before the watch began gets no exit event.
+        reapWatchedChild()
+    }
+
+    /// Reaps the watched child if it has exited. Until it is reaped its pid
+    /// cannot be reused, so the pid always names this child.
+    private func reapWatchedChild() {
+        let pid = watchedPid
+        guard pid > 0 else { return }
+        var status: Int32 = 0
+        let result = waitpid(pid, &status, WNOHANG)
+        // 0: still running. ECHILD: SwiftTerm reaped it first.
+        guard result == pid || (result == -1 && errno == ECHILD) else { return }
+        watchedPid = 0
+        childWatch?.cancel()
+        childWatch = nil
+        let done = onChildExit
+        onChildExit = nil
+        done?()
+    }
+
+    /// Ends a watched child that is still running, even after SwiftTerm has
+    /// stopped counting it as running. It stays watched and is reaped when it
+    /// exits.
+    private func signalWatchedChild() {
+        let pid = watchedPid
+        guard pid > 0, waitpid(pid, nil, WNOHANG) == 0 else { reapWatchedChild(); return }
+        kill(pid, SIGHUP)
+        kill(pid, SIGTERM)
+    }
+
+    /// Whether the watched child has exited and been reaped, or none was watched.
+    var childReaped: Bool { watchedPid == 0 }
 
     private static func keepAlive(_ object: AnyObject, turns: Int) {
         DispatchQueue.main.async {
@@ -353,6 +418,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
     }
 
     deinit {
+        childWatch?.cancel()
+        if watchedPid > 0, waitpid(watchedPid, nil, WNOHANG) == 0 { kill(watchedPid, SIGHUP); kill(watchedPid, SIGTERM) }
         if let process, process.running { process.terminate() }
     }
 

@@ -154,6 +154,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
 
     /// The lane's session runs with no terminal attached anywhere.
     @Published public private(set) var isOrphan = false
+    /// Every running row has nothing attached, so the sidebar says it once at the top and the row carries no mark.
+    @Published public private(set) var orphanSummarised = false
+    func update(orphanSummarised summarised: Bool) { if summarised != orphanSummarised { orphanSummarised = summarised } }
+    /// Whether the row draws the "running, nothing attached" mark.
+    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised }
     /// A presence source lists the lane's session as running.
     @Published public private(set) var isPresent = false
     /// The presence source found the session by its tmux name, so it is
@@ -280,7 +285,24 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     public var programIsForeground: Bool {
         guard isAttached, let process = view.process, process.childfd >= 0 else { return false }
         let group = tcgetpgrp(process.childfd)
-        return group > 0 && group != process.shellPid
+        guard group > 0 else { return false }
+        // A launch line that ends in `exec <agent>` makes the agent the
+        // terminal's own process, so the front group is the child's own. That
+        // counts only when the child is a known agent; anything else in that
+        // place (a shell, a relay, an editor) counts as no program.
+        return group != process.shellPid || Self.isAgent(pid: process.shellPid)
+    }
+
+    /// Whether `pid` runs a known agent, read from its executable's name. A
+    /// name that cannot be read is not one, so nothing is typed.
+    nonisolated static func isAgent(pid: pid_t) -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+        return isAgent(executable: String(cString: buffer))
+    }
+
+    nonisolated static func isAgent(executable path: String) -> Bool {
+        ["claude", "codex"].contains((path as NSString).lastPathComponent)
     }
 
     /// Type `text` into the lane's program as a paste. With `submit`, Return
@@ -688,9 +710,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         // environment the process really gets, saved with this generation.
         view.pasteConfiguration = PasteTargets.resolve(route: launch.route, environment: env, command: launch.command,
                                                        state: AgentHosts.state(), generation: generation)
-        view.startProcess(executable: launch.executable, args: launch.arguments,
-                          environment: env.map { "\($0.key)=\($0.value)" },
-                          execName: nil, currentDirectory: launch.directory)
+        let ended = ObjectIdentifier(view)
+        view.onChildExit = { [weak self] in self?.processEnded(ofView: ended) }
+        view.startWatchedProcess(executable: launch.executable, args: launch.arguments,
+                                 environment: env.map { "\($0.key)=\($0.value)" },
+                                 execName: nil, currentDirectory: launch.directory)
     }
 
     /// What tells the lane wrappers which host to run a lane on: nothing
@@ -701,11 +725,17 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
     }
 
     /// An app started from inside another terminal or agent inherits its
-    /// identity; a lane must not believe it is that pane.
+    /// identity; a lane must not believe it is that pane. That includes the
+    /// lane wrappers' own switches: an app opened by a script that runs the
+    /// wrappers detached (`CLAUDE_BG_LANE_MODE=detached`) would otherwise
+    /// make every lane print its id and exit instead of attaching. What a
+    /// lane needs is set again after this, from the lane and the app.
     nonisolated static func scrubbed(_ environment: [String: String]) -> [String: String] {
         var env = environment
         for key in env.keys where key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE_CODE_")
-            || ["TMUX", "TMUX_PANE", "CLAUDECODE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_LANE_KEY"].contains(key) {
+            || key.hasPrefix("CLAUDE_BG_LANE_") || key.hasPrefix("AGENTSMATE_LANE")
+            || ["TMUX", "TMUX_PANE", "CLAUDECODE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_LANE_KEY",
+                "CLAUDE_JOB_DIR"].contains(key) {
             env.removeValue(forKey: key)
         }
         return env
