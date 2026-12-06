@@ -126,15 +126,15 @@ final class BoardModel: ObservableObject {
     func attachCommand(_ card: AgentBoard.Card) -> String? {
         let attach: String
         if card.backend == "claude-bg", let id = card.sessionID, AgentSessionStop.isValidClaudeID(id) {
-            attach = "claude attach " + ShellWords.quote(id)
+            attach = ClaudeAttachGuard.line(claude: "claude", id: ShellWords.quote(id))
         } else if card.backend == "tmux", let name = card.sessionName, AgentSessionStop.isValidTmuxName(name) {
-            attach = "tmux attach-session -t " + ShellWords.quote("=" + name)
+            attach = "exec tmux attach-session -t " + ShellWords.quote("=" + name)
         } else {
             return nil
         }
-        if isLocal(card.host) { return "exec /bin/zsh -lc " + ShellWords.quote("exec " + attach) }
+        if isLocal(card.host) { return "exec /bin/zsh -lc " + ShellWords.quote(attach) }
         guard AgentSessionStop.isValidHost(card.host) else { return nil }
-        let remote = "/bin/zsh -lc " + ShellWords.quote("exec " + attach)
+        let remote = "/bin/zsh -lc " + ShellWords.quote(attach)
         return "exec /usr/bin/ssh -t -- " + ShellWords.quote(card.host) + " " + ShellWords.quote(remote)
     }
 

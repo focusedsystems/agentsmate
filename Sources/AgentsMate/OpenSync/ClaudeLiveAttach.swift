@@ -116,7 +116,7 @@ public enum ClaudeLiveAttach {
         guard let pid = e.pid, pid > 1, e.processMatches else { return click("No running process was found for the session.") }
         if let want = expected.sessionID, e.sessionID != want { return click("The session's conversation is not the one this lane had.") }
         if let started = expected.startedAt, e.startedAt != started { return click("The session was started again since this lane last had it.") }
-        let line = "exec " + OpenLaneShell.quote(claude) + " attach " + OpenLaneShell.quote(expected.id)
+        let line = ClaudeAttachGuard.line(claude: OpenLaneShell.quote(claude), id: OpenLaneShell.quote(expected.id))
         func checked(_ text: String) -> Plan { OpenLaneShell.isPrintableASCII(text) ? .attach(line: text) : click("The line holds a character outside the allowed set.") }
         if AttachOnly.isThisMac(expected.host, thisMac, registryNames: registryNames) { return checked(line) }
         // The machine's own record must name the alias, as on the tmux path.

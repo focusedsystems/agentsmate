@@ -492,18 +492,18 @@ enum HostSessions {
         switch target {
         case .claude(let id, let on):
             guard isValidAgentID(id) else { return nil }
-            attach = ShellQuote.quote(config.claude) + " attach " + ShellQuote.quote(id)
+            attach = ClaudeAttachGuard.line(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id))
             host = on
         case .tmux(let name, let on):
             guard TmuxLaneSessions.isValidSessionName(name) else { return nil }
-            attach = ShellQuote.quote(config.tmux) + " attach-session -t " + ShellQuote.quote("=" + name)
+            attach = "exec " + ShellQuote.quote(config.tmux) + " attach-session -t " + ShellQuote.quote("=" + name)
             host = on
         }
         guard let host else {
-            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", "exec " + attach], directory: lane.path, route: .local(.exactAttach))
+            return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", attach], directory: lane.path, route: .local(.exactAttach))
         }
         guard AgentHosts.isValidName(host) else { return nil }
-        let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote("exec " + attach)
+        let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(attach)
         let line = "exec " + ShellQuote.quote(config.ssh) + " -t -o " + ShellQuote.quote("ConnectTimeout=\(config.connectTimeout)")
             + " -- " + ShellQuote.quote(host) + " " + ShellQuote.quote(remote)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
