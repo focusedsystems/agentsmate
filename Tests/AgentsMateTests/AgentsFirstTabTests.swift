@@ -117,11 +117,12 @@ final class NewSessionMenuTests: XCTestCase {
         return url
     }
 
-    private func store(mainFolder: URL?, name: String? = nil, extra: [any LaneBackend] = []) -> AgentLaneStore {
+    private func store(mainFolder: URL?, name: String? = nil, wrapper: String = "claude-wrapper",
+                       extra: [any LaneBackend] = []) -> AgentLaneStore {
         let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
                                                   sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
                                                   displayedExportFile: nil, mainFolder: mainFolder, mainFolderName: name)
-        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "claude-wrapper",
+        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: wrapper,
                                                  statusAgent: "claude", variantFlag: "-n",
                                                  tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
         return AgentLaneStore(configuration: config, backends: [claude, CommandLaneBackend.shell] + extra, statusFeed: nil,
@@ -136,8 +137,8 @@ final class NewSessionMenuTests: XCTestCase {
         let store = store(mainFolder: try folder(), name: "Home")
         let entries = store.newSessionMenuEntries()
         XCTAssertEqual(entries.first, .mainFolder(title: "Default Agent in Home"))
-        XCTAssertTrue(entries.contains(.backend(id: "app.claude", title: "Claude…")))
-        XCTAssertTrue(entries.contains(.backend(id: "shell", title: "Shell…")))
+        XCTAssertTrue(entries.contains(.agent(.claude, backendID: "app.claude")))
+        XCTAssertTrue(entries.contains(.terminal))
         XCTAssertFalse(hasMainFolder(store.newSessionMenuEntries(includingMainFolder: false)))
         store.detachAll()
     }
@@ -152,6 +153,139 @@ final class NewSessionMenuTests: XCTestCase {
     func testTheItemTakesTheFolderNameWithoutAGivenName() throws {
         let dir = try folder()
         XCTAssertEqual(store(mainFolder: dir).mainFolderItemTitle, "Default Agent in \(dir.lastPathComponent)")
+    }
+
+    private func dividers(_ entries: [NewSessionMenuEntry]) -> [Int] {
+        entries.indices.dropFirst().filter { NewSessionMenuItems.divides(entries[$0 - 1], entries[$0]) }
+    }
+
+    func testTheMenuNamesAgentsAndNeverHowTheyAreHosted() throws {
+        let tmux = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex (tmux)", command: "codex-wrapper",
+                                               statusAgent: "codex", variantFlag: "-n",
+                                               tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
+        let store = store(mainFolder: try folder(), name: "Home",
+                          extra: [tmux, ClaudeBackgroundLaneBackend(id: "bg", displayName: "Claude (background)")])
+        let entries = store.newSessionMenuEntries(includingSections: true)
+        XCTAssertEqual(entries.map(\.title), ["Default Agent in Home", "Claude…", "Codex…", "Terminal (zsh)…",
+                                              "Open Past Session…", "Open Session by ID…"])
+        for entry in entries { for word in ["tmux", "background", "remote", "direct"] { XCTAssertFalse(entry.title.lowercased().contains(word)) } }
+        XCTAssertEqual(dividers(entries), [1, 4])
+        XCTAssertEqual(store.newSessionMenuEntries(includingMainFolder: false, startsOnly: true).map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"])
+        store.detachAll()
+    }
+
+    func testHostingDecidesWhichBackendClaudeStartsOn() throws {
+        // An installed wrapper, so the persistent backend is not set aside as missing on a Mac without it.
+        let store = store(mainFolder: nil, wrapper: "true", extra: [ClaudeBackgroundLaneBackend(id: "bg")])
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg", "automatic runs Claude in the background")
+        store.newSessionHosting = .persistent
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "app.claude")
+        store.newSessionHosting = .background
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg")
+        XCTAssertTrue(store.newSessionMenuEntries().contains(.agent(.claude, backendID: "bg")))
+        store.newSessionHosting = .direct
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .claude), "bg", "no direct backend: falls back to Automatic, a background session")
+        XCTAssertNil(store.newSessionBackendID(forAgent: .codex), "the app has no Codex backend of its own")
+        XCTAssertEqual(store.menuBackendID(forAgent: .codex), "agentsmate.codex", "the menu still offers it, on a standard backend")
+        store.detachAll()
+    }
+
+    private func storeWithoutShell(offering: Bool, registering shell: Bool) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
+                                                  displayedExportFile: nil)
+        config.offersAllAgentsEverywhere = offering
+        let claude = CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "claude-wrapper",
+                                                 statusAgent: "claude", variantFlag: "-n",
+                                                 tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
+        return AgentLaneStore(configuration: config, backends: shell ? [claude, CommandLaneBackend.shell] : [claude], statusFeed: nil,
+                              defaults: UserDefaults(suiteName: "agentsmate-menu-\(UUID().uuidString)")!)
+    }
+
+    func testShellEverywhereIsOneSwitch() {
+        XCTAssertTrue(AgentLaneStore.Configuration(termProgram: "T").offersAllAgentsEverywhere, "on by default")
+        XCTAssertTrue(storeWithoutShell(offering: true, registering: false).newSessionMenuEntries().contains(.terminal))
+        XCTAssertFalse(storeWithoutShell(offering: false, registering: false).newSessionMenuEntries().contains(.terminal),
+                       "off: only where the app registers a shell")
+        XCTAssertTrue(storeWithoutShell(offering: false, registering: true).newSessionMenuEntries().contains(.terminal))
+    }
+
+    func testAListPlusStartsInTheSelectedLanesSection() throws {
+        let dir = try folder()
+        let store = store(mainFolder: nil)
+        store.sync(lanes: [AgentLane(id: "a", title: "A", directory: dir, backendID: "app.claude", section: "Ops"),
+                           AgentLane(id: "b", title: "B", directory: dir, backendID: "app.claude")])
+        store.selectedID = "a"
+        XCTAssertEqual(store.newSessionGroupForSelection.section, "Ops")
+        XCTAssertEqual(store.newSessionGroupForSelection.lanes.map(\.id), ["a"])
+        store.selectedID = "b"
+        XCTAssertNil(store.newSessionGroupForSelection.section)
+        store.selectedID = nil
+        XCTAssertNil(store.newSessionGroupForSelection.section, "no lane selected: no section")
+        store.detachAll()
+    }
+
+    func testASavedDirectChoiceStaysAndOnlyAutomaticFollowsTheDefaultRule() {
+        let codexRemote = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex", command: "true",
+                                                      statusAgent: "codex", variantFlag: "-n",
+                                                      tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
+        var direct = CommandLaneBackend(id: "app.codex-direct", displayName: "Codex", command: "true", returnsToShell: true,
+                                        statusAgent: "codex")
+        direct.codexBypassesHookTrust = true
+        let store = store(mainFolder: nil, extra: [codexRemote, direct])
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex", "automatic: tmux")
+        store.newSessionAgent = .codexDirect
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex-direct", "a saved direct choice stays")
+        store.newSessionAgent = nil
+        store.newSessionHosting = .direct
+        XCTAssertEqual(store.newSessionBackendID(forAgent: .codex), "app.codex-direct", "so does a Sessions Run As choice")
+        store.detachAll()
+    }
+
+    func testAnAgentTheAppDoesNotAllowIsStillOffered() throws {
+        let store = store(mainFolder: nil)
+        store.configuration.allowedAgents = [.claude]
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"],
+                       "allowedAgents no longer hides a menu item")
+        XCTAssertNil(store.backend(id: "agentsmate.codex"), "drawing the menu registers nothing")
+        store.configuration.offersAllAgentsEverywhere = false
+        XCTAssertEqual(store.newSessionMenuEntries().map(\.title), ["Claude…", "Terminal (zsh)…"], "off: only what the app registered")
+    }
+
+    func testAStandardClaudeBackendNeverDiscoversSessions() async throws {
+        let store = store(mainFolder: nil)
+        let claude = try XCTUnwrap(store.standardBackend(forAgent: .claude) as? ClaudeBackgroundLaneBackend)
+        XCTAssertFalse(claude.discoversSessions)
+        let found = await claude.discoverSessions()
+        XCTAssertTrue(found.isEmpty, "no Detached sweep and no found rows from a fallback backend")
+        let codex = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertNil(codex.tmuxSessions, "direct Codex lists nothing")
+        store.detachAll()
+    }
+
+    func testCodexRunsInTmuxOnlyWhenTheAppSuppliesAWrapper() async throws {
+        let store = store(mainFolder: nil)
+        let direct = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertEqual(direct.command, "codex")
+        XCTAssertFalse(direct.keepsRunningWhenDetached)
+        store.configuration.codexTmuxCommand = "wrapper-for-codex"
+        store.configuration.codexTmuxSessionPrefix = "cdx-"
+        let tmux = try XCTUnwrap(store.standardBackend(forAgent: .codex) as? CommandLaneBackend)
+        XCTAssertEqual(tmux.command, "wrapper-for-codex")
+        XCTAssertTrue(tmux.keepsRunningWhenDetached)
+        XCTAssertEqual(tmux.statusAgent, "codex")
+        let sessions = try XCTUnwrap(tmux.tmuxSessions)
+        XCTAssertEqual(sessions.sessionName?(AgentLane(id: "x", title: "x", directory: URL(fileURLWithPath: "/w/Thimble"), backendID: "i")), "cdx-thimble")
+        store.register(tmux)
+        XCTAssertEqual(store.agentHosting(ofBackend: tmux.id)?.hosting, .persistent)
+        store.detachAll()
+    }
+
+    func testAMissingProgramDisablesTheItemInsteadOfHidingIt() {
+        let store = store(mainFolder: nil)
+        let reason = store.newSessionUnavailableReason(forAgent: .codex, backendID: "agentsmate.codex")
+        XCTAssertTrue(LaunchLine.isInstalled("codex") ? reason == nil : reason == "Codex can't start here: codex isn't installed on this Mac.")
+        XCTAssertNotNil(store.newSessionUnavailableReason(forAgent: .claude, backendID: "app.claude"), "claude-wrapper is not a real command")
     }
 
     func testOpenSessionByIDIsLastWhenABackgroundBackendIsThere() throws {

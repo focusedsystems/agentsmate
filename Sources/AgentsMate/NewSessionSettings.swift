@@ -13,15 +13,21 @@ public struct AgentNewSessionsSettingsSection: View {
 
     private static let thresholds: [Double] = [50, 60, 70, 75, 80, 85, 90, 95, 100]
 
+    /// The agent by name; how it is hosted is the separate Sessions Run As
+    /// choice. A saved choice keeps its mode, and a new pick takes the
+    /// app's persistent kind where there is one, else the direct one.
     private var agent: Binding<String> {
-        Binding(get: { store.newSessionAgent?.rawValue ?? "" },
-                set: { store.newSessionAgent = LaneReopenChoice.Kind(rawValue: $0) })
+        Binding(get: { store.newSessionAgent?.agent ?? "" },
+                set: { name in
+                    let kinds = store.availableAgentKinds.filter { $0.agent == name }
+                    store.newSessionAgent = kinds.first { $0 == store.newSessionAgent } ?? kinds.first { $0.isRemote } ?? kinds.first
+                })
     }
 
     /// The app's default, by the agent it runs when that is Claude or Codex.
     private var appDefaultTitle: String {
         let id = store.configuredNewLaneBackendID
-        let name = store.agentKind(ofBackend: id)?.title ?? store.backend(id: id)?.displayName ?? "Shell"
+        let name = store.agentKind(ofBackend: id)?.agentName ?? store.backend(id: id)?.displayName ?? "Terminal (zsh)"
         return "App Default (\(name))"
     }
 
@@ -49,11 +55,16 @@ public struct AgentNewSessionsSettingsSection: View {
                 Picker("Agent", selection: agent) {
                     Text(appDefaultTitle).tag("")
                     Divider()
-                    ForEach(kinds, id: \.self) { kind in
-                        Text(kind.title).tag(kind.rawValue)
+                    ForEach(LaneAgentKind.allCases.filter { agent in kinds.contains { $0.agentKind == agent } }, id: \.self) { agent in
+                        Text(agent.title).tag(agent.rawValue)
                     }
                 }
-                .help("What a new session runs: Claude or Codex, in a session that outlives the window (remote) or run in the folder (direct).")
+                .help("What a new session runs: Claude or Codex. Sessions Run As says how it is kept.")
+                Picker("Sessions Run As", selection: Binding(get: { store.newSessionHosting },
+                                                              set: { store.newSessionHosting = $0 })) {
+                    ForEach(LaneHosting.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .help("How a new Claude or Codex session is kept. The New Session menus say only Claude, Codex or Terminal. Automatic uses what the app sets up; a choice the app has no backend for falls back to Automatic.")
                 if store.canSwitchAgents { switchControls }
                 if let reason = store.newSessionPlan().reason {
                     LabeledContent("Now", value: reason)
