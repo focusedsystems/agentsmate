@@ -4221,6 +4221,12 @@ public final class AgentLaneStore: ObservableObject {
         apply(statusFeed?.records ?? [])
     }
 
+    #if DEBUG
+    /// For tests: given to every session as it is made, so a row that attaches itself the moment it appears is seen
+    /// and nothing runs. Told the row's id and the attach-only launch.
+    var sessionStartProbeForTests: ((AgentLane.ID, TerminalLaunch?) -> Void)?
+    #endif
+
     private func makeSession(for lane: AgentLane) {
         if let existing = sessions[lane.id] {
             existing.update(lane: lane)
@@ -4230,6 +4236,9 @@ public final class AgentLaneStore: ObservableObject {
         guard let backend = backends[lane.backendID] ?? backends["shell"] ?? Optional(CommandLaneBackend.shell) else { return }
         let session = AgentLaneSession(lane: lane, backend: backend)
         let id = lane.id
+        #if DEBUG
+        if let probe = sessionStartProbeForTests { session.startProbeForTests = { probe(id, $0) } }
+        #endif
         session.watchesCodexLock = agentKind(ofBackend: lane.backendID)?.agent == "codex"
         session.onWantsAttention = { [weak self] session in self?.laneWantsAttention(session) }
         session.onAttentionChange = { [weak self] _ in self?.updateBadge() }
