@@ -37,6 +37,16 @@ final class CommandLaneBackendTests: XCTestCase {
         let env = AgentLaneSession.scrubbed(["TMUX": "x", "CMUX_WORKSPACE_ID": "1", "CLAUDECODE": "1", "HOME": "/h"])
         XCTAssertEqual(env, ["HOME": "/h"])
     }
+
+    /// An app opened from inside a lane wrapper's detached run must not pass
+    /// that mode on: every lane would print its id and exit instead of attaching.
+    func testEnvironmentDropsTheLaneWrappersSwitches() {
+        let env = AgentLaneSession.scrubbed(["CLAUDE_BG_LANE_MODE": "detached", "CLAUDE_BG_LANE_KEEP_ID": "1",
+                                             "CLAUDE_BG_LANE_NO_ATTACH": "1", "CLAUDE_BG_LANE_MODEL": "sonnet",
+                                             "AGENTSMATE_LANE": "Personal", "AGENTSMATE_LANE_FRESH": "1",
+                                             "CLAUDE_JOB_DIR": "/j", "CLAUDE_REMOTE_HOST": "hub", "HOME": "/h"])
+        XCTAssertEqual(env, ["CLAUDE_REMOTE_HOST": "hub", "HOME": "/h"])
+    }
 }
 
 @MainActor
