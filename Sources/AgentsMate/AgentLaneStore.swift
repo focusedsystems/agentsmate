@@ -2132,8 +2132,41 @@ public final class AgentLaneStore: ObservableObject {
     /// Match the last sweep against the rows: add a Detached row for each
     /// session nothing attaches, and take away rows whose session has gone
     /// or now has a row of its own, unless they are attached here.
+    /// True while ``reconcileDetached()`` runs. Reconciling applies presence, and a change in which rows run tmux
+    /// sessions reconciles again; nested, that recursed until the main thread's stack ran out. A call made while a pass
+    /// runs only asks for one more pass, run on the next main-actor turn.
+    private var reconciling = false
+    private var reconcileAgain = false
+    /// Follow-up passes run in a row. A state that never settles stops after a few, instead of spinning.
+    private var reconcileFollowUps = 0
+    static let maxReconcileFollowUps = 4
+
     private func reconcileDetached() {
         guard configuration.findsDetachedSessions else { return }
+        if reconciling {
+            reconcileAgain = true
+            return
+        }
+        reconciling = true
+        defer {
+            reconciling = false
+            if reconcileAgain {
+                reconcileAgain = false
+                if reconcileFollowUps < Self.maxReconcileFollowUps {
+                    reconcileFollowUps += 1
+                    Task { @MainActor [weak self] in self?.reconcileDetached() }
+                } else {
+                    NSLog("AgentsMate: found sessions did not settle after %d passes", reconcileFollowUps)
+                    reconcileFollowUps = 0
+                }
+            } else {
+                reconcileFollowUps = 0
+            }
+        }
+        reconcileDetachedPass()
+    }
+
+    private func reconcileDetachedPass() {
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
         let inScope = configuration.sessionScope.map { scope in
             discovered.filter { scope($0.session.directory, $0.session.host) }
