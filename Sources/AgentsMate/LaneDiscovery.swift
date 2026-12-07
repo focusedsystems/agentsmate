@@ -554,6 +554,12 @@ enum DetachedSessions {
         return (backend as? CommandLaneBackend)?.statusAgent == "claude"
     }
 
+    /// Whether a backend keeps its lanes in tmux sessions.
+    static func isTmuxLane(_ backend: any LaneBackend) -> Bool {
+        guard let command = backend as? CommandLaneBackend else { return false }
+        return command.keepsRunningWhenDetached && command.tmuxSessions != nil
+    }
+
     /// The agent session ids a row holds: the one its status is matched by
     /// and the one its current status record carries.
     static func heldSessionIDs(match: LaneStatusMatch, record: LaneStatus?) -> [String] {
