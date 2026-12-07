@@ -191,6 +191,7 @@ extension AgentLaneStore {
     /// is let attach, as at launch.
     func refreshAttachDeferrals() {
         guard configuration.attachPeers != nil else { return }
+        yieldToHigherPeers()
         var freed = false
         for session in sessions.values {
             let now = Self.attachesWhenFollowing(session.backend) ? attachDeferral(for: session) : nil
@@ -204,6 +205,39 @@ extension AgentLaneStore {
             }
         }
         if freed { reattachOpenLanes() }
+    }
+
+    /// How long a winning peer must show a session attached before this app lets its own terminal go, so a
+    /// momentary export never drops a terminal and two apps never both drop.
+    static let yieldDebounce: TimeInterval = 4
+
+    /// The winning peer that shows this row's session attached on this Mac, read now. An unattached listing never counts.
+    func attachedWinner(for session: AgentLaneSession) -> OpenElsewhere? {
+        guard let peers = configuration.attachPeers else { return nil }
+        return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
+                                    ownPriority: configuration.attachPriority, peers: peers.peers(),
+                                    sameHost: { Self.sameHost($0, $1) })
+    }
+
+    /// A row this app has attached whose session a higher-priority app now shows attached ends only this app's
+    /// terminal: the attach client, never the session, as Close does without ending. The row then shows it is open
+    /// elsewhere. Never at the cost of none: only a peer whose row is attached counts, and only after the debounce.
+    /// If two terminals remain (the peer's row stops showing attached), nothing is detached.
+    func yieldToHigherPeers() {
+        var yielding: [(AgentLane.ID, OpenElsewhere)] = []
+        let now = attachClock()
+        for session in sessions.values {
+            guard session.isAttached, Self.attachesWhenFollowing(session.backend),
+                  let winner = attachedWinner(for: session) else { yieldingSince[session.id] = nil; continue }
+            let since = yieldingSince[session.id] ?? now
+            yieldingSince[session.id] = since
+            if now.timeIntervalSince(since) >= Self.yieldDebounce { yielding.append((session.id, winner)) }
+        }
+        for (id, winner) in yielding {
+            yieldingSince[id] = nil
+            collapse(id)
+            sessions[id]?.update(openElsewhere: winner)
+        }
     }
 
     /// Whether another app on this Mac holds the row's session, read now; the row is marked or cleared to match.

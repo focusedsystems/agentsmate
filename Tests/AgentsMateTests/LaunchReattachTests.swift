@@ -230,6 +230,18 @@ final class LaunchReattachTests: XCTestCase {
         XCTAssertEqual(Set(starts.keys), ["b"], "only the row nobody closed attaches")
     }
 
+    func testARegistryRowThatAppearsAfterTheFirstPassIsAttached() throws {
+        let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a")])
+        store.received(.init(tmux: ["repo", "late"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a"])
+        let list = SharedLaneList(lanes: [.init(id: "late-row", title: "Late", directory: "/w/late", backendID: "cx",
+                                                sessionName: "late", order: 0)])
+        store.applyShared(list, captured: [], skipping: [])
+        probe(store)
+        XCTAssertNotNil(store.sessions["late-row"])
+        XCTAssertEqual(Set(starts.keys), ["a", "late-row"], "the row the list added is attached without waiting for the next listing")
+    }
+
     func testARowOfAnotherHostWaitsForItsOwnHost() throws {
         let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a"),
                                    .init(directory: "/w/c", backendID: "cx", sessionName: "other", id: "c", host: "lane-mac")])

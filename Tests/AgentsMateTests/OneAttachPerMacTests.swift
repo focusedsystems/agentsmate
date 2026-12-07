@@ -125,6 +125,49 @@ final class OneAttachPerMacTests: XCTestCase {
         XCTAssertTrue(store.launchReattachPending.isEmpty)
     }
 
+    // MARK: Yielding to a higher-priority app that holds the session
+
+    func testTheHubAttachesFirstAndThenYieldsItsTerminalToTheHigherPriorityApp() throws {
+        let mac = Mac()
+        let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = try launched(file, mac: mac)
+        var now = Date()
+        store.attachClock = { now }
+        running(store, ["cx-alpha"])
+        store.reattachOpenLanes()
+        XCTAssertEqual(Set(starts.keys), ["a"], "nobody else listed it, so it attaches here")
+        XCTAssertTrue(store.sessions["a"]?.isAttached ?? false)
+
+        mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")])
+        store.refreshAttachDeferrals()
+        XCTAssertTrue(store.sessions["a"]?.isAttached ?? false, "a momentary listing drops nothing")
+        now.addTimeInterval(AgentLaneStore.yieldDebounce + 1)
+        store.refreshAttachDeferrals()
+        let session = try XCTUnwrap(store.sessions["a"], "the row stays")
+        XCTAssertFalse(session.isAttached, "only this app's terminal ended")
+        XCTAssertEqual(session.openElsewhere?.bundleID, "com.example.area")
+        XCTAssertTrue(store.lanes.contains { $0.id == "a" })
+        XCTAssertEqual(Set(starts.keys), ["a"], "nothing else was started or stopped")
+    }
+
+    func testAnUnattachedWinningPeerDoesNotMakeTheHolderDrop() throws {
+        let mac = Mac()
+        let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = try launched(file, mac: mac)
+        var now = Date()
+        store.attachClock = { now }
+        running(store, ["cx-alpha"])
+        store.reattachOpenLanes()
+        mac.launch("com.example.area", name: "Area", priority: 10,
+                   rows: [DisplayedExport.Row(title: "area-a", laneID: "area-a", backend: "tmux", sessionName: "cx-alpha",
+                                              state: .notAttached, attached: false)])
+        store.refreshAttachDeferrals()
+        now.addTimeInterval(AgentLaneStore.yieldDebounce + 60)
+        store.refreshAttachDeferrals()
+        XCTAssertTrue(store.sessions["a"]?.isAttached ?? false, "never at the cost of no terminal")
+        XCTAssertNil(store.sessions["a"]?.openElsewhere)
+    }
+
     // MARK: Grace for a peer that lists the session without a terminal
 
     func testAPeerListingTheSessionUnattachedDoesNotBlockAfterTheGrace() throws {
