@@ -5,7 +5,7 @@ import SwiftTerm
 /// SwiftTerm's view with what a lane list needs: the app's light or dark
 /// appearance followed and reported to the program, the list's shortcuts
 /// caught while it has focus, Terminal's editing keys, and drops typed in.
-open class AgentTerminalView: LocalProcessTerminalView {
+open class AgentTerminalView: AgentProcessTerminalView {
     /// Answers a shortcut pressed while the terminal has focus. Returns
     /// whether it was handled; an unhandled one goes on to the menus.
     public var onShortcut: ((TerminalShortcut) -> Bool)?
@@ -329,16 +329,9 @@ open class AgentTerminalView: LocalProcessTerminalView {
         allowMouseReporting = !event.modifierFlags.contains(.shift)
     }
 
-    /// Ends the terminal's process and lets go of it safely. SwiftTerm's
-    /// `LocalProcess` watches the child with a dispatch source whose handler
-    /// runs on the main queue and, on exit, touches that source again. A pane
-    /// closed or replaced while the child exits can release the process and its
-    /// source with that handler still queued, which traps ("Resurrection of an
-    /// object"). So the source is cancelled first, and the process is kept
-    /// alive for two more turns of the main queue, after any handler that was
-    /// already queued. Safe to call more than once, and on a process that has
-    /// already ended: that one is not signalled again, so a recycled pid is
-    /// never hit.
+    /// Ends the terminal's process. Safe to call more than once, and on a
+    /// process that has already ended: that one is not signalled again, so a
+    /// recycled pid is never hit.
     public func shutDown() {
         processDelegate = nil
         onChildExit = nil
@@ -347,24 +340,6 @@ open class AgentTerminalView: LocalProcessTerminalView {
         signalWatchedChild()
         guard let process else { return }
         if process.running { process.terminate() }
-        Self.keepAlive(process, turns: 2)
-        if let held = heldChildMonitor { heldChildMonitor = nil; Self.keepAlive(held, turns: 2) }
-    }
-
-    /// SwiftTerm's `LocalProcess` stops its child-exit source from two queues
-    /// at once: the read queue does it when the terminal reaches end of file,
-    /// and the main queue does it from the source's own exit handler. Both
-    /// read and clear the same property without a lock, and a child that exits
-    /// right after closing its terminal makes them overlap, so one retains the
-    /// source while the other releases it: "Resurrection of an object", signal
-    /// 5. A reference held here keeps the source alive through that overlap.
-    /// The property is internal to SwiftTerm, so it is found by name; if a
-    /// SwiftTerm release renames it nothing is held and behaviour is as before.
-    nonisolated(unsafe) private var heldChildMonitor: DispatchSourceProcess?
-
-    /// The child-exit source of a SwiftTerm process, or nil if it has none.
-    nonisolated static func childMonitor(of process: LocalProcess) -> DispatchSourceProcess? {
-        Mirror(reflecting: process).children.first { $0.label == "childMonitor" }?.value as? DispatchSourceProcess
     }
 
     /// Called once, on the main queue, when the terminal's child has exited
@@ -373,7 +348,7 @@ open class AgentTerminalView: LocalProcessTerminalView {
     private var childWatch: DispatchSourceProcess?
     private var watchedPid: pid_t = 0
 
-    /// Starts the child and watches it until it exits. SwiftTerm stops
+    /// Starts the child and watches it until it exits. The process stops
     /// watching its child once the terminal reads end of file, which happens
     /// when the child closes the terminal before it exits. A child that then
     /// exits, by a signal or otherwise, would stay a zombie nobody reaps, and
@@ -386,7 +361,6 @@ open class AgentTerminalView: LocalProcessTerminalView {
         attachWatcher = nil
         startProcess(executable: executable, args: args, environment: environment, execName: execName,
                      currentDirectory: currentDirectory)
-        if let process { heldChildMonitor = Self.childMonitor(of: process) }
         watchChild()
         // Kernel events on the terminal's process, which becomes `claude attach` through `exec`: nothing runs while it idles.
         if watchesClaudeAttach, let process, process.shellPid > 0, process.running {
@@ -443,21 +417,10 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// Whether the watched child has exited and been reaped, or none was watched.
     var childReaped: Bool { watchedPid == 0 }
 
-    private static func keepAlive(_ object: AnyObject, turns: Int) {
-        DispatchQueue.main.async {
-            if turns > 1 { keepAlive(object, turns: turns - 1) } else { withExtendedLifetime(object) {} }
-        }
-    }
-
     deinit {
         childWatch?.cancel()
         if watchedPid > 0, waitpid(watchedPid, nil, WNOHANG) == 0 { kill(watchedPid, SIGHUP); kill(watchedPid, SIGTERM) }
-        if let process {
-            if process.running { process.terminate() }
-            // The process can outlive this view with exit events still queued, so it is released after them.
-            nonisolated(unsafe) let kept: [AnyObject] = [process] + (heldChildMonitor.map { [$0] } ?? [])
-            DispatchQueue.main.async { DispatchQueue.main.async { withExtendedLifetime(kept) {} } }
-        }
+        if let process, process.running { process.terminate() }
     }
 
     public func removeInputHandling() {

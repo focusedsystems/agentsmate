@@ -29,7 +29,7 @@ public enum LaneDisplayStatus: Equatable, Sendable {
 /// process, and the view that draws it. The view lives as long as the
 /// session, so switching rows or hiding the lanes never ends it.
 @MainActor
-public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
+public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, AgentProcessTerminalViewDelegate {
     public private(set) var lane: AgentLane
     public private(set) var backend: any LaneBackend
     public nonisolated let id: String
@@ -796,11 +796,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         showsCodexLock = false
     }
 
-    // MARK: LocalProcessTerminalViewDelegate
+    // MARK: AgentProcessTerminalViewDelegate
 
-    public nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    public nonisolated func sizeChanged(source: AgentProcessTerminalView, newCols: Int, newRows: Int) {}
 
-    public nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+    public nonisolated func setTerminalTitle(source: AgentProcessTerminalView, title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespaces)
         Task { @MainActor in self.programTitle = trimmed }
     }
