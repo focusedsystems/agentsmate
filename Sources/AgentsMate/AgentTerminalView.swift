@@ -364,9 +364,20 @@ open class AgentTerminalView: AgentProcessTerminalView {
         watchChild()
         // Kernel events on the terminal's process, which becomes `claude attach` through `exec`: nothing runs while it idles.
         if watchesClaudeAttach, let process, process.shellPid > 0, process.running {
-            attachWatcher = ClaudeAttachWatcher(pid: process.shellPid)
+            attachWatcher = ClaudeAttachWatcher(pid: process.shellPid, ended: { [weak self] _ in
+                DispatchQueue.main.async { self?.onSessionsScreenEnded?() }
+            }, attached: { [weak self] id in
+                DispatchQueue.main.async { self?.onClaudeAttached?(id) }
+            })
         }
     }
+
+    /// Called on the main queue when the watcher ended the sessions screen `claude attach` shows once its session detaches
+    /// (`/exit`, the left arrow), which is the person leaving the session. Called before the pane's process is seen to end.
+    var onSessionsScreenEnded: (() -> Void)?
+    /// Called on the main queue with the id of a `claude attach` the watcher saw running in the pane's process tree: the
+    /// exact session this pane shows, from the process itself.
+    var onClaudeAttached: ((String) -> Void)?
 
     /// Ends the sessions screen `claude attach` relaunches, for a pane started with `watchesClaudeAttach`.
     private var attachWatcher: ClaudeAttachWatcher?

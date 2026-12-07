@@ -5,12 +5,12 @@ import AppKit
 /// shortcut and action serves the row's contextual menu and the menu bar's
 /// Agent menu, so both list the same thing in every app.
 ///
-/// ``detach`` and ``resumeSession`` are retired from every menu and kept only
+/// ``detach``, ``resume`` and ``resumeSession`` are retired from every menu and kept only
 /// so an app or saved setting that names them still compiles and decodes:
 /// ``LaneMenuPlan`` never lists them, ``detach`` does nothing, and Open Past
 /// Session… now lives in the New Session menus.
 public enum LaneMenuCommand: String, CaseIterable, Sendable {
-    case open, reattach, resume, resumeHere, resumeSession, bringSessionHere, takeOverHere, switchToClaude, switchToCodex, detach, message, markRead
+    case open, openInOwner, reattach, resume, resumeHere, resumeSession, bringSessionHere, takeOverHere, switchToClaude, switchToCodex, detach, message, markRead
     case changeIcon, rename, automaticName, pin
     case close, stop
     case copyBranch, copyPath, copySummary, copyLastPrompt, showInFinder, copySessionName
@@ -19,6 +19,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
     public func title(for state: LaneMenuState) -> String {
         switch self {
         case .open: "Open \(state.laneTitle)"
+        case .openInOwner: "Open in \(state.openElsewhereApp ?? "Other App")"
         // A lane whose session does not outlive its terminal starts again
         // rather than reattaching.
         case .reattach: state.keepsRunningWhenDetached ? "Reattach" : "Start Again"
@@ -55,6 +56,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
     /// answers ⌘W itself.
     public var shortcutAction: LaneShortcutAction? {
         switch self {
+        case .openInOwner: .openInOwnerApp
         case .reattach: .reattach
         case .switchToClaude: .reopenClaudeRemote
         case .switchToCodex: .reopenCodexRemote
@@ -72,6 +74,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
     /// What the command does, shown as its help tag.
     public func help(for state: LaneMenuState) -> String? {
         switch self {
+        case .openInOwner: "Another app on this Mac has this session open. Bring it forward with this row selected; nothing is attached here."
         case .resume: "Continue this stopped session's conversation in this pane"
         case .resumeHere: "Stop the background session, then continue its conversation in this pane"
         case .resumeSession: "Choose a conversation from this lane's folder: a running one is attached, a stopped one resumes in a new row"
@@ -81,7 +84,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .switchToClaude, .switchToCodex:
             "Run this lane on the other agent. The session it was on keeps running."
         case .reattach:
-            state.keepsRunningWhenDetached ? "Attach this session here" : "End this terminal and start the lane again"
+            state.keepsRunningWhenDetached ? "Attach this session here, or continue its conversation if it is stopped" : "End this terminal and start the lane again"
         case .detach: nil
         case .close:
             state.keepsRunningWhenDetached
@@ -128,6 +131,8 @@ public struct LaneMenuState: Equatable, Sendable {
     /// A session found running with no row.
     public var isDetached = false
     public var isStarted = true
+    /// The name of the app on this Mac that has the row's running session in its terminal, when one does.
+    public var openElsewhereApp: String?
     public var isAttached = true
     public var isPinned = false
     public var needsAttention = false
@@ -173,9 +178,10 @@ public enum LaneMenuPlan {
     /// the commands that take the row away or end its agent.
     private static func laneItems(_ s: LaneMenuState) -> [LaneMenuItem] {
         var items: [LaneMenuItem] = [.command(.open)]
+        if s.openElsewhereApp != nil { items.append(.command(.openInOwner)) }
         // A found session open here has nothing to reattach.
         if !s.isDetached { items.append(.command(.reattach)) }
-        if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
+        if s.canResume { items.append(.command(.resumeHere)) }
         if s.canTakeOver { items.append(.command(.takeOverHere)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.divider)
@@ -217,8 +223,10 @@ public enum LaneMenuPlan {
     public static let switchAgentCommands: [LaneMenuCommand] = [.switchToClaude, .switchToCodex]
 
     private static func detachedItems(_ s: LaneMenuState) -> [LaneMenuItem] {
-        var items: [LaneMenuItem] = [.command(.reattach)]
-        if s.canResume { items += [.command(.resume), .command(.resumeHere)] }
+        var items: [LaneMenuItem] = []
+        if s.openElsewhereApp != nil { items.append(.command(.openInOwner)) }
+        items.append(.command(.reattach))
+        if s.canResume { items.append(.command(.resumeHere)) }
         if s.canTakeOver { items.append(.command(.takeOverHere)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
         items.append(.submenu(.adopt))
@@ -250,13 +258,15 @@ extension AgentLaneStore {
         state.laneTitle = session.title
         state.isDetached = isDetached(lane.id)
         state.isStarted = session.isStarted
+        state.openElsewhereApp = session.openElsewhere?.appName
         state.isAttached = session.isAttached
         state.isPinned = layout.pinned.contains(lane.id)
         state.needsAttention = session.needsAttention
         state.hasCustomName = session.customTitle != nil
         state.isClosable = lane.isClosable
         state.canStop = canStop(lane.id)
-        state.canResume = canResumeBackground(lane.id)
+        // Resume Here stops a running background session first; a stopped one is resumed by Reattach.
+        state.canResume = canResumeBackground(lane.id) && isBackgroundLive(lane.id)
         state.canResumeSession = canResumeSession(lane.id)
         state.canBringSession = canBringSession(lane.id)
         state.canTakeOver = canTakeOver(lane.id)
@@ -287,8 +297,9 @@ extension AgentLaneStore {
         let id = session.lane.id
         switch command {
         // A row whose session ended has the same Reattach here as in its bar: exactly that session, or nothing.
-        case .reattach: return isDetached(id) || session.isStarted || session.endedSession != nil
-        case .resume: return !isBackgroundLive(id)
+        case .openInOwner: return session.openElsewhere != nil
+        case .reattach: return isDetached(id) || session.isStarted || session.endedSession != nil || canResumeBackground(id)
+        case .resume: return canResumeBackground(id)
         case .resumeHere: return isBackgroundLive(id)
         case .resumeSession: return canResumeSession(id)
         case .bringSessionHere: return canBringSession(id)
@@ -308,9 +319,12 @@ extension AgentLaneStore {
     func perform(_ command: LaneMenuCommand, on session: AgentLaneSession, openWindow: OpenWindowAction?) {
         let lane = session.lane
         switch command {
-        case .open: open(lane.id, origin: .person)
+        case .open: openAction(lane.id)
+        // If the owner has gone since the menu was drawn, the row opens here as it would have.
+        case .openInOwner: if !openInOwner(session) { openAction(lane.id) }
         case .reattach: reattach(lane.id, origin: .person)
-        case .resume: resumeBackground(lane.id, stoppingBackground: false)
+        // Retired from the menus; the ended-agent bar's button runs it, once the agent has said its session ended.
+        case .resume: resumeBackground(lane.id, stoppingBackground: false, forced: true)
         case .resumeHere: resumeBackground(lane.id, stoppingBackground: true)
         case .resumeSession: chooseSessionToResume(in: lane.id)
         case .bringSessionHere: startBringSession(lane.id)

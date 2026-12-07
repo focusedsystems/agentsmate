@@ -30,16 +30,22 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
         public var build: String?
         /// The AgentsMate commit the app was built from, when it says.
         public var agentsMateCommit: String?
+        /// The app's attach priority (`Configuration.attachPriority`): when two apps on one Mac list the same
+        /// running session, the higher number attaches it. Nil reads as 0. Added without a new schema version.
+        public var attachPriority: Int?
 
-        public init(bundleID: String, version: String? = nil, build: String? = nil, agentsMateCommit: String? = nil) {
+        public init(bundleID: String, version: String? = nil, build: String? = nil, agentsMateCommit: String? = nil,
+                    attachPriority: Int? = nil) {
             self.bundleID = bundleID
             self.version = version
             self.build = build
             self.agentsMateCommit = agentsMateCommit
+            self.attachPriority = attachPriority
         }
 
         enum CodingKeys: String, CodingKey {
-            case bundleID = "bundle_id", version, build, agentsMateCommit = "agentsmate_commit"
+            case bundleID = "bundle_id", version, build, agentsMateCommit = "agentsmate_commit",
+                 attachPriority = "attach_priority"
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -48,6 +54,7 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
             try c.encode(version, forKey: .version)
             try c.encode(build, forKey: .build)
             try c.encode(agentsMateCommit, forKey: .agentsMateCommit)
+            try c.encodeIfPresent(attachPriority, forKey: .attachPriority)
         }
     }
 

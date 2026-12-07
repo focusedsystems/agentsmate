@@ -260,16 +260,18 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
         var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
         let plain = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: false)
-        XCTAssertEqual(plain.arguments.last, "exec claude --resume '\(full)'")
+        XCTAssertTrue(plain.arguments.last?.contains("claude --bg '--resume' '\(full)')") == true, "a background resume: \(plain.arguments.last ?? "")")
+        XCTAssertTrue(plain.arguments.last?.hasSuffix("exec claude attach \"$id\"") == true)
+        XCTAssertFalse(plain.arguments.last?.contains("exec claude --resume") == true, "never a foreground resume that dies with the pane")
         XCTAssertEqual(plain.directory, "/w/thimble")
         let here = backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: true)
         let hereLine = here.arguments.last ?? ""
         XCTAssertTrue(hereLine.hasPrefix("claude stop '7c4cc4bb' || { printf '%s\\n' "), hereLine)
-        XCTAssertTrue(hereLine.hasSuffix("exit 1; }; exec claude --resume '\(full)'"),
+        XCTAssertTrue(hereLine.contains("exit 1; }; out=$(claude --bg '--resume' '\(full)')"),
                       "the resume follows only a successful stop: \(hereLine)")
         lane.agentConversationID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-        XCTAssertEqual(backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: false).arguments.last,
-                       "exec claude --resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'", "the row's own record wins")
+        XCTAssertTrue(backend.resumeLaunch(for: lane, shell: "/bin/zsh", stoppingBackground: false).arguments.last?
+            .contains("'--resume' 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'") == true, "the row's own record wins")
         XCTAssertEqual(backend.statusMatch(for: lane), .firstOf([.session("7c4cc4bb"), .session("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")]))
     }
 

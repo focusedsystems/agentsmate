@@ -108,7 +108,7 @@ final class ApprovedMenuChangesTests: XCTestCase {
         claude.canBringSession = true
         claude.canStop = true
         XCTAssertEqual(LaneMenuPlan.items(claude), [
-            .command(.open), .command(.reattach), .command(.resume), .command(.resumeHere), .command(.bringSessionHere),
+            .command(.open), .command(.reattach), .command(.resumeHere), .command(.bringSessionHere),
             .divider, .command(.message), .submenu(.switchAgent), .submenu(.duplicate),
             .divider, .command(.rename), .command(.changeIcon), .command(.pin), .submenu(.moveToSection),
             .divider, .command(.copyPath), .command(.copyLastPrompt), .command(.showInFinder),
@@ -132,7 +132,7 @@ final class ApprovedMenuChangesTests: XCTestCase {
         foundAway.canResumeSession = true
         foundAway.canStop = true
         XCTAssertEqual(LaneMenuPlan.items(foundAway), [
-            .command(.reattach), .command(.resume), .command(.resumeHere), .submenu(.adopt),
+            .command(.reattach), .command(.resumeHere), .submenu(.adopt),
             .divider, .command(.close), .command(.stop),
             .divider, .command(.copyPath), .command(.showInFinder), .command(.copySessionName),
         ])

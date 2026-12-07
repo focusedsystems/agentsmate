@@ -158,7 +158,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     @Published public private(set) var orphanSummarised = false
     func update(orphanSummarised summarised: Bool) { if summarised != orphanSummarised { orphanSummarised = summarised } }
     /// Whether the row draws the "running, nothing attached" mark.
-    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised }
+    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised && openElsewhere == nil }
     /// A presence source lists the lane's session as running.
     @Published public private(set) var isPresent = false
     /// The presence source found the session by its tmux name, so it is
@@ -188,10 +188,18 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         if pending != isAttachPending { isAttachPending = pending }
     }
 
+    /// Another app on this Mac has this row's running session in its terminal, so this row attaches nothing and
+    /// offers to open that app instead (``AgentLaneStore/attachDeferral(for:)``).
+    @Published public private(set) var openElsewhere: OpenElsewhere?
+
+    func update(openElsewhere other: OpenElsewhere?) {
+        if other != openElsewhere { openElsewhere = other }
+    }
+
     /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
     /// here does not count, since launch attaches every running session it can and a row left over is either one that
     /// cannot be attached by itself (a Codex session that is not in tmux) or one the person closed.
-    public var isActive: Bool { isAttached || (isAttachPending && isAlive) }
+    public var isActive: Bool { isAttached || (isAttachPending && isAlive) || (openElsewhere != nil && isAlive) }
     /// Bumped on every start, so SwiftUI re-hosts the new view.
     @Published public private(set) var generation = 0
     @Published public var wantsFocus = false
@@ -265,6 +273,14 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     var launchedRoute: PasteRoute?
     /// The Claude background session id this row's ended pane was attached to, kept for Reattach.
     var claudeEndedID: String?
+    /// The person detached from the session inside this terminal (`/exit`, the left arrow): the terminal's watcher ended the
+    /// sessions screen Claude Code shows then. Cleared at every start. Detaching leaves the session running.
+    var leftClaudeSession = false
+    /// Called on the main queue when the terminal's process told which session it attached.
+    var onClaudeAttached: ((AgentLaneSession) -> Void)?
+    /// The id of the `claude attach` the pane's process tree ran, as the watcher read it from the process. The exact session
+    /// this terminal shows, whatever backend started it. Cleared at every start.
+    var attachedClaudeID: String?
     /// Called when the terminal's process ends by itself (not when the app ended it), and, at most every few seconds, when
     /// the terminal prints.
     var onTerminalEnded: ((AgentLaneSession) -> Void)?
@@ -723,11 +739,31 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         view.pasteConfiguration = PasteTargets.resolve(route: launch.route, environment: env, command: launch.command,
                                                        state: AgentHosts.state(), generation: generation)
         let ended = ObjectIdentifier(view)
+        leftClaudeSession = false
+        attachedClaudeID = nil
+        view.onClaudeAttached = { [weak self] id in
+            guard let self, ObjectIdentifier(self.view) == ended else { return }
+            self.attachedClaudeID = id
+            self.onClaudeAttached?(self)
+        }
+        view.onSessionsScreenEnded = { [weak self] in
+            guard let self, ObjectIdentifier(self.view) == ended else { return }
+            self.leftClaudeSession = true
+        }
         view.onChildExit = { [weak self] in self?.processEnded(ofView: ended) }
         view.startWatchedProcess(executable: launch.executable, args: launch.arguments,
                                  environment: env.map { "\($0.key)=\($0.value)" },
                                  execName: nil, currentDirectory: launch.directory,
-                                 watchesClaudeAttach: launch.watchesClaudeAttach)
+                                 watchesClaudeAttach: launch.watchesClaudeAttach || watchesAnyClaudePane(launch))
+    }
+
+    /// Whether the terminal watches this launch's process tree for a `claude attach`: any pane of a Claude row that is not
+    /// the app's own ssh to another Mac, whether a wrapper or the app's own line started it. Another Mac's sessions screen is
+    /// that Mac's process, not one here.
+    private func watchesAnyClaudePane(_ launch: TerminalLaunch) -> Bool {
+        guard SessionIdentity.agentName(of: backend) == "claude" else { return false }
+        if case .ssh = launch.route { return false }
+        return true
     }
 
     /// What tells the lane wrappers which host to run a lane on: nothing
