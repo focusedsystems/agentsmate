@@ -492,6 +492,8 @@ enum DetachedSessions {
             let ids = reporters[key] ?? []
             let claimed = lanes.contains { lane in
                 guard let backend = backends[lane.backendID] else { return false }
+                // A Claude background session is never a tmux row's, by its name or its folder or what the row saved.
+                if session.kind == ClaudeBackgroundLaneBackend.kind, isTmuxLane(backend) { return false }
                 if ids.contains(lane.backendID) {
                     // Sessions that share a folder are told apart by name alone.
                     let crowded = session.kind == TmuxLaneSessions.kind && session.host == nil
@@ -548,10 +550,19 @@ enum DetachedSessions {
         return a == b || a.hasPrefix(b) || b.hasPrefix(a)
     }
 
-    /// Whether a backend's lanes run Claude Code.
+    /// Whether a backend's lanes run Claude Code in a way that can hold a Claude background session: the background
+    /// backend itself, or a command that runs Claude directly. A tmux lane never does: its session is a tmux session,
+    /// and a background session in its folder, or under its name, is a session of its own.
     static func runsClaude(_ backend: any LaneBackend) -> Bool {
         if backend is ClaudeBackgroundLaneBackend { return true }
-        return (backend as? CommandLaneBackend)?.statusAgent == "claude"
+        guard let command = backend as? CommandLaneBackend else { return false }
+        return command.statusAgent == "claude" && !isTmuxLane(command)
+    }
+
+    /// Whether a backend keeps its lanes in tmux sessions.
+    static func isTmuxLane(_ backend: any LaneBackend) -> Bool {
+        guard let command = backend as? CommandLaneBackend else { return false }
+        return command.keepsRunningWhenDetached && command.tmuxSessions != nil
     }
 
     /// The agent session ids a row holds: the one its status is matched by

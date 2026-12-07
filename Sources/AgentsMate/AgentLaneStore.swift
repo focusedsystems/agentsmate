@@ -3363,6 +3363,8 @@ public final class AgentLaneStore: ObservableObject {
     private func resolveOwners() {
         var claims: [SessionIdentity.Claim] = []
         for lane in lanes where !detachedIDs.contains(lane.id) {
+            // A tmux row owns no Claude background session, whatever a binding, the ledger or its name says.
+            if let backend = backends[lane.backendID], DetachedSessions.isTmuxLane(backend) { continue }
             let owned: DetachedSessions.OwnedSession
             let source: SessionIdentity.Source
             if let merged = mergedSessions[lane.id] {
@@ -5043,6 +5045,8 @@ public final class AgentLaneStore: ObservableObject {
                 func allowed(_ r: LaneStatus?) -> LaneStatus? {
                     guard let r else { return nil }
                     guard SessionIdentity.accepts(rowAgent: agent, recordAgent: r.agent) else { return nil }
+                    // A background session that merely shares a tmux row's name or folder is not that row's.
+                    if r.isBackgroundSession, DetachedSessions.isTmuxLane(session.backend) { return nil }
                     if let short = r.agentID, let owner = ownerOfShort[short], owner != session.id { return nil }
                     return r
                 }
