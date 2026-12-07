@@ -104,9 +104,9 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
     /// default for every app. See ``ClaudeAttachGuard``.
     public var keepsToOwnSession = true
 
-    /// The line that attaches exactly `id`, with the guard.
+    /// The line that attaches exactly `id` on this Mac, with the guard: the terminal watches it, so the line holds no loop.
     func attachLine(claude: String, id: String) -> String {
-        ClaudeAttachGuard.line(claude: claude.isEmpty ? "claude" : claude, id: ShellQuote.quote(id), guarded: keepsToOwnSession)
+        ClaudeAttachGuard.line(claude: claude.isEmpty ? "claude" : claude, id: ShellQuote.quote(id), mode: keepsToOwnSession ? .app : .none)
     }
 
     public init(id: String = "claude-bg", displayName: String = "Claude (background)", claude: String = "claude",
@@ -174,7 +174,7 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
             return "mkdir -p \(dir) 2>/dev/null; printf '%s\\n' \"$id\" > \(ShellQuote.quote(path)) 2>/dev/null; "
         } ?? ""
         return "out=$(\(start)) || exit; id=$(printf '%s\\n' \"$out\" | \(parse)); "
-            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)\(ClaudeAttachGuard.line(claude: claude, id: "\"$id\"", guarded: guarded))"
+            + "[ -n \"$id\" ] || { printf '%s\\n' \(failed) \"$out\"; exit 1; }; \(record)\(ClaudeAttachGuard.line(claude: claude, id: "\"$id\"", mode: guarded ? .app : .none))"
     }
 
     /// Whether the shared list shows a session.

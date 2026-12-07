@@ -25,20 +25,24 @@ final class ClaudeAttachGuardTests: XCTestCase {
         let backend = backend()
         XCTAssertTrue(backend.keepsToOwnSession)
         let line = backend.launch(for: lane(), shell: "/bin/zsh").arguments.last ?? ""
-        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
+        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.watchMarker), line)
+        XCTAssertFalse(line.contains("pgrep"), "a local lane carries no shell watcher")
         XCTAssertTrue(line.hasSuffix("exec claude attach '7c4cc4bb'"), line)
+        XCTAssertTrue(backend.launch(for: lane(), shell: "/bin/zsh").watchesClaudeAttach, "the terminal is told to watch it")
     }
 
     func testAnAppCanTurnTheGuardOff() {
         var backend = backend()
         backend.keepsToOwnSession = false
-        XCTAssertEqual(backend.launch(for: lane(), shell: "/bin/zsh").arguments.last, "exec claude attach '7c4cc4bb'")
+        let launch = backend.launch(for: lane(), shell: "/bin/zsh")
+        XCTAssertEqual(launch.arguments.last, "exec claude attach '7c4cc4bb'")
+        XCTAssertFalse(launch.watchesClaudeAttach)
     }
 
     func testANewSessionIsGuardedJustBeforeItsAttach() {
         let line = ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: [], guarded: true)
-        XCTAssertTrue(line.hasSuffix(ClaudeAttachGuard.prefix + "exec claude attach \"$id\""), line)
-        XCTAssertFalse(ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: []).contains("pgrep -P"))
+        XCTAssertTrue(line.hasSuffix(ClaudeAttachGuard.watchMarker + "exec claude attach \"$id\""), line)
+        XCTAssertFalse(ClaudeBackgroundLaneBackend.startLine(claude: "claude", name: "thimble", arguments: []).contains(ClaudeAttachGuard.watchMarker))
     }
 
     func testTheGuardIsValidShellAndNeverNamesTheScreenOrASession() throws {
@@ -52,6 +56,9 @@ final class ClaudeAttachGuardTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" agents"), "the watcher's own command line must not match")
+        XCTAssertFalse(ClaudeAttachGuard.prefix.contains("ps "), "no ps")
+        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "pgrep").count - 1, 2, "one pgrep for the match, one for its children")
+        XCTAssertTrue(ClaudeAttachGuard.prefix.contains("sleep 3"), "every three seconds")
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains("claude "), "it runs no Claude command")
     }
 
@@ -106,6 +113,7 @@ final class EveryClaudeAttachIsGuardedTests: XCTestCase {
 
     func testTheHelperGuardsByDefaultAndAnAppCanOptOut() {
         XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'"), ClaudeAttachGuard.prefix + "exec claude attach 'ab12cd34'")
+        XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'", mode: .app), ClaudeAttachGuard.watchMarker + "exec claude attach 'ab12cd34'")
         XCTAssertEqual(ClaudeAttachGuard.line(claude: "claude", id: "'ab12cd34'", guarded: false), "exec claude attach 'ab12cd34'")
     }
 
@@ -113,7 +121,16 @@ final class EveryClaudeAttachIsGuardedTests: XCTestCase {
         let launch = try XCTUnwrap(HostSessions.launch(.claude(id: "f4eced18", host: nil), lane: AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w"), backendID: "bg"),
                                                        shell: "/bin/zsh", config: HostSessionsConfiguration()))
         let line = try XCTUnwrap(launch.arguments.last)
-        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.prefix), line)
+        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.watchMarker), line)
         XCTAssertTrue(line.hasSuffix("attach 'f4eced18'"), line)
+        XCTAssertTrue(launch.watchesClaudeAttach)
+    }
+
+    func testAnotherHostsAttachCarriesTheCheapShellGuardAndIsNotWatched() throws {
+        let launch = try XCTUnwrap(HostSessions.launch(.claude(id: "f4eced18", host: "desk"), lane: AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w"), backendID: "bg"),
+                                                       shell: "/bin/zsh", config: HostSessionsConfiguration()))
+        let line = try XCTUnwrap(launch.arguments.last)
+        XCTAssertTrue(line.contains("pgrep"), line)
+        XCTAssertFalse(launch.watchesClaudeAttach)
     }
 }

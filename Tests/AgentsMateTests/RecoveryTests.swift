@@ -603,7 +603,7 @@ final class SharedNameSessionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.title).sorted(), ["same · 1dcc92c7", "same · 7893df00", "same · ede373a7", "single"])
         for row in rows {
             let line = backend.launch(for: row, shell: "/bin/zsh").arguments.last ?? ""
-            XCTAssertEqual(line, ClaudeAttachGuard.prefix + "exec claude attach '\(row.agentSessionID ?? "")'", "attached by id, never by name")
+            XCTAssertEqual(line, ClaudeAttachGuard.watchMarker + "exec claude attach '\(row.agentSessionID ?? "")'", "attached by id, never by name")
             XCTAssertEqual(backend.statusMatch(for: row), .session(row.agentSessionID ?? ""))
         }
         XCTAssertEqual(rows.first?.statusMatch, .session("1dcc92c7-aaaa"))

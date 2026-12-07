@@ -225,7 +225,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
         var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "bg")
         lane.agentSessionID = "7c4cc4bb"
         lane.sessionName = "thimble"
-        XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").arguments.last, ClaudeAttachGuard.prefix + "exec claude attach '7c4cc4bb'")
+        XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").arguments.last, ClaudeAttachGuard.watchMarker + "exec claude attach '7c4cc4bb'")
         XCTAssertEqual(backend.statusMatch(for: lane), .session("7c4cc4bb"), "never by folder or name once it has an id")
         let other = LaneStatus(agent: "claude", state: .running, lane: "bg-lane", directory: "/w/thimble",
                                sessionID: "51cbdd11-0000-4000-8000-000000000000", event: "PreToolUse")
@@ -293,7 +293,7 @@ final class ClaudeBackgroundLaneBackendTests: XCTestCase {
         var lane = AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w/thimble"), backendID: "claude-bg")
         lane.agentSessionID = "7c4cc4bb"
         XCTAssertEqual(backend.launch(for: lane, shell: "/bin/zsh").arguments.last,
-                       ClaudeAttachGuard.prefix + "exec claude attach '7c4cc4bb'")
+                       ClaudeAttachGuard.watchMarker + "exec claude attach '7c4cc4bb'")
         lane.agentSessionID = nil
         lane.host = "desk"
         let line = backend.launch(for: lane, shell: "/bin/zsh").arguments.last ?? ""
