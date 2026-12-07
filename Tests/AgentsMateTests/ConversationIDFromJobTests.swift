@@ -30,7 +30,7 @@ final class ConversationIDFromJobTests: XCTestCase {
         let backend = try backend(job: #"{"daemonShort":"\#(short)","sessionId":"\#(full)","resumeSessionId":"\#(full)","state":"stopped"}"#)
         XCTAssertEqual(backend.conversationID(for: lane()), full)
         let line = backend.resumeLaunch(for: lane(), shell: "/bin/zsh", stoppingBackground: false).arguments.last ?? ""
-        XCTAssertTrue(line.contains("--resume '\(full)'") || line.contains("--resume \(full)"), line)
+        XCTAssertTrue(line.contains("'--resume' '\(full)'"), line)
     }
 
     func testTheResumeIdWinsOverTheSessionId() throws {

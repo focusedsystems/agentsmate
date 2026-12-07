@@ -136,7 +136,7 @@ public struct AgentInboxView: View {
     }
 
     private func show(_ id: AgentLane.ID) {
-        store.open(id, origin: .person)
+        store.openAction(id)
         onShow(id)
     }
 }

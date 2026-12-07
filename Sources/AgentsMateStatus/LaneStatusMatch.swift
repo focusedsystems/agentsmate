@@ -32,7 +32,7 @@ public enum LaneStatusMatch: Hashable, Sendable {
             return nil
         case .session(let id):
             guard !id.isEmpty else { return nil }
-            return records.filter { $0.sessionID.map { $0 == id || $0.hasPrefix(id) } ?? false }
+            return records.filter { ($0.sessionID.map { $0 == id || $0.hasPrefix(id) } ?? false) || $0.agentID == id }
                 .laneStatusPick()
         case .firstOf(let matches):
             for match in matches { if let found = match.find(in: records) { return found } }

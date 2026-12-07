@@ -44,7 +44,7 @@ final class LaneMenuTests: XCTestCase {
 
     func testTheMenuListsTheSameItemsInTheSameOrder() {
         XCTAssertEqual(LaneMenuPlan.items(full()), [
-            .command(.open), .command(.reattach), .command(.resume), .command(.resumeHere),
+            .command(.open), .command(.reattach), .command(.resumeHere),
             .divider, .command(.message), .command(.markRead), .submenu(.switchAgent), .submenu(.runOn), .submenu(.duplicate),
             .divider, .command(.rename), .command(.automaticName), .command(.changeIcon), .command(.pin), .submenu(.moveToSection),
             .divider, .submenu(.pullRequests), .ports, .command(.copyBranch), .command(.copyPath),

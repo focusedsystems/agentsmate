@@ -54,13 +54,13 @@ final class OpenPastSessionMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testRowMenusNoLongerHaveItAndKeepPlainResume() {
+    func testRowMenusNoLongerHaveItNorAPlainResume() {
         var state = LaneMenuState()
         state.canResumeSession = true
         state.canResume = true
         let commands = LaneMenuPlan.commands(state)
         XCTAssertFalse(commands.contains(.resumeSession))
-        XCTAssertTrue(commands.contains(.resume))
+        XCTAssertFalse(commands.contains(.resume), "Reattach is the one open action, so no row menu lists Resume")
         XCTAssertTrue(commands.contains(.resumeHere))
         XCTAssertEqual(LaneMenuCommand.resume.title(for: state), "Resume")
         XCTAssertEqual(LaneMenuCommand.resumeHere.title(for: state), "Resume Here (Stop Background)")

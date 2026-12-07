@@ -12,24 +12,54 @@ extension AgentLaneStore {
     /// found (Detached) row, started as an attach by id, and not kept by the app's own rule.
     func claudeEndedEligibleID(_ session: AgentLaneSession) -> String? {
         guard configuration.closesClaudeLaneWhenSessionEnds,
-              let backend = session.backend as? ClaudeBackgroundLaneBackend,
-              session.launchedRoute == .local(.claudeBackground),
               let lane = lanes.first(where: { $0.id == session.id }),
-              lane.isClosable, lane.accessory == nil, !detachedIDs.contains(lane.id), lane.host?.isEmpty ?? true,
-              !backend.isRemote(lane.host), let id = backend.attachID(for: lane), HostSessions.isValidAgentID(id) else { return nil }
+              lane.accessory == nil, lane.host?.isEmpty ?? true else { return nil }
+        // The id the pane's own process attached, whatever started it (a wrapper, a bound launch, a found row), else the
+        // id the background backend's own attach line used.
+        var id = session.attachedClaudeID
+        if id == nil, let backend = session.backend as? ClaudeBackgroundLaneBackend, session.launchedRoute == .local(.claudeBackground),
+           !backend.isRemote(lane.host) {
+            id = backend.attachID(for: lane)
+        }
+        guard let id, HostSessions.isValidAgentID(id) else { return nil }
         if let wants = configuration.closesLaneWhenSessionEnds, !wants(lane) { return nil }
         return id
     }
 
+    /// The `claude` command for a row: its background backend's, else the one on the login shell's path.
+    func claudeCommand(for session: AgentLaneSession) -> String {
+        let named = (session.backend as? ClaudeBackgroundLaneBackend)?.claude ?? "claude"
+        return named.isEmpty ? "claude" : named
+    }
+
+    /// Whether a row whose person left its Claude session closes now, whatever the list says: the app opted in to closing
+    /// Claude rows with their sessions, the pane was a local attach, and the app's own rule does not keep the row. A found
+    /// (Detached) row counts, since closing it only hides it.
+    func closesAfterLeaving(_ session: AgentLaneSession) -> Bool {
+        guard configuration.closesClaudeLaneWhenSessionEnds, session.leftClaudeSession,
+              let lane = lanes.first(where: { $0.id == session.id }), lane.accessory == nil else { return false }
+        if let wants = configuration.closesLaneWhenSessionEnds, !wants(lane) { return false }
+        return true
+    }
+
+    /// `/exit` or the left arrow inside a local `claude attach`: the person left the session. The row closes and the session,
+    /// which keeps running, is hidden so it does not come back as a found row; nothing is stopped. True when it did.
+    func closeAfterLeavingClaude(_ session: AgentLaneSession) -> Bool {
+        guard session.leftClaudeSession, closesAfterLeaving(session) else { return false }
+        session.leftClaudeSession = false
+        close(session.id, origin: .person)
+        return true
+    }
+
     func claudeTerminalEnded(_ session: AgentLaneSession) {
-        guard session.endedSession != .checking, session.hasExited, let id = claudeEndedEligibleID(session),
-              let backend = session.backend as? ClaudeBackgroundLaneBackend else { return }
+        guard session.endedSession != .checking, session.hasExited, let id = claudeEndedEligibleID(session) else { return }
         session.claudeEndedID = id
         setEndedSession(.checking, on: session)
         let object = ObjectIdentifier(session), generation = session.generation, laneID = session.id
-        let claude = backend.claude.isEmpty ? "claude" : backend.claude
+        let claude = claudeCommand(for: session)
+        let fetch = claudeListForTests
         Task.detached { [weak self] in
-            let verdict = ClaudeSessionEnd.judge(ClaudeSessionEnd.fetch(claude: claude), id: id)
+            let verdict = ClaudeSessionEnd.judge(fetch.map { $0(claude) } ?? ClaudeSessionEnd.fetch(claude: claude), id: id)
             await MainActor.run { self?.finishClaudeEnd(laneID, object: object, generation: generation, id: id, verdict) }
         }
     }
@@ -55,16 +85,16 @@ extension AgentLaneStore {
     /// The person's Reattach on a Claude row whose pane ended: attaches exactly the recorded id, only if Claude's list shows
     /// it still running. It never starts, resumes or stops a session.
     func reattachClaudeEnded(_ session: AgentLaneSession) {
-        guard session.endedSession != .checking, let id = session.claudeEndedID,
-              let backend = session.backend as? ClaudeBackgroundLaneBackend else {
+        guard session.endedSession != .checking, let id = session.claudeEndedID else {
             setEndedSession(.reattachRefused("Which session this terminal had is not known."), on: session)
             return
         }
         setEndedSession(.checking, on: session)
         let object = ObjectIdentifier(session), generation = session.generation, laneID = session.id
-        let claude = backend.claude.isEmpty ? "claude" : backend.claude
+        let claude = claudeCommand(for: session)
+        let fetch = claudeListForTests
         Task.detached { [weak self] in
-            let verdict = ClaudeSessionEnd.judge(ClaudeSessionEnd.fetch(claude: claude), id: id)
+            let verdict = ClaudeSessionEnd.judge(fetch.map { $0(claude) } ?? ClaudeSessionEnd.fetch(claude: claude), id: id)
             await MainActor.run { self?.finishClaudeReattach(laneID, object: object, generation: generation, id: id, verdict) }
         }
     }
@@ -73,11 +103,10 @@ extension AgentLaneStore {
                                       _ verdict: ClaudeSessionEnd.Verdict) {
         guard let session = sessions[laneID], ObjectIdentifier(session) == object, session.generation == generation,
               session.endedSession == .checking, !session.isAttached, session.claudeEndedID == id,
-              let backend = session.backend as? ClaudeBackgroundLaneBackend,
               let lane = lanes.first(where: { $0.id == laneID }) else { return }
         switch verdict {
         case .running:
-            let line = backend.attachLine(claude: backend.claude, id: id)
+            let line = ClaudeAttachGuard.line(claude: ShellQuote.quote(claudeCommand(for: session)), id: ShellQuote.quote(id), mode: .app)
             session.attachOnlyLaunch = TerminalLaunch(executable: AgentLaneSession.loginShell, arguments: ["-l", "-i", "-c", line],
                                                       directory: lane.path, route: .local(.claudeBackground))
             session.permitsGuardedStart = true
@@ -86,7 +115,11 @@ extension AgentLaneStore {
             session.permitsGuardedStart = false
             if session.isAttached { setEndedSession(nil, on: session) } else { setEndedSession(.unconfirmed, on: session) }
         case .ended:
-            if claudeEndedEligibleID(session) == id { closeEndedLane(session) } else { setEndedSession(.ended, on: session) }
+            // Stopped since: the one open action continues its conversation in the background, by the same exact id.
+            if canResumeBackground(laneID), claudeRowID(session) == id {
+                session.claudeEndedID = nil
+                resumeBackground(laneID, stoppingBackground: false, forced: true)
+            } else if claudeEndedEligibleID(session) == id { closeEndedLane(session) } else { setEndedSession(.ended, on: session) }
         case .unconfirmed:
             setEndedSession(.reattachRefused("Claude's list does not show that session."), on: session)
         }

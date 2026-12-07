@@ -208,7 +208,7 @@ public struct AgentHomeView: View {
         case .rightArrow: return go(.right)
         case .return:
             guard let id = selection, ids.contains(where: { $0.contains(id) }) else { return .ignored }
-            store.open(id, origin: .person)
+            store.openAction(id)
             return .handled
         case .delete, .deleteForward:
             guard !query.isEmpty else { return .ignored }

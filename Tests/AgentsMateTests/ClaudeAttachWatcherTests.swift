@@ -38,7 +38,7 @@ final class ClaudeAttachWatcherTests: XCTestCase {
     /// An executable script named `claude` that records its pid and waits, so its arguments are `/bin/sh <path> <word>`.
     private func fakeClaude() throws -> URL {
         let script = folder.appendingPathComponent("claude")
-        try "#!/bin/sh\necho $$ > \"$0.$1.pid\"\nsleep 30\nexit 0\n".write(to: script, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nsleep 30\nexit 0\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         return script
     }
@@ -48,7 +48,7 @@ final class ClaudeAttachWatcherTests: XCTestCase {
         let script = try fakeClaude()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep \(delay); \"$0\" \(word) & wait", script.path]
+        process.arguments = ["-c", "sleep \(delay); \"$0\" \(word) & echo $! > \"$0.\(word).pid\"; wait", script.path]
         try process.run()
         addTeardownBlock { if process.isRunning { process.terminate() } }
         return process

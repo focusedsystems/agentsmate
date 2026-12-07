@@ -194,7 +194,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 newLaneItems(store.newSessionGroupForSelection, sections: true)
             }
         } primaryAction: { ids in
-            if let id = ids.first { store.open(id, origin: .person) }
+            if let id = ids.first { store.openAction(id) }
         }
         .onDeleteCommand {
             if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id, origin: .person) }
@@ -861,7 +861,7 @@ struct LaneTerminalPane: View {
                     Text("Not attached").foregroundStyle(.secondary)
                     // A row whose session ended starts nothing here: its own bar below reattaches exactly that session.
                     if session.endedSession == nil {
-                        Button("Start Session") { store.open(session.id, focus: true, origin: .person) }
+                        Button("Start Session") { store.openAction(session.id) }
                             .keyboardShortcut(.defaultAction)
                             .controlSize(.large)
                     }
