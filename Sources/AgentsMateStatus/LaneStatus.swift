@@ -79,6 +79,8 @@ public struct LaneStatus: Codable, Equatable, Sendable {
     /// Whether this record came from polling a session list rather than from
     /// an event the agent sent. A poll is always fresh but knows less.
     public var isPolled: Bool { event == ClaudeAgentsList.event }
+    /// Whether this is a Claude background session's record from the agents list.
+    public var isBackgroundSession: Bool { isPolled && agentID != nil && message == "background session" }
 
     /// The file name a record is stored under: one file per lane, or per
     /// conversation when the agent is not in a lane.
