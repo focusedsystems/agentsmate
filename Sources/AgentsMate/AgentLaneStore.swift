@@ -728,6 +728,10 @@ public final class AgentLaneStore: ObservableObject {
         }
         startLaneRequests()
         startAttachDeferral()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hostsMayBeBack(after: 2) }
+        }
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             // Terminals ending as the app quits are not the person closing
@@ -746,6 +750,11 @@ public final class AgentLaneStore: ObservableObject {
     var laneRequestObserver: NSObjectProtocol?
     /// Looks at the other apps on this Mac again (``AttachPeers``).
     var attachDeferralTimer: Timer?
+    /// When each peer app first listed a session without a terminal on it, by `bundle|row`, for the grace.
+    var peerFirstListed: [String: Date] = [:]
+    /// The clock the grace reads; tests replace it.
+    var attachClock: () -> Date = { Date() }
+    private var wakeObserver: NSObjectProtocol?
 
     // MARK: History
 
@@ -1781,6 +1790,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         restoredPending.remove(id)
         launchReattachPending.remove(id)
+        reattachWaiting.removeValue(forKey: id)
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
         lanes.remove(at: index)
@@ -2805,6 +2815,10 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
     }
+    /// Rows the reattach let go of because their host had not answered, or answered without their session. They are
+    /// put back in the pending set whenever that host's listing arrives, until the row attaches, ends or is closed
+    /// by the person. The value is the host the row waits on.
+    var reattachWaiting: [AgentLane.ID: String] = [:]
     /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
     var reattachConsidered: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
@@ -2850,6 +2864,7 @@ public final class AgentLaneStore: ObservableObject {
                     reattachQuietly(id, with: launch)
                 } else if let host = hubFoundHost(of: id), hostIsSettled(host) {
                     launchReattachPending.remove(id)
+                    reattachWaiting[id] = host
                 }
                 continue
             }
@@ -2887,7 +2902,10 @@ public final class AgentLaneStore: ObservableObject {
                 continue
             }
             guard let listing = hostListings[host] else {
-                if hostIsSettled(host) { launchReattachPending.remove(id) }
+                if hostIsSettled(host) {
+                    launchReattachPending.remove(id)
+                    reattachWaiting[id] = host
+                }
                 continue
             }
             launchReattachPending.remove(id)
@@ -2895,7 +2913,11 @@ public final class AgentLaneStore: ObservableObject {
             guard let target = HostSessions.target(for: session.lane, backend: session.backend, listing: listing,
                                                    config: config, remoteHost: remote),
                   let launch = HostSessions.launch(target, lane: session.lane, shell: AgentLaneSession.loginShell,
-                                                   config: config) else { continue }
+                                                   config: config) else {
+                // Not in this listing: a later one may have it.
+                reattachWaiting[id] = host
+                continue
+            }
             reattachQuietly(id, with: launch)
         }
     }
@@ -2914,6 +2936,33 @@ public final class AgentLaneStore: ObservableObject {
     private func hostIsSettled(_ host: String) -> Bool {
         let asked = listingHosts.map { HostSessions.askedHosts($0).contains { $0.name == host } } ?? false
         return unknownHosts.contains(host) || !asked
+    }
+
+    /// Put the rows waiting on `host` back in the pending set. A row that attached, started, ended, was closed by the
+    /// person or left the sidebar is dropped instead.
+    private func requeueWaitingRows(on host: String) {
+        guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled else { return }
+        for (id, waitHost) in reattachWaiting where waitHost == host {
+            guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
+                  !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded else {
+                reattachWaiting.removeValue(forKey: id)
+                continue
+            }
+            launchReattachPending.insert(id)
+        }
+    }
+
+    /// The network may be back (after wake, or once a host answers after failing): ask the hosts again now, not
+    /// when ``hostAskSpacing`` is up, after a short wait for the network to settle.
+    func hostsMayBeBack(after delay: TimeInterval = 0) {
+        guard hostListingConfiguration != nil else { return }
+        let ask = { [weak self] in
+            guard let self else { return }
+            for name in self.unknownHosts.sorted() { self.retryHost(name) }
+            self.startHostListing()
+        }
+        if delay <= 0 { ask(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(ask) }
     }
 
     /// Put every row that has appeared since launch in the set the reattach works through.
@@ -2948,6 +2997,7 @@ public final class AgentLaneStore: ObservableObject {
     /// Start the terminal on an attach-only launch and nothing else: no selection, no view, no focus, no ownership claim.
     private func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
         launchReattachPending.remove(id)
+        reattachWaiting.removeValue(forKey: id)
         guard let session = sessions[id] else { return }
         // Another app on this Mac holds this session's terminal: this row shows it running and attaches nothing.
         if deferAttach(session) { return }
@@ -3358,6 +3408,7 @@ public final class AgentLaneStore: ObservableObject {
     func received(_ listing: HostSessionListing?, from host: String, hosts: AgentHosts? = nil) {
         if let hosts { listingHosts = hosts }
         hostAsksGoing.remove(host)
+        let recovered = listing != nil && (unknownHosts.contains(host) || hostListings[host] == nil)
         if let listing {
             if host != listingHosts?.selfName {
                 hostStatus[host] = (hostStatus[host] ?? HostStatusReading(records: [], at: Date())).updated(by: listing, at: Date())
@@ -3370,10 +3421,13 @@ public final class AgentLaneStore: ObservableObject {
             hostListings[host] = nil
             unknownHosts.insert(host)
         }
+        if listing != nil { requeueWaitingRows(on: host) }
         attachPendingFromHosts()
         reattachOpenLanes()
         bindingsChanged()
         retireLiveHints()
+        // Another host that is still unknown may be reachable now too.
+        if recovered, !unknownHosts.isEmpty { hostsMayBeBack() }
     }
 
     /// Record this Mac's answer when there is no hosts registry.
@@ -4858,7 +4912,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], session.isAttached else { return }
         automaticViewOperations.removeValue(forKey: id)
         session.detach()
-        if origin == .person { openLaneCoordinator?.personClosed(id) }
+        if origin == .person { openLaneCoordinator?.personClosed(id); reattachWaiting.removeValue(forKey: id) }
         // Detaching leaves the pane as it was on a row that is not on show, so
         // the row says what happened.
         session.showRenameNotice(session.backend.keepsRunningWhenDetached
@@ -4993,6 +5047,7 @@ public final class AgentLaneStore: ObservableObject {
         if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
         launchReattachPending.remove(id)
+        reattachWaiting.removeValue(forKey: id)
         forgetEndedSession(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
         defer {
