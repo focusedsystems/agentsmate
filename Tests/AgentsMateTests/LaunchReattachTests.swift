@@ -34,7 +34,8 @@ final class LaunchReattachTests: XCTestCase {
         return file
     }
 
-    private func store(file: URL, reattaches: Bool = true, hostSessions: HostSessionsConfiguration? = nil) -> AgentLaneStore {
+    private func store(file: URL, reattaches: Bool = true, hostSessions: HostSessionsConfiguration? = nil,
+                       sharedLanes: SharedLaneSettings? = nil) -> AgentLaneStore {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reattach-status-\(UUID().uuidString)")
         let feed = LaneStatusFeed(directory: LaneStatusDirectory(url: dir))
         let suite = "agentsmate-reattach-\(UUID().uuidString)"
@@ -42,7 +43,7 @@ final class LaunchReattachTests: XCTestCase {
         config.sessionFileDirectory = nil
         config.notifies = false
         config.findsDetachedSessions = false
-        config.sharedLanes = nil
+        config.sharedLanes = sharedLanes
         config.workspaceFile = file
         config.hostSessions = hostSessions
         config.reattachesOpenLanesAtLaunch = reattaches
@@ -238,6 +239,48 @@ final class LaunchReattachTests: XCTestCase {
         XCTAssertEqual(Set(starts.keys), ["a"])
         store.received(.init(tmux: ["other"]), from: "lane-mac", hosts: hosts)
         XCTAssertEqual(Set(starts.keys), ["a", "c"])
+    }
+
+    // MARK: Shared lanes with no host sessions setting
+
+    private final class IdleTransport: SharedLaneTransport, @unchecked Sendable {
+        func read() throws -> Data? { nil }
+        func write(_ data: Data) throws {}
+    }
+
+    private func sharedSettings() -> SharedLaneSettings {
+        SharedLaneSettings(appID: "example.app",
+                           cacheFile: FileManager.default.temporaryDirectory.appendingPathComponent("c-\(UUID().uuidString).json"),
+                           restores: false, transport: IdleTransport(), hosts: hosts, ownerTransport: IdleTransport())
+    }
+
+    func testAnAppWithSharedLanesAndNoHostSessionsReattachesAHubRowOnceTheHubAnswers() throws {
+        let previous = (AgentLaneStore.fallbackHostSessions, AgentLaneStore.sharedLanesStartDelay)
+        AgentLaneStore.fallbackHostSessions = HostSessionsConfiguration(claude: "/usr/bin/true", tmux: "/usr/bin/true",
+                                                                        ssh: "/usr/bin/true", hosts: hosts)
+        AgentLaneStore.sharedLanesStartDelay = 3600
+        defer { (AgentLaneStore.fallbackHostSessions, AgentLaneStore.sharedLanesStartDelay) = previous }
+        let store = store(file: try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a")]),
+                          sharedLanes: sharedSettings())
+        _ = store.restoreAtLaunch()
+        probe(store)
+        XCTAssertNotNil(store.effectiveHostSessions)
+        store.received(nil, from: "hub-mac", hosts: hosts)
+        XCTAssertTrue(starts.isEmpty)
+        store.received(.init(tmux: ["repo"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a"])
+        let line = try XCTUnwrap(starts["a"]??.arguments.last)
+        XCTAssertTrue(line.contains("hub-mac") && line.contains("attach"), line)
+    }
+
+    func testAnAppWithNeitherSharedLanesNorHostSessionsListsNothingRemotely() throws {
+        let store = store(file: try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a")]))
+        _ = store.restoreAtLaunch()
+        probe(store)
+        XCTAssertNil(store.effectiveHostSessions)
+        XCTAssertNil(store.listingHosts, "nothing asked a host")
+        store.received(.init(tmux: ["repo"]), from: "hub-mac", hosts: hosts)
+        XCTAssertTrue(starts.isEmpty, "no setting, so nothing is attached on another host")
     }
 
     func testARunningRowCountsAsActiveOnlyWhileItIsAttachingOrAttached() throws {

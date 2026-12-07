@@ -228,7 +228,7 @@ extension AgentLaneStore {
     /// How far the hosts and the session sweep have got.
     public var homeLoading: AgentHomeLoading {
         var loading = AgentHomeLoading()
-        if configuration.hostSessions != nil, let hosts = listingHosts {
+        if effectiveHostSessions != nil, let hosts = listingHosts {
             loading.hosts = HostSessions.askedHosts(hosts).map { host in
                 let state: AgentHomeLoading.HostState = hostListings[host.name] != nil ? .answered
                     : unknownHosts.contains(host.name) ? .unreachable : .asking
