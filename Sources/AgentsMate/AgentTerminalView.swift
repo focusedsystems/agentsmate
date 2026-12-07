@@ -342,6 +342,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
     public func shutDown() {
         processDelegate = nil
         onChildExit = nil
+        attachWatcher?.stop()
+        attachWatcher = nil
         signalWatchedChild()
         guard let process else { return }
         if process.running { process.terminate() }
@@ -378,12 +380,22 @@ open class AgentTerminalView: LocalProcessTerminalView {
     /// the pane would never learn it ended. This watch is the app's own: it
     /// reaps the child when it exits and calls ``onChildExit``.
     public func startWatchedProcess(executable: String, args: [String] = [], environment: [String]? = nil,
-                                    execName: String? = nil, currentDirectory: String? = nil) {
+                                    execName: String? = nil, currentDirectory: String? = nil,
+                                    watchesClaudeAttach: Bool = false) {
+        attachWatcher?.stop()
+        attachWatcher = nil
         startProcess(executable: executable, args: args, environment: environment, execName: execName,
                      currentDirectory: currentDirectory)
         if let process { heldChildMonitor = Self.childMonitor(of: process) }
         watchChild()
+        // Kernel events on the terminal's process, which becomes `claude attach` through `exec`: nothing runs while it idles.
+        if watchesClaudeAttach, let process, process.shellPid > 0, process.running {
+            attachWatcher = ClaudeAttachWatcher(pid: process.shellPid)
+        }
     }
+
+    /// Ends the sessions screen `claude attach` relaunches, for a pane started with `watchesClaudeAttach`.
+    private var attachWatcher: ClaudeAttachWatcher?
 
     private func watchChild() {
         childWatch?.cancel()
@@ -411,6 +423,8 @@ open class AgentTerminalView: LocalProcessTerminalView {
         watchedPid = 0
         childWatch?.cancel()
         childWatch = nil
+        attachWatcher?.stop()
+        attachWatcher = nil
         let done = onChildExit
         onChildExit = nil
         done?()

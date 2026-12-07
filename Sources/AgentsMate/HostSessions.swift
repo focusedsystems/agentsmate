@@ -492,7 +492,8 @@ enum HostSessions {
         switch target {
         case .claude(let id, let on):
             guard isValidAgentID(id) else { return nil }
-            attach = ClaudeAttachGuard.line(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id))
+            // This Mac's terminal watches the process itself; another host's shell has to carry its own guard.
+            attach = ClaudeAttachGuard.line(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id), mode: on == nil ? .app : .shell)
             host = on
         case .tmux(let name, let on):
             guard TmuxLaneSessions.isValidSessionName(name) else { return nil }

@@ -30,8 +30,8 @@ final class ClaudeLiveAttachTests: XCTestCase {
 
     func testAFreshWorkingMatchingSessionAttachesByExactIdOnly() {
         guard case .attach(let line) = plan(good()) else { return XCTFail() }
-        XCTAssertEqual(line, ClaudeAttachGuard.prefix + "exec 'claude' attach 'abc12345'")
-        let command = String(line.dropFirst(ClaudeAttachGuard.prefix.count))
+        XCTAssertEqual(line, ClaudeAttachGuard.watchMarker + "exec 'claude' attach 'abc12345'")
+        let command = String(line.dropFirst(ClaudeAttachGuard.watchMarker.count))
         for word in ["--resume", "--bg", "--continue", "-n ", "stop", "kill"] { XCTAssertFalse(command.contains(word)) }
         guard case .attach(let remote) = plan(good(), on: ["laptop"]) else { return XCTFail() }
         XCTAssertTrue(remote.hasPrefix("exec '/usr/bin/ssh' -t "))

@@ -109,6 +109,10 @@ public struct TerminalLaunch: Equatable, Sendable {
     public var route: PasteRoute
     /// The command a wrapper was started with, to read its options from.
     public var command: String
+    /// Whether the terminal watches this launch's process for the sessions screen `claude attach` relaunches, with kernel
+    /// process events and no polling. Set from the line itself, so a line built for this Mac with
+    /// ``ClaudeAttachGuard/Mode/app`` always asks for it, and one for another host never does.
+    public var watchesClaudeAttach: Bool
 
     public init(executable: String, arguments: [String], environment: [String: String] = [:], directory: String,
                 route: PasteRoute = .uncertain, command: String = "") {
@@ -118,6 +122,7 @@ public struct TerminalLaunch: Equatable, Sendable {
         self.directory = directory
         self.route = route
         self.command = command
+        self.watchesClaudeAttach = arguments.last.map(ClaudeAttachGuard.isWatched) ?? false
     }
 }
 
