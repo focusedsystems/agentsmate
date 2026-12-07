@@ -4046,16 +4046,12 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true,
                           origin: LaneChangeOrigin) -> AgentLaneSession? {
+        guard canDuplicate(id, backendID: backendID) else { return nil }
         guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else {
-            // A row with no session object has nothing to copy from: say so rather than do nothing.
+            // The menu offered this and the row has nothing to copy from: say so when the person chose it. A call
+            // the menu would never offer stays quiet.
             if origin == .person {
                 presentStartFailure("This row has no session to copy, so nothing was started.")
-            }
-            return nil
-        }
-        guard canDuplicate(id, backendID: backendID) else {
-            if origin == .person {
-                presentStartFailure("This session can't be duplicated on that agent from here, so nothing was started.")
             }
             return nil
         }
@@ -4115,11 +4111,16 @@ public final class AgentLaneStore: ObservableObject {
         return isThisMac(source.host)
     }
 
-    /// What a "Same Agent" duplicate of `source` runs: the source's own backend, whatever the New Sessions
-    /// choice or the usage switch would start a new session on. A person who wants another agent picks it from
-    /// the menu's list.
+    /// What a "Same Agent" duplicate of `source` runs. A Claude background lane starts the way a new lane in its
+    /// folder does (the app's new-lane start command, folder rules and all), but only while that is still Claude:
+    /// the person's New Sessions choice for another agent does not apply, and neither does the usage switch. Any
+    /// other lane keeps its own backend.
     func duplicateBackendID(for source: AgentLane, in folder: URL?) -> String {
-        source.backendID
+        guard backends[source.backendID] is ClaudeBackgroundLaneBackend else { return source.backendID }
+        let plan = newSessionPlan(in: folder, switchingOnUsage: false).backendID
+        guard backends[plan] != nil else { return source.backendID }
+        if let agent = agentKind(ofBackend: plan)?.agent, agent != "claude" { return source.backendID }
+        return plan
     }
 
     /// The variant a new lane needs so it is a session of its own: nil when
