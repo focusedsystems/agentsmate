@@ -82,7 +82,7 @@ extension AgentLaneStore {
                 stages[lane.id] = .attaching
                 continue
             }
-            if configuration.hostSessions != nil, let host = sessionHost(for: lane), asked.contains(host),
+            if effectiveHostSessions != nil, let host = sessionHost(for: lane), asked.contains(host),
                hostListings[host] == nil {
                 stages[lane.id] = unknownHosts.contains(host) ? .unreachable(host) : .checkingHost(host)
             } else if finding {

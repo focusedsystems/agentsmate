@@ -591,7 +591,7 @@ public final class AgentLaneStore: ObservableObject {
         // A ledger's choice is a guess until the host's bindings are known.
         if ledgerSessions[session.lane.id] == owned, mergedSessions[session.lane.id] == nil,
            !bindingsAllowLedger(host: owned.host) { return nil }
-        let config = configuration.hostSessions ?? HostSessionsConfiguration()
+        let config = effectiveHostSessions ?? HostSessionsConfiguration()
         return HostSessions.launch(.claude(id: owned.agentID, host: owned.host), lane: session.lane,
                                    shell: AgentLaneSession.loginShell, config: config)
     }
@@ -719,7 +719,7 @@ public final class AgentLaneStore: ObservableObject {
                 }
             }
         }
-        if configuration.hostSessions != nil {
+        if effectiveHostSessions != nil {
             startHostListing()
             startRemoteStatus()
         } else if hostListingConfiguration != nil {
@@ -2128,7 +2128,7 @@ public final class AgentLaneStore: ObservableObject {
         var standing = false
         for session in sessions.values {
             guard var hint = session.liveHint else { continue }
-            guard let host = hint.host, host != selfName, configuration.hostSessions != nil,
+            guard let host = hint.host, host != selfName, effectiveHostSessions != nil,
                   let hosts = listingHosts, HostSessions.askedHosts(hosts).contains(where: { $0.name == host }) else {
                 if firstSweepFinished { session.liveHint = nil } else { standing = true }
                 continue
@@ -2394,7 +2394,7 @@ public final class AgentLaneStore: ObservableObject {
     /// session is not yet told from a lane that has none. Hosts with no
     /// bindings command are always allowed.
     func bindingsAllowLedger(host: String?) -> Bool {
-        guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false else { return true }
+        guard let config = effectiveHostSessions, config.bindingsCommand?.isEmpty == false else { return true }
         let key = host ?? (listingHosts?.selfName ?? "")
         return knownBindings[key] != nil && !bindingsFailing.contains(key)
     }
@@ -2795,7 +2795,7 @@ public final class AgentLaneStore: ObservableObject {
                   let attach = session.backend.attachLaunch(for: session.lane, sessionName: name,
                                                             shell: AgentLaneSession.loginShell) {
             attachOnly(id, with: attach, focus: focus)
-        } else if configuration.hostSessions != nil {
+        } else if effectiveHostSessions != nil {
             launchAttachPending = id
             attachPendingFromHosts()
         }
@@ -2842,7 +2842,7 @@ public final class AgentLaneStore: ObservableObject {
         defer { leavePass() }
         queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
-        if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil, discovered.isEmpty {
+        if statusFeed == nil, effectiveHostSessions == nil, listingHosts == nil, discovered.isEmpty {
             launchReattachPending = []
             return
         }
@@ -2893,7 +2893,7 @@ public final class AgentLaneStore: ObservableObject {
                 reattachQuietly(id, with: launch)
                 continue
             }
-            guard let config = configuration.hostSessions else {
+            guard let config = effectiveHostSessions else {
                 if presenceAnswered { launchReattachPending.remove(id) }
                 continue
             }
@@ -3130,25 +3130,24 @@ public final class AgentLaneStore: ObservableObject {
     /// ownership does not come and go with one host's answer.
     private var knownBindings: [String: [String: String]] = [:]
 
-    /// How the hosts are asked what they have running: the app's own setting, else, for an app that shares
-    /// its lanes and finds sessions but gave none, the plain default, so the hub's sessions are still listed
-    /// here as found rows. The default has no bindings command, and an app with no setting never gets
-    /// remote status or attaches lanes on another Mac through it.
-    private var hostListingConfiguration: HostSessionsConfiguration? {
+    /// How the hosts are asked what they have running, and how a lane on another host is attached: the app's own
+    /// setting, else, for an app that shares its lanes but gave none, the plain default, so it still lists the hub's
+    /// sessions and reattaches its own rows there. The default has no bindings command. An app with neither never
+    /// gets remote status or attaches lanes on another Mac.
+    var effectiveHostSessions: HostSessionsConfiguration? {
         if let own = configuration.hostSessions { return own }
-        guard configuration.findsDetachedSessions, configuration.sharedLanes != nil, findsHubSessions else { return nil }
-        return HostSessionsConfiguration()
-    }
-
-    /// Whether any backend here lists sessions of its own kind on the hub: Claude background sessions with
-    /// a rule, or tmux sessions on this Mac.
-    private var findsHubSessions: Bool {
-        backends.values.contains { backend in
-            if let claude = backend as? ClaudeBackgroundLaneBackend { return claude.discoversSessions }
-            if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions { return tmux.host == nil && tmux.discovers }
-            return false
+        guard configuration.sharedLanes != nil else { return nil }
+        if !loggedHostSessionsFallback {
+            loggedHostSessionsFallback = true
+            Logger(subsystem: "AgentsMate", category: "HostSessions")
+                .notice("Shared lanes are set and no host sessions setting is given: using the default host sessions configuration.")
         }
+        return Self.fallbackHostSessions
     }
+    /// What an app with shared lanes and no setting of its own uses; tests replace it with inert commands.
+    nonisolated(unsafe) static var fallbackHostSessions = HostSessionsConfiguration()
+    private var loggedHostSessionsFallback = false
+    private var hostListingConfiguration: HostSessionsConfiguration? { effectiveHostSessions }
 
     /// Ask every hub and lane host in the registry what it has running, or
     /// only this Mac when there is no registry.
@@ -3292,12 +3291,12 @@ public final class AgentLaneStore: ObservableObject {
     /// Start reading the other Macs' status on a timer: Claude's session
     /// list and lane status files over `ssh` in batch mode, off the main thread.
     private func startRemoteStatus() {
-        guard configuration.hostSessions != nil, remoteStatusTimer == nil else { return }
+        guard effectiveHostSessions != nil, remoteStatusTimer == nil else { return }
         remoteStatusTimer = CadenceTimer(interval: Self.remoteStatusInterval) { [weak self] in self?.refreshRemoteStatus() }
     }
 
     func refreshRemoteStatus() {
-        guard let config = configuration.hostSessions, let hosts = listingHosts else { return }
+        guard let config = effectiveHostSessions, let hosts = listingHosts else { return }
         for host in HostSessions.askedHosts(hosts) where host.name != hosts.selfName && statusAsksGoing.insert(host.name).inserted {
             let name = host.name
             let titles = nextTitleRequest(for: name)
@@ -3357,7 +3356,7 @@ public final class AgentLaneStore: ObservableObject {
     /// The Mac a lane's status comes from, when it is not this one and is
     /// one the app reads: nil for a lane that runs here.
     func remoteStatusHost(for lane: AgentLane) -> String? {
-        guard configuration.hostSessions != nil, let hosts = listingHosts, let host = sessionHost(for: lane),
+        guard effectiveHostSessions != nil, let hosts = listingHosts, let host = sessionHost(for: lane),
               host != hosts.selfName, HostSessions.askedHosts(hosts).contains(where: { $0.name == host }) else { return nil }
         return host
     }
@@ -3395,7 +3394,7 @@ public final class AgentLaneStore: ObservableObject {
         if let held = newer(local), held.updatedAt > (theirs?.updatedAt ?? .distantPast) { chosen = held }
         let polled = chosen?.isPolled == true ? chosen : match.find(in: polledRecords)
         var alive = chosen.map { $0.state != .ended } ?? false
-        if chosen == nil, let config = configuration.hostSessions {
+        if chosen == nil, let config = effectiveHostSessions {
             let listing = HostSessionListing(claude: polledRecords, tmux: reading.tmux,
                                              bindings: knownBindings[host] ?? [:], bindingsKnown: knownBindings[host] != nil)
             alive = HostSessions.target(for: session.lane, backend: session.backend, listing: listing,
@@ -3487,7 +3486,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// The session the hosts' bindings tie a lane to.
     private func boundSession(for lane: AgentLane) -> DetachedSessions.OwnedSession? {
-        guard let config = configuration.hostSessions, config.bindingsCommand?.isEmpty == false else { return nil }
+        guard let config = effectiveHostSessions, config.bindingsCommand?.isEmpty == false else { return nil }
         let host: String
         if let hosts = listingHosts {
             guard let found = sessionHost(for: lane) else { return nil }
@@ -3526,7 +3525,7 @@ public final class AgentLaneStore: ObservableObject {
     private func attachPendingFromHosts() {
         guard let id = launchAttachPending else { return }
         guard selectedID == id, let session = sessions[id], !session.isAttached,
-              let config = configuration.hostSessions, let host = sessionHost(for: session.lane) else {
+              let config = effectiveHostSessions, let host = sessionHost(for: session.lane) else {
             launchAttachPending = nil
             return
         }
