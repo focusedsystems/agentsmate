@@ -4402,11 +4402,12 @@ public final class AgentLaneStore: ObservableObject {
     /// For tests: given to every session as it is made, so a row that attaches itself the moment it appears is seen
     /// and nothing runs. Told the row's id and the attach-only launch.
     var sessionStartProbeForTests: ((AgentLane.ID, TerminalLaunch?) -> Void)?
-    /// What `claude agents --json --all` printed, for a test; the real one runs when nil.
+    #endif
+    /// What `claude agents --json --all` printed, for a test; the real one runs when nil. Release builds read it too,
+    /// so it is declared in every configuration and simply stays nil outside tests.
     var claudeListForTests: (@Sendable (String) -> Data?)?
     /// Rows whose open is waiting for the agent's own list.
     var claudeOpensPending: Set<AgentLane.ID> = []
-    #endif
 
     private func makeSession(for lane: AgentLane) {
         if let existing = sessions[lane.id] {
