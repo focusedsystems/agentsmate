@@ -316,6 +316,24 @@ final class OneAttachPerMacTests: XCTestCase {
         XCTAssertEqual(store.sessions["late"]?.openElsewhere?.appName, "Area")
     }
 
+    func testTheSharedOpenLaneRestoreAttachesNothingForADeferredRow() throws {
+        let mac = Mac()
+        mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")])
+        let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = try launched(file, mac: mac)
+        running(store, ["cx-alpha"])
+        let line = "exec tmux attach-session -t =cx-alpha"
+        XCTAssertFalse(store.startAttach(laneID: "a", line: line, size: nil, operation: OpenLaneOperation(id: 1)),
+                       "a sync's attach is refused while the owner holds the session")
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertEqual(store.sessions["a"]?.openElsewhere?.appName, "Area")
+
+        mac.quit("com.example.area")
+        _ = store.startAttach(laneID: "a", line: line, size: nil, operation: OpenLaneOperation(id: 2))
+        // With the owner gone the same attach starts.
+        XCTAssertEqual(Set(starts.keys), ["a"])
+    }
+
     func testNoPeersConfiguredLeavesEveryAttachAsItWas() throws {
         let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
         let store = try launched(file, mac: nil)
