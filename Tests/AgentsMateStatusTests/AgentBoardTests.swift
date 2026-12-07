@@ -100,4 +100,93 @@ final class AgentBoardTests: XCTestCase {
         let none = AgentBoard.filter(cards, query: "zzz", host: "", agent: "") { $0 }
         XCTAssertEqual(AgentBoard.columns(none).map(\.column), AgentBoard.Column.allCases)
     }
+
+    // MARK: Last active and recap
+
+    private let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testAParsedReadCarriesHookRecordsAndTranscriptTimes() throws {
+        let marks = AgentBoard.Marks(nonce: "n")
+        let record = #"{"agent":"codex","state":"done","lane":"cx-demo","sessionID":"01a00000-0000-7000-8000-000000000001","message":"Done: the demo","event":"agent-turn-complete","updatedAt":"2026-11-25T10:00:00Z"}"#
+        let body = [marks.lanes, record, marks.times,
+                    "1795000000 /h/.codex/sessions/2026/11/25/rollout-2026-11-25T10-00-00-01a00000-0000-7000-8000-000000000001.jsonl",
+                    "not a line", marks.end].joined(separator: "\n") + "\n"
+        let snap = try XCTUnwrap(AgentBoard.parse(body, host: "hub", marks: marks))
+        XCTAssertEqual(snap.laneRecords.first?.message, "Done: the demo")
+        XCTAssertEqual(snap.transcripts?["01a00000-0000-7000-8000-000000000001"]?.modified, Date(timeIntervalSince1970: 1_795_000_000))
+        XCTAssertNil(AgentBoard.parse(marks.end + "\n", host: "hub", marks: marks)?.transcripts, "a read that did not look says so")
+    }
+
+    func testTheScriptListsActivityOnlyWhenAsked() {
+        let marks = AgentBoard.Marks()
+        XCTAssertTrue(AgentBoard.script(marks: marks).contains("-name '*.jsonl'"))
+        XCTAssertFalse(AgentBoard.script(marks: marks, listsActivity: false).contains("-name '*.jsonl'"))
+        XCTAssertTrue(AgentBoard.script(marks: marks, listsActivity: false).contains("lanes/*.json"))
+    }
+
+    func testACodexCardWithNoSummaryGetsItsHooksLastReplyAndLastActiveTime() {
+        let row = DisplayedExport.Row(title: "Demo", laneID: "L1", backend: "tmux", agent: "codex", sessionName: "cx-demo",
+                                      host: "hub", state: .notAttached)
+        let record = LaneStatus(agent: "codex", state: .done, lane: "cx-demo", sessionID: "01A00000-0000-7000-8000-000000000001",
+                                message: "**Fixed** the export. Tests pass.", event: "agent-turn-complete", updatedAt: t1)
+        let snap = AgentBoard.HostSnapshot(host: "hub", exports: [export("app.one", rows: [row])], runningApps: ["app.one"],
+                                           laneRecords: [record])
+        let card = AgentBoard.cards(from: [snap], localHost: "hub")[0]
+        XCTAssertEqual(card.column, .notRunning)
+        XCTAssertEqual(card.lastActiveAt, t1)
+        XCTAssertEqual(card.lastReply, "Fixed the export. Tests pass.")
+        XCTAssertEqual(card.recap, "Fixed the export. Tests pass.")
+    }
+
+    func testTheTranscriptTimeBeatsAnOlderHookRecordAndASummaryBeatsTheReply() {
+        let conversation = "01a00000-0000-7000-8000-000000000002"
+        let row = DisplayedExport.Row(title: "Demo", laneID: "L1", backend: "tmux", agent: "claude", sessionID: "x1",
+                                      attachedSessionID: conversation, sessionName: "demo", host: "hub", state: .idle)
+        let record = LaneStatus(agent: "claude", state: .done, lane: "demo", sessionID: conversation, message: "Stopped here",
+                                event: "Stop", updatedAt: t1)
+        let summary = AgentBoard.Summary(text: "Demo: half done", generatedAt: t1, conversationID: conversation)
+        let snap = AgentBoard.HostSnapshot(host: "hub", exports: [export("app.one", rows: [row])], summaries: [conversation: summary],
+                                           runningApps: ["app.one"], laneRecords: [record],
+                                           transcripts: [conversation: .init(modified: t1.addingTimeInterval(90), path: "/t/x.jsonl")])
+        let card = AgentBoard.cards(from: [snap], localHost: "hub")[0]
+        XCTAssertEqual(card.lastActiveAt, t1.addingTimeInterval(90))
+        XCTAssertNil(card.lastReply)
+        XCTAssertEqual(card.recap, "Demo: half done")
+        XCTAssertEqual(card.transcriptPath, "/t/x.jsonl")
+    }
+
+    func testARecordForAnotherConversationInTheSameTmuxNameIsIgnored() {
+        let row = DisplayedExport.Row(title: "Demo", laneID: "L1", backend: "tmux", agent: "claude",
+                                      attachedSessionID: "01a00000-0000-7000-8000-00000000000a", sessionName: "demo", host: "hub", state: .idle)
+        let record = LaneStatus(agent: "claude", state: .done, lane: "demo", sessionID: "01a00000-0000-7000-8000-00000000000b",
+                                message: "An older conversation", event: "Stop", updatedAt: t1)
+        let snap = AgentBoard.HostSnapshot(host: "hub", exports: [export("app.one", rows: [row])], runningApps: ["app.one"],
+                                           laneRecords: [record])
+        let card = AgentBoard.cards(from: [snap], localHost: "hub")[0]
+        XCTAssertNil(card.lastActiveAt)
+        XCTAssertNil(card.lastReply)
+    }
+
+    func testCardsInAColumnSortByLastActiveNewestFirst() {
+        func row(_ name: String) -> DisplayedExport.Row {
+            DisplayedExport.Row(title: name, laneID: name, backend: "tmux", agent: "codex", sessionName: name, host: "hub", state: .idle)
+        }
+        func record(_ name: String, _ at: TimeInterval) -> LaneStatus {
+            LaneStatus(agent: "codex", state: .done, lane: name, event: "agent-turn-complete", updatedAt: t1.addingTimeInterval(at))
+        }
+        let snap = AgentBoard.HostSnapshot(host: "hub", exports: [export("app.one", rows: [row("a"), row("b"), row("c")])],
+                                           runningApps: ["app.one"], laneRecords: [record("a", 10), record("b", 300), record("c", 100)])
+        XCTAssertEqual(AgentBoard.cards(from: [snap], localHost: "hub").map(\.title), ["b", "c", "a"])
+    }
+
+    func testARecapLineIsTheFirstSentenceWithoutMarkdownCutAtAWord() {
+        XCTAssertEqual(RecapLine.make("## Result\n\n**Merged** the pin PRs. Next is the rebuild."), "Result")
+        XCTAssertEqual(RecapLine.make("Merged the four pin pull requests and rebuilt both apps. Next is the rebuild."),
+                       "Merged the four pin pull requests and rebuilt both apps")
+        XCTAssertNil(RecapLine.make("   \n```\n---"))
+        let long = String(repeating: "word ", count: 60)
+        let line = RecapLine.make(long)
+        XCTAssertLessThanOrEqual(line?.count ?? 999, RecapLine.maxLength)
+        XCTAssertTrue(line?.hasSuffix("…") == true)
+    }
 }

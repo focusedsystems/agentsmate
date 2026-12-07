@@ -21,6 +21,12 @@ final class BoardModel: ObservableObject {
     private var localTimer: Timer?
     private var remoteTimer: Timer?
     private var inFlight: Set<String> = []
+    /// When each Mac was last asked for its transcript times: this Mac is
+    /// asked every half minute, not every poll, because that is a `find`.
+    private var activityRead: [String: Date] = [:]
+    /// The recap taken from the end of a transcript, by file, with the time
+    /// it was last written so an unchanged file is read once.
+    private var tails: [String: (modified: Date, line: String?)] = [:]
 
     init() {
         let registry = AgentHosts.load()
@@ -54,7 +60,9 @@ final class BoardModel: ObservableObject {
     private func read(host: String, remote: Bool) {
         guard inFlight.insert(host).inserted else { return }
         let marks = AgentBoard.Marks()
-        let script = AgentBoard.script(marks: marks, listsApps: remote)
+        let listsActivity = remote || Date().timeIntervalSince(activityRead[host] ?? .distantPast) >= 30
+        if listsActivity { activityRead[host] = Date() }
+        let script = AgentBoard.script(marks: marks, listsApps: remote, listsActivity: listsActivity)
         Task.detached(priority: .utility) {
             let output = Self.run(script: script, host: remote ? host : nil)
             let snapshot = output.flatMap { AgentBoard.parse($0, host: host, marks: marks) }
@@ -70,6 +78,7 @@ final class BoardModel: ObservableObject {
                 let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
                 snapshot.runningApps = running
             }
+            if snapshot.transcripts == nil { snapshot.transcripts = snapshots[host]?.transcripts }
             snapshots[host] = snapshot
             // Publish an answer only when it is news: a Mac that has answered
             // keeps its badge, and its tooltip time moves on every half minute.
@@ -79,8 +88,26 @@ final class BoardModel: ObservableObject {
         } else if hostStates[host] != .unreachable {
             hostStates[host] = .unreachable
         }
-        let next = AgentBoard.cards(from: Array(snapshots.values), localHost: localHost)
+        let next = withTailRecaps(AgentBoard.cards(from: Array(snapshots.values), localHost: localHost))
         if next != cards { cards = next }
+    }
+
+    /// A session with no summary and no reply from its hook, on this Mac:
+    /// the first line of the last reply at the end of its transcript, read
+    /// without waking the session and again only when the file changes.
+    private func withTailRecaps(_ cards: [AgentBoard.Card]) -> [AgentBoard.Card] {
+        cards.map { card in
+            guard card.recap == nil, isLocal(card.host), let path = card.transcriptPath,
+                  let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            else { return card }
+            if tails[path]?.modified != modified {
+                let reply = TranscriptDigest.read(path: path, prompts: 0)?.lastReply
+                tails[path] = (modified, reply.flatMap(RecapLine.make))
+            }
+            var card = card
+            card.lastReply = tails[path]?.line
+            return card
+        }
     }
 
     nonisolated static func run(script: String, host: String?) -> String? {

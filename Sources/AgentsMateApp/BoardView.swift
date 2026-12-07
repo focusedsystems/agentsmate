@@ -28,8 +28,10 @@ struct BoardView: View {
             Divider()
             HStack(alignment: .top, spacing: 12) {
                 ForEach(AgentBoard.columns(cards), id: \.column) { column in
-                    ColumnView(column: column.column, cards: column.cards, model: model,
-                               selection: $selection, confirmingStop: $confirmingStop)
+                    ColumnView(column: column.column, cards: column.cards, selection: $selection,
+                               isLocal: model.isLocal, open: model.open) { card in
+                        CardMenu(card: card, model: model, confirmingStop: $confirmingStop)
+                    }
                 }
             }
             .padding(12)
@@ -155,12 +157,15 @@ private struct FilterChip<Leading: View>: View {
     }
 }
 
-private struct ColumnView: View {
+struct ColumnView<Menu: View>: View {
     let column: AgentBoard.Column
     let cards: [AgentBoard.Card]
-    @ObservedObject var model: BoardModel
     @Binding var selection: AgentBoard.Card.ID?
-    @Binding var confirmingStop: AgentBoard.Card?
+    let isLocal: (String) -> Bool
+    let open: (AgentBoard.Card) -> Void
+    /// Whether the cards scroll; an image render cannot draw a scroll view.
+    var scrolls = true
+    @ViewBuilder let menu: (AgentBoard.Card) -> Menu
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -169,27 +174,32 @@ private struct ColumnView: View {
                 Text("\(cards.count)").font(.headline).foregroundStyle(.secondary).monospacedDigit()
             }
             .padding(.horizontal, 4)
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    if cards.isEmpty {
-                        Text("None").foregroundStyle(.secondary).padding(.top, 20)
-                    }
-                    ForEach(cards) { card in
-                        CardView(card: card, selected: selection == card.id, isLocal: model.isLocal(card.host))
-                            .onTapGesture {
-                                selection = card.id
-                                model.open(card)
-                            }
-                            .contextMenu { CardMenu(card: card, model: model, confirmingStop: $confirmingStop) }
-                    }
-                }
+            if scrolls {
+                ScrollView { LazyVStack(spacing: 8) { list } }
+                    .scrollIndicators(.never)
+            } else {
+                VStack(spacing: 8) { list }
+                Spacer(minLength: 0)
             }
-            .scrollIndicators(.never)
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.2)))
+    }
+
+    @ViewBuilder private var list: some View {
+        if cards.isEmpty {
+            Text("None").foregroundStyle(.secondary).padding(.top, 20)
+        }
+        ForEach(cards) { card in
+            CardView(card: card, selected: selection == card.id, isLocal: isLocal(card.host))
+                .onTapGesture {
+                    selection = card.id
+                    open(card)
+                }
+                .contextMenu { menu(card) }
+        }
     }
 }
 
@@ -221,7 +231,7 @@ struct CardMenu: View {
     }
 }
 
-private struct CardView: View {
+struct CardView: View {
     let card: AgentBoard.Card
     let selected: Bool
     let isLocal: Bool
@@ -233,9 +243,13 @@ private struct CardView: View {
                     .accessibilityLabel(card.column.title)
                 Text(card.title).font(.headline).lineLimit(1)
                 Spacer(minLength: 4)
-                if let at = card.updatedAt {
+                if let at = card.activity {
                     Text(min(at, Date()), format: .relative(presentation: .named, unitsStyle: .abbreviated))
                         .font(.caption).foregroundStyle(.secondary)
+                        .help("Last active " + at.formatted(date: .complete, time: .standard))
+                        .accessibilityLabel("Last active " + at.formatted(.relative(presentation: .named, unitsStyle: .wide)))
+                } else {
+                    Text("no activity seen").font(.caption).foregroundStyle(.tertiary)
                 }
             }
             if let title = card.sessionTitle, !title.isEmpty {
@@ -243,6 +257,9 @@ private struct CardView: View {
             }
             if let summary = card.summary, !summary.isEmpty {
                 Text(summary).font(.callout).lineLimit(3)
+            } else if let reply = card.lastReply, !reply.isEmpty {
+                Text(reply).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                    .help("The agent's last reply; no summary was written for this session")
             }
             HStack(spacing: 5) {
                 if let icon = AppInfo.icon(card.app) {
