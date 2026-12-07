@@ -2148,7 +2148,9 @@ public final class AgentLaneStore: ObservableObject {
                 fold(foundRow: id, into: owner)
             }
         }
-        let wanted = DetachedSessions.unclaimed(inScope, lanes: rows, backends: backends, heldSessionIDs: heldSessionIDs,
+        let holders = rows.filter { !holdsNoBackgroundSession($0) }
+        let held = heldSessionIDs.filter { id, _ in holders.contains { $0.id == id } }
+        let wanted = DetachedSessions.unclaimed(inScope, lanes: holders, backends: backends, heldSessionIDs: held,
                                                 ownedSessionIDs: ownedSessionIDs,
                                                 exactHosts: Set(hubFound.compactMap(\.session.host)))
             .filter { !isHidden($0.session) && !sharedHiddenFound.contains(DetachedSessions.laneID($0)) }
@@ -3363,8 +3365,7 @@ public final class AgentLaneStore: ObservableObject {
     private func resolveOwners() {
         var claims: [SessionIdentity.Claim] = []
         for lane in lanes where !detachedIDs.contains(lane.id) {
-            // A tmux row owns no Claude background session, whatever a binding, the ledger or its name says.
-            if let backend = backends[lane.backendID], DetachedSessions.isTmuxLane(backend) { continue }
+            if holdsNoBackgroundSession(lane) { continue }
             let owned: DetachedSessions.OwnedSession
             let source: SessionIdentity.Source
             if let merged = mergedSessions[lane.id] {
@@ -5045,8 +5046,8 @@ public final class AgentLaneStore: ObservableObject {
                 func allowed(_ r: LaneStatus?) -> LaneStatus? {
                     guard let r else { return nil }
                     guard SessionIdentity.accepts(rowAgent: agent, recordAgent: r.agent) else { return nil }
-                    // A background session that merely shares a tmux row's name or folder is not that row's.
-                    if r.isBackgroundSession, DetachedSessions.isTmuxLane(session.backend) { return nil }
+                    // A background session that merely shares a running tmux row's name or folder is not that row's.
+                    if r.isBackgroundSession, holdsNoBackgroundSession(session.lane) { return nil }
                     if let short = r.agentID, let owner = ownerOfShort[short], owner != session.id { return nil }
                     return r
                 }
@@ -5204,8 +5205,23 @@ public final class AgentLaneStore: ObservableObject {
 
     private var lastPresence: [LanePresence]?
 
+    /// A row running in tmux, as the presence sources list it: its session is a tmux session, so a Claude background
+    /// session that shares its name or folder is a session of its own, never this row's, whatever the row saved.
+    private func holdsNoBackgroundSession(_ lane: AgentLane) -> Bool {
+        guard let backend = backends[lane.backendID], DetachedSessions.isTmuxLane(backend),
+              (backend as? CommandLaneBackend)?.statusAgent == "claude" else { return false }
+        return sessions[lane.id]?.isPresent == true
+    }
+
     func apply(presence: [LanePresence]) {
         lastPresence = presence
+        let runningBefore = Set(lanes.filter(holdsNoBackgroundSession).map(\.id))
+        defer {
+            if Set(lanes.filter(holdsNoBackgroundSession).map(\.id)) != runningBefore {
+                resolveOwners()
+                reconcileDetached()
+            }
+        }
         for session in sessions.values {
             let match = statusMatch(for: session)
             var found = presence.locate(for: session.lane, match: match)

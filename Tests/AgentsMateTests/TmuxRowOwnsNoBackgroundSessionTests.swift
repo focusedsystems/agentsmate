@@ -49,7 +49,8 @@ final class TmuxRowOwnsNoBackgroundSessionTests: XCTestCase {
         store.received(found: [.init(backendID: "bg", session: DiscoveredSession(
             kind: ClaudeBackgroundLaneBackend.kind, name: "projects", directory: "/w/projects",
             sessionID: "e525f429-4a0a-41ba-8e5a-50acafb19949", agentID: "e525f429"))])
-        XCTAssertNil(store.ownedSession(for: row), "a tmux row owns no background session")
+        store.apply(presence: [LanePresence(name: "projects", directory: "/w/projects", attachedClients: 0, hasAgent: true)])
+        XCTAssertNil(store.ownedSession(for: row), "a tmux row running in tmux owns no background session")
         XCTAssertEqual(store.detachedIDs.count, 1, "the session shows as a found row of its own")
         let found = store.detachedIDs.first!
         XCTAssertTrue(starts[found]?.contains("e525f429") ?? false, "and it attaches: \(starts)")
@@ -63,6 +64,5 @@ final class TmuxRowOwnsNoBackgroundSessionTests: XCTestCase {
         let lane = AgentLane(id: "row", title: "projects", directory: URL(fileURLWithPath: "/w/projects"), backendID: "t")
         XCTAssertTrue(backend.statusMatch(for: lane).find(in: [background()])?.isBackgroundSession == true,
                       "the name alone does match; the store refuses such a record for a tmux row")
-        XCTAssertFalse(DetachedSessions.runsClaude(backend), "a tmux lane is no holder of a background session")
     }
 }
