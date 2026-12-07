@@ -255,6 +255,15 @@ public final class AgentLaneStore: ObservableObject {
         /// The bundle id this app records itself under in ``sessionOwnerFile``;
         /// nil is the running bundle's.
         public var ownerAppID: String?
+        /// Which app attaches a session that several apps on one Mac list. A session is attached in one terminal
+        /// per Mac: the app with the higher number attaches it, and on a tie the app with the lexically smaller
+        /// bundle id does. The others show the row running with "Open in <app>". The default, 0, leaves the choice
+        /// to the bundle ids. An app that lists everything (a hub) sets a lower number than the apps that list a
+        /// part of it, so each part is attached where it belongs.
+        public var attachPriority: Int = 0
+        /// Where the other apps on this Mac and what they list are read, to apply ``attachPriority``. The running
+        /// app's own by default, nil outside an app bundle; nil turns the rule off.
+        public var attachPeers: AttachPeers? = .standard
         /// Whether a lane's repository is shared with another app. A lane it
         /// says is not shared is always this app's to notify about; nil
         /// treats every lane that way, so an app that cannot tell notifies as
@@ -718,6 +727,7 @@ public final class AgentLaneStore: ObservableObject {
             startHostListing()
         }
         startLaneRequests()
+        startAttachDeferral()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             // Terminals ending as the app quits are not the person closing
@@ -734,6 +744,8 @@ public final class AgentLaneStore: ObservableObject {
     private var terminationObserver: NSObjectProtocol?
     /// Watches for ``LaneRequest``s from other processes.
     var laneRequestObserver: NSObjectProtocol?
+    /// Looks at the other apps on this Mac again (``AttachPeers``).
+    var attachDeferralTimer: Timer?
 
     // MARK: History
 
@@ -2134,6 +2146,8 @@ public final class AgentLaneStore: ObservableObject {
     /// or now has a row of its own, unless they are attached here.
     private func reconcileDetached() {
         guard configuration.findsDetachedSessions else { return }
+        enterPass()
+        defer { leavePass() }
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
         let inScope = configuration.sessionScope.map { scope in
             discovered.filter { scope($0.session.directory, $0.session.host) }
@@ -2792,7 +2806,7 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
     /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
-    private var reattachConsidered: Set<AgentLane.ID> = []
+    var reattachConsidered: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
     var presenceAnswered = false
     private var presenceAnsweredSubscription: AnyCancellable?
@@ -2810,6 +2824,8 @@ public final class AgentLaneStore: ObservableObject {
     ///   focused or claimed, and nothing is resumed, created, stopped or renamed. A session that has ended stays an
     ///   inactive row.
     func reattachOpenLanes() {
+        enterPass()
+        defer { leavePass() }
         queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
         if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil, discovered.isEmpty {
@@ -2933,6 +2949,8 @@ public final class AgentLaneStore: ObservableObject {
     private func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
         launchReattachPending.remove(id)
         guard let session = sessions[id] else { return }
+        // Another app on this Mac holds this session's terminal: this row shows it running and attaches nothing.
+        if deferAttach(session) { return }
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         session.start(configuration: configuration, font: font)
@@ -2940,6 +2958,7 @@ public final class AgentLaneStore: ObservableObject {
 
     private func attachOnly(_ id: AgentLane.ID, with launch: TerminalLaunch, focus: Bool) {
         guard let session = sessions[id] else { return }
+        if deferAttach(session) { return }
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         // Reattaching what was open at launch is not the person working in it.
@@ -4476,6 +4495,18 @@ public final class AgentLaneStore: ObservableObject {
         recordVisit(id)
         if id == splitID { splitID = selectedID == id ? nil : selectedID }
         selectedID = id
+        // One terminal per session per Mac: a running session another app holds is not attached a second time here.
+        // The person's open brings that app forward at this row; anything else only selects the row.
+        if !session.isAttached, deferAttach(session) {
+            if origin == .person {
+                openInOwner(session)
+                noteSharedSelectionChange()
+                automaticViewOperations.removeValue(forKey: id)
+                openLaneCoordinator?.personSelected(id)
+            }
+            updateShown()
+            return
+        }
         let starting = !session.isAttached
         if !suppressOwnerClaim { claimOwnership(of: session) }
         start(session)
@@ -5113,6 +5144,8 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     private func apply(_ records: [LaneStatus]) {
+        enterPass()
+        defer { leavePass() }
         refreshLedgerSessions(records: records)
         recordBackgroundSessionIDs(records)
         var held: [AgentLane.ID: [String]] = [:]
@@ -5170,7 +5203,7 @@ public final class AgentLaneStore: ObservableObject {
         defer {
             noticeStatusSessions(records)
             // Rows and sessions appear and answer as the status feed does; launch's reattach follows them for a while.
-            reattachOpenLanes()
+            requestFollowUp(reattach: true)
         }
         // A queued rename is applied as soon as its session runs, not at the next sweep.
         for id in startedRunning { flushPendingRename(id) }
@@ -5180,7 +5213,7 @@ public final class AgentLaneStore: ObservableObject {
         if held != heldSessionIDs || owned != ownedSessionIDs {
             heldSessionIDs = held
             ownedSessionIDs = owned
-            if !discovered.isEmpty { reconcileDetached() }
+            if !discovered.isEmpty { requestFollowUp(reconcile: true) }
         }
     }
 
@@ -5388,6 +5421,8 @@ public final class AgentLaneStore: ObservableObject {
     /// a row does neither for a stopped session; only this does.
     public func openAction(_ id: AgentLane.ID, focus: Bool = true) {
         guard let session = sessions[id] else { return }
+        // A session another app on this Mac holds is neither attached nor resumed here: open brings that app forward.
+        if !session.isAttached, deferAttach(session) { return open(id, focus: focus, origin: .person) }
         if session.endedSession != nil, !session.isAttached { return reattach(id, origin: .person) }
         if !session.isAttached, session.attachOnlyLaunch == nil, canResumeBackground(id) {
             return openClaudeRow(id, focus: focus, restart: false)
@@ -5425,19 +5460,100 @@ public final class AgentLaneStore: ObservableObject {
     private func holdsNoBackgroundSession(_ lane: AgentLane) -> Bool {
         guard let backend = backends[lane.backendID], DetachedSessions.isTmuxLane(backend),
               (backend as? CommandLaneBackend)?.statusAgent == "claude" else { return false }
-        return sessions[lane.id]?.isPresent == true
+        return tmuxHolders.contains(lane.id) || (!tmuxHoldersKnown && sessions[lane.id]?.isPresent == true)
+    }
+
+    /// The rows whose own tmux session the presence sources list with an agent running in it, as of the last
+    /// ``apply(presence:)``.
+    private var tmuxHolders: Set<AgentLane.ID> = [] { didSet { tmuxHoldersKnown = true } }
+    private var tmuxHoldersKnown = false
+
+    // MARK: One pass at a time
+
+    /// How many of reconcile, apply and reattach are running, one inside another.
+    private var passDepth = 0
+    /// The most it has been, for tests.
+    private(set) var passDepthHighWater = 0
+    var followUpReconcile = false
+    var followUpReattach = false
+    private var drainingFollowUps = false
+    /// How many follow-up passes may run one after another before the state is called non-converging.
+    static let followUpLimit = 5
+    /// How many times that limit was reached, for tests.
+    private(set) var followUpLimitHits = 0
+
+    /// For tests: told before each follow-up pass.
+    var followUpHookForTests: (() -> Void)?
+
+    private func enterPass() {
+        passDepth += 1
+        passDepthHighWater = max(passDepthHighWater, passDepth)
+    }
+
+    private func leavePass() {
+        passDepth -= 1
+        if passDepth == 0 { drainFollowUps() }
+    }
+
+    /// Ask for a reconcile or a reattach from inside apply. Called by itself (the caller is the only pass
+    /// running) it runs now; called inside another pass it is noted and runs once, after that pass ends, so
+    /// the passes never call each other recursively.
+    private func requestFollowUp(reconcile: Bool = false, reattach: Bool = false) {
+        guard passDepth > 1 else {
+            if reconcile { reconcileDetached() }
+            if reattach { reattachOpenLanes() }
+            return
+        }
+        followUpReconcile = followUpReconcile || reconcile
+        followUpReattach = followUpReattach || reattach
+    }
+
+    /// Run the follow-ups the last pass asked for, one coalesced pass at a time, up to ``followUpLimit`` in a row.
+    private func drainFollowUps() {
+        guard !drainingFollowUps, followUpReconcile || followUpReattach else { return }
+        drainingFollowUps = true
+        defer { drainingFollowUps = false }
+        var passes = 0
+        while followUpReconcile || followUpReattach {
+            guard passes < Self.followUpLimit else {
+                followUpLimitHits += 1
+                followUpReconcile = false
+                followUpReattach = false
+                Logger(subsystem: "AgentsMate", category: "Reconcile")
+                    .error("Rows did not settle after \(Self.followUpLimit, privacy: .public) passes in a row; stopped until the next change.")
+                return
+            }
+            passes += 1
+            followUpHookForTests?()
+            let reconcile = followUpReconcile, reattach = followUpReattach
+            followUpReconcile = false
+            followUpReattach = false
+            if reconcile { reconcileDetached() }
+            if reattach { reattachOpenLanes() }
+        }
     }
 
     func apply(presence: [LanePresence]) {
+        enterPass()
+        defer { leavePass() }
         lastPresence = presence
         let runningBefore = Set(lanes.filter(holdsNoBackgroundSession).map(\.id))
+        var holding: Set<AgentLane.ID> = []
         defer {
+            tmuxHolders = holding
             if Set(lanes.filter(holdsNoBackgroundSession).map(\.id)) != runningBefore {
                 resolveOwners()
-                reconcileDetached()
+                requestFollowUp(reconcile: true)
             }
         }
         for session in sessions.values {
+            // Whether the row's own tmux session runs is read by the row's own match, never by the match it
+            // takes once it owns a background session (``statusMatch(for:records:)``): owning one changes that
+            // match to the folder, which finds some other tmux session there, and that flipped the ownership
+            // and the presence back and forth without end.
+            if presence.locate(for: session.lane, match: session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)).map({ $0.presence.hasAgent != false }) == true {
+                holding.insert(session.id)
+            }
             let match = statusMatch(for: session)
             var found = presence.locate(for: session.lane, match: match)
             // A pane with no Claude or Codex process is not a running agent.

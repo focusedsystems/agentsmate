@@ -158,7 +158,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     @Published public private(set) var orphanSummarised = false
     func update(orphanSummarised summarised: Bool) { if summarised != orphanSummarised { orphanSummarised = summarised } }
     /// Whether the row draws the "running, nothing attached" mark.
-    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised }
+    public var showsOrphanMark: Bool { isOrphan && !orphanSummarised && openElsewhere == nil }
     /// A presence source lists the lane's session as running.
     @Published public private(set) var isPresent = false
     /// The presence source found the session by its tmux name, so it is
@@ -188,10 +188,18 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         if pending != isAttachPending { isAttachPending = pending }
     }
 
+    /// Another app on this Mac has this row's running session in its terminal, so this row attaches nothing and
+    /// offers to open that app instead (``AgentLaneStore/attachDeferral(for:)``).
+    @Published public private(set) var openElsewhere: OpenElsewhere?
+
+    func update(openElsewhere other: OpenElsewhere?) {
+        if other != openElsewhere { openElsewhere = other }
+    }
+
     /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
     /// here does not count, since launch attaches every running session it can and a row left over is either one that
     /// cannot be attached by itself (a Codex session that is not in tmux) or one the person closed.
-    public var isActive: Bool { isAttached || (isAttachPending && isAlive) }
+    public var isActive: Bool { isAttached || (isAttachPending && isAlive) || (openElsewhere != nil && isAlive) }
     /// Bumped on every start, so SwiftUI re-hosts the new view.
     @Published public private(set) var generation = 0
     @Published public var wantsFocus = false

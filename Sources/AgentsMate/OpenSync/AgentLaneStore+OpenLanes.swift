@@ -120,6 +120,8 @@ extension AgentLaneStore: OpenLaneHost {
 
     public func startAttach(laneID: String, line: String, size: (columns: Int, rows: Int)?, operation: OpenLaneOperation) -> Bool {
         guard let session = sessions[laneID], !session.isAttached, let lane = lanes.first(where: { $0.id == laneID }) else { return false }
+        // One terminal per session per Mac: a session another app on this Mac holds is not attached a second time.
+        if deferAttach(session) { return false }
         session.resumeOnStart = false
         // The terminal starts at the window's size when it is known, so the first client of a session nobody has
         // open does not give it a size nobody chose. A later layout may still change it. Only a view that never ran: one

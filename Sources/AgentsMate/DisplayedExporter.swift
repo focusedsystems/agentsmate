@@ -227,7 +227,8 @@ extension AgentLaneStore {
         return DisplayedExport(
             app: .init(bundleID: Bundle.main.bundleIdentifier ?? "", version: info?["CFBundleShortVersionString"] as? String,
                        build: info?["CFBundleVersion"] as? String,
-                       agentsMateCommit: configuration.agentsMateCommit ?? Configuration.bundledAgentsMateCommit),
+                       agentsMateCommit: configuration.agentsMateCommit ?? Configuration.bundledAgentsMateCommit,
+                       attachPriority: configuration.attachPriority),
             lastDiscoveryFinishedAt: lastDiscoveryFinishedAt,
             filter: .init(show: "all",
                           statuses: LaneStatusFilter.allCases.filter(filters.contains).map(Self.exportName),

@@ -1,0 +1,224 @@
+import AppKit
+import AgentsMateStatus
+
+/// A row whose running session another app on this Mac has the terminal for. The row stays as it is, running,
+/// and offers "Open in <app>" in place of a second terminal.
+public struct OpenElsewhere: Equatable, Sendable {
+    public var appName: String
+    public var bundleID: String
+    /// The row's lane id in that app, so a show request finds it at once.
+    public var laneID: String?
+    /// What names the session there, for the request's fallback match.
+    public var sessionID: String?
+    public var sessionName: String?
+    public var host: String?
+
+    public init(appName: String, bundleID: String, laneID: String? = nil, sessionID: String? = nil,
+                sessionName: String? = nil, host: String? = nil) {
+        self.appName = appName
+        self.bundleID = bundleID
+        self.laneID = laneID
+        self.sessionID = sessionID
+        self.sessionName = sessionName
+        self.host = host
+    }
+}
+
+/// One terminal per session per Mac. When several apps on a Mac list the same running session, only the app that wins
+/// attaches it (``AgentLaneStore/Configuration/attachPriority``); the others show the row running and offer to open
+/// the winner. This is where the apps and what each lists are read, so a test can stand in for the Mac.
+public struct AttachPeers: Sendable {
+    /// What a peer app lists, read from its `displayed.json`.
+    public struct Peer: Equatable, Sendable {
+        public var bundleID: String
+        public var name: String
+        public var priority: Int
+        public var rows: [DisplayedExport.Row]
+
+        public init(bundleID: String, name: String, priority: Int, rows: [DisplayedExport.Row]) {
+            self.bundleID = bundleID
+            self.name = name
+            self.priority = priority
+            self.rows = rows
+        }
+    }
+
+    /// This app's bundle id.
+    public var ownBundleID: String
+    /// The apps running on this Mac now, each with the name it shows, by bundle id.
+    public var runningApps: @Sendable () -> [String: String]
+    /// What the app with this bundle id lists, or nil when it has no readable export.
+    public var export: @Sendable (String) -> DisplayedExport?
+    /// Brings the app forward with the row selected: sends the request and opens the app.
+    public var show: @MainActor @Sendable (OpenElsewhere, LaneRequest) -> Void
+
+    public init(ownBundleID: String, runningApps: @escaping @Sendable () -> [String: String],
+                export: @escaping @Sendable (String) -> DisplayedExport?,
+                show: @escaping @MainActor @Sendable (OpenElsewhere, LaneRequest) -> Void) {
+        self.ownBundleID = ownBundleID
+        self.runningApps = runningApps
+        self.export = export
+        self.show = show
+    }
+
+    /// The running apps of this Mac and their `displayed.json` files. Nil outside an app bundle, so a test host or a
+    /// command-line tool never reads or shows anything.
+    public static var standard: AttachPeers? {
+        guard let own = Bundle.main.bundleIdentifier, !own.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return AttachPeers(
+            ownBundleID: own,
+            runningApps: {
+                var found: [String: String] = [:]
+                for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+                    guard let id = app.bundleIdentifier, found[id] == nil else { continue }
+                    found[id] = app.localizedName ?? id
+                }
+                return found
+            },
+            export: { DisplayedExport.load(DisplayedExport.standardURL(bundleID: $0)) },
+            show: { target, request in
+                request.send()
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target.bundleID) else { return }
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            })
+    }
+
+    /// The running peers that list something: every other running app with a readable export.
+    func peers() -> [Peer] {
+        runningApps().compactMap { id, name in
+            guard id != ownBundleID, let export = export(id) else { return nil }
+            return Peer(bundleID: id, name: name, priority: export.app.attachPriority ?? 0, rows: export.rows)
+        }
+    }
+}
+
+/// What names a session, to find the same one in another app's list.
+struct AttachIdentity: Equatable {
+    /// The agent's session ids for the row (short id, conversation id), lowercased.
+    var ids: Set<String> = []
+    /// The tmux session name, for a tmux row only.
+    var tmuxName: String?
+    var host: String?
+
+    var isEmpty: Bool { ids.isEmpty && tmuxName == nil }
+}
+
+enum AttachDeferral {
+    /// Whether the app with `theirs` wins the session over the app with `mine`: the higher priority, and on a tie the
+    /// lexically smaller bundle id.
+    static func wins(theirs: (priority: Int, bundleID: String), over mine: (priority: Int, bundleID: String)) -> Bool {
+        theirs.priority != mine.priority ? theirs.priority > mine.priority : theirs.bundleID < mine.bundleID
+    }
+
+    /// The winning peer that lists exactly this session, the best of them when several do. Matching is exact: the
+    /// same agent session id, or the same tmux session name, on the same host. Never a folder, a title or a prefix.
+    static func owner(of identity: AttachIdentity, ownBundleID: String, ownPriority: Int, peers: [AttachPeers.Peer],
+                      sameHost: (String?, String?) -> Bool) -> OpenElsewhere? {
+        guard !identity.isEmpty else { return nil }
+        var best: (peer: AttachPeers.Peer, row: DisplayedExport.Row)?
+        for peer in peers where wins(theirs: (peer.priority, peer.bundleID), over: (ownPriority, ownBundleID)) {
+            guard let row = peer.rows.first(where: { matches($0, identity, sameHost: sameHost) }) else { continue }
+            if let current = best, wins(theirs: (current.peer.priority, current.peer.bundleID), over: (peer.priority, peer.bundleID)) { continue }
+            best = (peer, row)
+        }
+        guard let (peer, row) = best else { return nil }
+        return OpenElsewhere(appName: peer.name, bundleID: peer.bundleID, laneID: row.laneID,
+                             sessionID: row.sessionID ?? row.attachedSessionID, sessionName: row.sessionName, host: row.host)
+    }
+
+    private static func matches(_ row: DisplayedExport.Row, _ identity: AttachIdentity,
+                                sameHost: (String?, String?) -> Bool) -> Bool {
+        // A row that shows its session stopped holds no terminal for anyone.
+        guard row.state != .stopped, sameHost(row.host, identity.host) else { return false }
+        for id in [row.sessionID, row.attachedSessionID] {
+            if let id = id?.lowercased(), !id.isEmpty, identity.ids.contains(id) { return true }
+        }
+        if row.backend == "tmux", let name = row.sessionName, !name.isEmpty, name == identity.tmuxName { return true }
+        return false
+    }
+}
+
+extension AgentLaneStore {
+    /// How often the apps on this Mac are looked at again, so an app that quits or stops listing a session is
+    /// followed by an attach within this long.
+    static let attachDeferralPoll: TimeInterval = 3
+
+    /// What names the row's session, as the exporter would write it.
+    func attachIdentity(of session: AgentLaneSession) -> AttachIdentity {
+        let lane = session.lane
+        var identity = AttachIdentity()
+        let running = session.record.flatMap { $0.state == .ended ? nil : $0 }
+        for id in [lane.agentSessionID, ownedSession(for: lane)?.agentID, running?.agentID, running?.sessionID] {
+            if let id = id?.lowercased(), !id.isEmpty { identity.ids.insert(id) }
+        }
+        if session.backend.keepsRunningWhenDetached, let name = lane.sessionName ?? session.backend.sessionName(for: lane), !name.isEmpty {
+            identity.tmuxName = name
+        }
+        identity.host = liveHost(for: lane) ?? DetachedSessions.laneHost(session.backend) ?? lane.host
+        return identity
+    }
+
+    /// The app that holds this row's session on this Mac, read now: nil when this app is the one to attach it.
+    /// Only a row whose session is running is ever deferred, and one already attached here keeps its terminal.
+    func attachDeferral(for session: AgentLaneSession) -> OpenElsewhere? {
+        guard let peers = configuration.attachPeers, !session.isAttached,
+              session.isAlive || session.isAttachPending || detachedIDs.contains(session.id) else { return nil }
+        return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
+                                    ownPriority: configuration.attachPriority, peers: peers.peers(),
+                                    sameHost: { Self.sameHost($0, $1) })
+    }
+
+    /// Look at every unattached row again. A row another app now holds is marked; one that was held and is free
+    /// is let attach, as at launch.
+    func refreshAttachDeferrals() {
+        guard configuration.attachPeers != nil else { return }
+        var freed = false
+        for session in sessions.values {
+            let now = Self.attachesWhenFollowing(session.backend) ? attachDeferral(for: session) : nil
+            let was = session.openElsewhere
+            guard now != was else { continue }
+            session.update(openElsewhere: now)
+            if was != nil, now == nil, !session.isAttached {
+                // Looked at again: the launch rules decide whether its session is running and attach it.
+                requeueForAttach(session.id)
+                freed = true
+            }
+        }
+        if freed { reattachOpenLanes() }
+    }
+
+    /// Whether another app on this Mac holds the row's session, read now; the row is marked or cleared to match.
+    /// Every automatic attach and every open asks this first.
+    func deferAttach(_ session: AgentLaneSession) -> Bool {
+        guard configuration.attachPeers != nil else { return false }
+        let other = Self.attachesWhenFollowing(session.backend) ? attachDeferral(for: session) : nil
+        session.update(openElsewhere: other)
+        return other != nil
+    }
+
+    /// Let launch's reattach look at the row again.
+    func requeueForAttach(_ id: AgentLane.ID) {
+        reattachConsidered.remove(id)
+    }
+
+    func startAttachDeferral() {
+        guard configuration.attachPeers != nil, attachDeferralTimer == nil else { return }
+        attachDeferralTimer = Timer.scheduledTimer(withTimeInterval: Self.attachDeferralPoll, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAttachDeferrals() }
+        }
+        refreshAttachDeferrals()
+    }
+
+    /// Bring the owning app forward with the row's session selected. Attaches nothing here.
+    @discardableResult
+    func openInOwner(_ session: AgentLaneSession) -> Bool {
+        guard let peers = configuration.attachPeers, let target = attachDeferral(for: session) else { return false }
+        let request = LaneRequest(action: .show, app: target.bundleID, laneID: target.laneID, sessionID: target.sessionID,
+                                  conversationID: nil, sessionName: target.sessionName, host: target.host,
+                                  click: true, machine: agentHosts?.selfName)
+        peers.show(target, request)
+        return true
+    }
+}
