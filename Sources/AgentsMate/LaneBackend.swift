@@ -498,7 +498,14 @@ public struct CommandLaneBackend: LaneBackend {
             }
             return .lane(name)
         }
-        let byFolder = LaneStatusMatch.directory(lane.path, agent: statusAgent)
+        // A tmux lane whose app says how its sessions are named is matched by that name and never by folder:
+        // any other session working in the same folder (a Claude background session, say) is not this row's.
+        let byFolder: LaneStatusMatch
+        if keepsRunningWhenDetached, let name = tmuxSessions?.sessionName?(lane) {
+            byFolder = .lane(name)
+        } else {
+            byFolder = .directory(lane.path, agent: statusAgent)
+        }
         guard let file = sessionIDFile?(lane),
               let raw = try? String(contentsOf: file, encoding: .utf8) else { return byFolder }
         let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
