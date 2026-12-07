@@ -27,6 +27,13 @@ public struct LanePresence: Equatable, Sendable {
 /// Somewhere that lists running sessions, polled on the status feed's timer.
 public protocol LanePresenceSource: Sendable {
     func sessions() async -> [LanePresence]
+    /// What the source lists, or nil when it could not tell (it was cut off or failed). Nil is not an empty
+    /// list: nothing is said to be running or not, so no row is judged on it. Defaults to ``sessions()``.
+    func answer() async -> [LanePresence]?
+}
+
+public extension LanePresenceSource {
+    func answer() async -> [LanePresence]? { await sessions() }
 }
 
 /// Every tmux session on this Mac, with its attached-client count and the
@@ -35,7 +42,8 @@ public struct TmuxPresenceSource: LanePresenceSource {
     public let tmux: String
 
     /// `tmux` is a path, or a name found in the usual install folders.
-    public init(tmux: String = "tmux") {
+    public init(tmux: String = "tmux", timeout: TimeInterval = TmuxPresenceSource.defaultTimeout) {
+        self.timeout = timeout
         if tmux.contains("/") {
             self.tmux = tmux
         } else {
@@ -46,20 +54,38 @@ public struct TmuxPresenceSource: LanePresenceSource {
         }
     }
 
-    public func sessions() async -> [LanePresence] {
-        let tmux = tmux
-        return await Task.detached(priority: .background) { () -> [LanePresence] in
+    public func sessions() async -> [LanePresence] { await answer() ?? [] }
+
+    /// How long `tmux list-sessions` may take before the answer is given up as unknown. A busy Mac runs it slowly;
+    /// being cut off is not the same as there being no sessions.
+    public static let defaultTimeout: TimeInterval = 20
+    public let timeout: TimeInterval
+
+    public func answer() async -> [LanePresence]? {
+        let tmux = tmux, timeout = timeout
+        return await Task.detached(priority: .utility) { () -> [LanePresence]? in
             let process = Process()
-            process.qualityOfService = .background
+            process.qualityOfService = .utility
             process.executableURL = URL(fileURLWithPath: tmux)
             process.arguments = ["-u", "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_current_path}\t#{pane_pid}"]
             let pipe = Pipe()
+            let errors = Pipe()
             process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return [] }
-            DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 5) { if process.isRunning { process.terminate() } }
+            process.standardError = errors
+            guard (try? process.run()) != nil else { return nil }
+            let cut = Locked(false)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                if process.isRunning { cut.set(true); process.terminate() }
+            }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
+            if cut.get() { return nil }
+            // With no tmux server there are no sessions, and that is an answer; any other failure is not.
+            if process.terminationStatus != 0 {
+                guard message.contains("no server running") || message.contains("No such file or directory") else { return nil }
+                return []
+            }
             let listed = Self.parse(String(decoding: data, as: UTF8.self))
             let table = AgentProcesses.table()
             return listed.map { entry in
@@ -109,6 +135,15 @@ extension Array where Element == LanePresence {
 
 /// Whether a Claude or Codex process runs under a tmux pane, from the process
 /// table rather than anything the terminal printed.
+/// A flag a timer sets on one thread and a reader reads on another.
+final class Locked<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func get() -> Value { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ new: Value) { lock.lock(); value = new; lock.unlock() }
+}
+
 enum AgentProcesses {
     struct Entry: Equatable { var pid: Int; var parent: Int; var command: String }
 
@@ -142,7 +177,7 @@ enum AgentProcesses {
 
     static func table() -> [Entry] {
         let process = Process()
-        process.qualityOfService = .background
+        process.qualityOfService = .utility
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-axo", "pid=,ppid=,command="]
         let pipe = Pipe()

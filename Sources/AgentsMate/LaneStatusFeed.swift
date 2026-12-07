@@ -52,8 +52,16 @@ public final class LaneStatusFeed: ObservableObject {
         self.sourceInterval = sourceInterval
     }
 
+    /// Held while the feed runs. Without it macOS naps an app with no window in front, and the timers that list
+    /// the running sessions stop firing, so nothing running is found. It allows the Mac to sleep when idle.
+    private(set) var activity: (any NSObjectProtocol)?
+
     public func start() {
         guard reloadTimer == nil else { return }
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                             reason: "Listing the running agent sessions")
+        }
         try? FileManager.default.createDirectory(at: directory.url, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: directory.notesURL, withIntermediateDirectories: true)
         reload()
@@ -75,6 +83,8 @@ public final class LaneStatusFeed: ObservableObject {
     }
 
     public func stop() {
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
         for source in watchers { source.cancel() }
         watchers = []
         reloadTimer?.invalidate()
@@ -99,13 +109,20 @@ public final class LaneStatusFeed: ObservableObject {
             var all: [LaneStatus] = []
             for source in sources { all += await source.records() }
             var running: [LanePresence] = []
-            for source in presenceSources { running += await source.sessions() }
+            // A source that could not tell leaves what was known as it was: not an empty list, which would say
+            // every session had ended.
+            var answered = true
+            for source in presenceSources {
+                if let listed = await source.answer() { running += listed } else { answered = false }
+            }
             self?.sourceRecords = all
             // The records are published before the presence answers: launch reattach runs when presence has
             // answered for the first time, and must find the sessions the sources listed in the same poll.
             self?.publish()
-            if self?.presence != running { self?.presence = running }
-            if self?.presenceAnswered == false { self?.presenceAnswered = true }
+            if answered {
+                if self?.presence != running { self?.presence = running }
+                if self?.presenceAnswered == false { self?.presenceAnswered = true }
+            }
             self?.polling = false
             self?.publish()
         }
