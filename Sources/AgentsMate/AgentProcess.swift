@@ -141,15 +141,17 @@ public final class AgentProcess: @unchecked Sendable {
         monitor?.cancel()
     }
 
-    /// Closes the terminal, which ends any read in flight, and signals the child.
+    /// Signals the child and marks it stopped. The channel is left open: closing
+    /// it would hand a child that is still reading its terminal an end of file
+    /// before the signal lands, and a program reading input can act on that. The
+    /// read in flight ends when the child's end of the terminal closes, which
+    /// releases the process, and the channel closes the descriptor when it is
+    /// released.
     public func terminate() {
-        let (io, pid): (DispatchIO?, pid_t) = locked {
-            let taken = _io
-            _io = nil
+        let pid: pid_t = locked {
             _childfd = -1
-            return (taken, _reaped ? 0 : _shellPid)
+            return _reaped ? 0 : _shellPid
         }
-        io?.close(flags: .stop)
         if pid > 0 { kill(pid, SIGTERM) }
         childStopped()
     }
