@@ -5,7 +5,8 @@ import AgentsMateStatus
 /// starts one, `claude attach <id>` draws it, and closing the terminal
 /// leaves it running, the way detaching from tmux does.
 ///
-/// Not a default anywhere: an app opts in by registering it. Its status
+/// An app registers it to list, resume and stop these sessions for every Claude row, whether a row runs this backend or a
+/// wrapper that execs `claude attach` (see `docs/backends.md`, "One lifecycle for every Claude row"). Its status
 /// comes from ``ClaudeAgentsStatusSource`` rather than hooks alone. See
 /// `docs/backends.md` for how it compares with tmux lanes.
 public struct ClaudeBackgroundLaneBackend: LaneBackend {
@@ -193,14 +194,37 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         return records.contains { $0.agentID == id && $0.state != .ended } ? .live : .stopped
     }
 
+    /// What the shared list showed running, and when it was written.
+    public struct ListedLive: Equatable, Sendable {
+        public var ids: Set<String>
+        public var readAt: Date
+    }
+
+    /// The short ids the shared list shows as running and the time it was written, or nil when it cannot be read, so
+    /// nothing is known.
+    public func listedLive() -> ListedLive? {
+        guard let data = try? Data(contentsOf: agentsListCache), !data.isEmpty,
+              (try? JSONSerialization.jsonObject(with: data)) is [Any],
+              let written = (try? agentsListCache.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        else { return nil }
+        let ids = ClaudeAgentsList.parse(data, includeInteractive: false).filter { $0.state != .ended }.compactMap(\.agentID)
+        return ListedLive(ids: Set(ids), readAt: written)
+    }
+
     /// The full session id of the conversation behind a row's short id: the
     /// one the row recorded, else the one the list shows for that short id,
     /// else the one Claude's job record for that short id keeps. A stopped
     /// session leaves the list but keeps its job record. Nil when none is
     /// known. Never found by name or folder.
     public func conversationID(for lane: AgentLane) -> String? {
-        if let held = lane.agentConversationID, Self.isValidConversationID(held) { return held }
-        guard let id = lane.agentSessionID else { return nil }
+        conversationID(for: lane, shortID: lane.agentSessionID)
+    }
+
+    /// The same for the exact short id a row's own terminal attached, which a wrapper row has not recorded.
+    public func conversationID(for lane: AgentLane, shortID: String?) -> String? {
+        if let held = lane.agentConversationID, Self.isValidConversationID(held),
+           shortID == nil || shortID == lane.agentSessionID { return held }
+        guard let id = shortID else { return nil }
         if let data = try? Data(contentsOf: agentsListCache),
            let listed = ClaudeAgentsList.parse(data, includeInteractive: false)
             .first(where: { $0.agentID == id && $0.sessionID.map(Self.isValidConversationID) == true })?.sessionID {
@@ -232,36 +256,45 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
 
     /// The pane for a row whose session is stopped: a message, nothing run.
     static func stoppedLine(name: String, id: String) -> String {
-        let message = "“\(name)” (\(id)) is stopped, so it was not attached. Choose Resume to continue its conversation here."
+        let message = "“\(name)” (\(id)) is stopped, so it was not attached. Reattach, double-click or Return continues its conversation here."
         return "printf '%s\\n' \(ShellQuote.quote(message)); exit 1"
     }
 
-    /// Continue the row's own conversation in its own pane with
-    /// `claude --resume <full session id>`; with `stoppingBackground`, after
-    /// `claude stop <id>` has succeeded, and not at all if it did not. Never a new session: when the row has
-    /// no id or its full session id is unknown, the pane says so instead.
+    /// Continue the row's own conversation as a background session, in its own pane: `claude --bg --resume <full
+    /// session id>` wakes the session under the same id (or says it started a copy), prints the id, and the pane attaches
+    /// exactly that id, so the session outlives the pane like any other. The id it printed is recorded for the store to put
+    /// on the row, so a row follows its session to a new id. With `stoppingBackground`, after `claude stop <id>` has
+    /// succeeded, and not at all if it did not. Never a new conversation: when the row has no id or its full session id is
+    /// unknown, the pane says so instead.
     public func resumeLaunch(for lane: AgentLane, shell: String, stoppingBackground: Bool) -> TerminalLaunch {
+        resumeLaunch(for: lane, shortID: lane.agentSessionID, shell: shell, stoppingBackground: stoppingBackground)
+    }
+
+    /// The same for the exact short id the row's terminal attached, when the row recorded none.
+    public func resumeLaunch(for lane: AgentLane, shortID: String?, shell: String, stoppingBackground: Bool) -> TerminalLaunch {
         let claude = claude.isEmpty ? "claude" : claude
         let name = sessionName(for: lane) ?? name(lane)
         let line: String
         if isRemote(lane.host) {
             line = Self.refusal("“\(name)” runs on another host, so it cannot be resumed here.")
-        } else if let id = lane.agentSessionID, HostSessions.isValidAgentID(id) {
-            if let full = conversationID(for: lane) {
+        } else if let id = shortID, HostSessions.isValidAgentID(id) {
+            if let full = conversationID(for: lane, shortID: id) {
                 // The conversation is resumed only if `claude stop` exits 0. A failed or missing stop, or one
                 // ended by a signal, prints why and exits 1 without resuming: it cannot be told apart from a
                 // session that was already stopped, so neither is guessed at.
                 let failed = ShellQuote.quote("\u{201C}\(name)\u{201D} was not resumed: `claude stop` did not succeed, so it is not known that the background session has stopped.")
                 let stop = stoppingBackground
                     ? "\(claude) stop \(ShellQuote.quote(id)) || { printf '%s\\n' \(failed); exit 1; }; " : ""
-                line = stop + "exec \(claude) --resume \(ShellQuote.quote(full))"
+                line = stop + Self.startLine(claude: claude, name: nil, arguments: ["--resume", full],
+                                             recordingTo: startedIDFile(for: lane).path, guarded: keepsToOwnSession)
             } else {
                 line = Self.refusal("The conversation id of “\(name)” is not known, so it was not resumed.")
             }
         } else {
             line = Self.refusal("“\(name)” has no session id, so it was not resumed.")
         }
-        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path)
+        return TerminalLaunch(executable: shell, arguments: ["-l", "-i", "-c", line], directory: lane.path,
+                              route: line.contains("--bg") ? .local(.claudeBackground) : .uncertain)
     }
 
     static func refusal(_ message: String) -> String {

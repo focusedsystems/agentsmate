@@ -66,7 +66,7 @@ struct AgentLanePalette: View {
 
     private func show(_ id: AgentLane.ID) {
         store.paletteVisible = false
-        store.open(id, origin: .person)
+        store.openAction(id)
     }
 }
 

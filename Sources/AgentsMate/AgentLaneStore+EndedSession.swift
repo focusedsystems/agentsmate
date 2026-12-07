@@ -116,7 +116,8 @@ extension AgentLaneStore {
     // MARK: The terminal ended
 
     func endedSessionTerminalEnded(_ session: AgentLaneSession) {
-        if session.backend is ClaudeBackgroundLaneBackend { return claudeTerminalEnded(session) }
+        if closeAfterLeavingClaude(session) { return }
+        if session.backend is ClaudeBackgroundLaneBackend || session.attachedClaudeID != nil { return claudeTerminalEnded(session) }
         guard session.endedSession != .checking, endedSessionEligible(session), session.hasExited,
               let lane = lanes.first(where: { $0.id == session.id }), let name = sessionName(of: session, lane: lane),
               let tmux = tmuxPath(of: session) else { return }
@@ -188,10 +189,13 @@ extension AgentLaneStore {
     /// as it would have. The app's own rule can still keep the row.
     func closeEndedLane(_ session: AgentLaneSession) {
         let id = session.id
-        guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else {
+        // A found row is hidden, and a row the app lists is collapsed to an unattached row: neither stays as an error.
+        if detachedIDs.contains(id) { return close(id, origin: .person) }
+        guard let index = lanes.firstIndex(where: { $0.id == id }) else {
             setEndedSession(.unconfirmed, on: session)
             return
         }
+        guard lanes[index].isClosable else { return collapse(id) }
         let lane = lanes[index]
         if willCloseLane?(lane, false) == .keepRow {
             setEndedSession(.ended, on: session)
@@ -211,7 +215,7 @@ extension AgentLaneStore {
     func reattachEnded(_ session: AgentLaneSession, origin: LaneChangeOrigin) {
         guard origin == .person, !session.isAttached, session.endedSession != .checking else { return }
         let id = session.id
-        if session.backend is ClaudeBackgroundLaneBackend, session.attachOnlyLaunch == nil {
+        if session.claudeEndedID != nil, session.attachOnlyLaunch == nil {
             reattachClaudeEnded(session)
             return
         }

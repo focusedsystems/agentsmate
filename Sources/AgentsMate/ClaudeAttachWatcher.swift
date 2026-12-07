@@ -45,37 +45,65 @@ enum ProcessInspector {
     }
 }
 
-/// Ends the sessions screen Claude Code relaunches under `claude attach`, without polling and without starting a process.
+/// Ends the sessions screen Claude Code shows under `claude attach`, without polling and without starting a process, and
+/// tells which session the pane attached.
 ///
-/// `claude attach` starts `claude agents` as a child when its session detaches, and waits for it. This watches the
-/// terminal's own process (the login shell, which becomes `claude attach` through `exec`) with a kernel process event for
-/// forks and exits, and on a fork reads the children's command lines in this process. A forked child runs its program a
-/// moment later, so it is looked at again a few times. A child with the word `agents` among its first four words is ended
-/// with its own children, which ends `claude attach` and so the pane's process. It costs nothing while the pane idles.
+/// When its session detaches (`/exit`, the left arrow), `claude attach` shows the sessions screen. Claude Code 2.1.337 does
+/// that by running `claude agents` in the same process, through `exec`, so the process id stays and its command line becomes
+/// `claude agents`; an older build started it as a child. The pane's own process is watched with a kernel process event for
+/// forks, execs and exits, and so is every descendant it is seen to have, so a wrapper that starts `claude attach` several
+/// levels down is covered as well as a login shell that becomes it through `exec`. On a fork or exec the command lines of the
+/// process tree are read in this process; a forked child runs its program a moment later, so each is looked at again a few
+/// times. A process with the word `agents` among its first four words is ended (with its own children). A pane that had a
+/// `claude attach` in its tree and loses it that way is ended whole after a moment, since the person left the session. It
+/// costs nothing while the pane idles.
 final class ClaudeAttachWatcher: @unchecked Sendable {
-    /// Seconds after a fork at which the children are read again.
+    /// Seconds after a fork at which the process tree is read again.
     static let defaultDelays: [TimeInterval] = [0, 0.1, 0.3, 1, 3]
+    /// How deep and how wide the tree is followed.
+    static let maxDepth = 8
+    static let maxProcesses = 64
 
     /// Whether a command line is the sessions screen: the word `agents` among its first four words.
     static func isSessionsScreen(_ arguments: [String]) -> Bool {
-        let words = arguments.joined(separator: " ").split(separator: " ", omittingEmptySubsequences: true).prefix(4)
-        return words.contains("agents")
+        words(arguments).contains("agents")
+    }
+
+    /// The session id a command line attaches, when it is `claude attach <id>`: the word `attach` among the first four
+    /// words, `claude` in the line, and a valid id after it. Nil for anything else, so a pane learns an id only from
+    /// the process itself.
+    static func attachedID(_ arguments: [String]) -> String? {
+        let all = words(arguments, limit: 6)
+        guard let index = all.prefix(4).firstIndex(of: "attach"), all.prefix(index).contains(where: { $0.contains("claude") }),
+              all.indices.contains(index + 1), HostSessions.isValidAgentID(all[index + 1]) else { return nil }
+        return all[index + 1]
+    }
+
+    private static func words(_ arguments: [String], limit: Int = 4) -> [String] {
+        Array(arguments.joined(separator: " ").split(separator: " ", omittingEmptySubsequences: true).prefix(limit).map(String.init))
     }
 
     private let pid: pid_t
     private let delays: [TimeInterval]
     private let queue = DispatchQueue(label: "agentsmate.attach-watcher", qos: .utility)
     private var source: DispatchSourceProcess?
+    private var tracked: [pid_t: DispatchSourceProcess] = [:]
+    private var attachedIDs: Set<String> = []
+    private var sawAttach = false
     private var stopped = false
     private let lock = NSLock()
     private let ended: (@Sendable (pid_t) -> Void)?
+    private let attached: (@Sendable (String) -> Void)?
 
-    /// Watches `pid` until it exits or ``stop()``. `ended` is told the pid of each screen it ended.
-    init(pid: pid_t, delays: [TimeInterval] = ClaudeAttachWatcher.defaultDelays, ended: (@Sendable (pid_t) -> Void)? = nil) {
+    /// Watches `pid` until it exits or ``stop()``. `ended` is told the pid of each screen it ended, and `attached` the id of
+    /// each `claude attach` it saw in the tree, once.
+    init(pid: pid_t, delays: [TimeInterval] = ClaudeAttachWatcher.defaultDelays, ended: (@Sendable (pid_t) -> Void)? = nil,
+         attached: (@Sendable (String) -> Void)? = nil) {
         self.pid = pid
         self.delays = delays
         self.ended = ended
-        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.fork, .exit], queue: queue)
+        self.attached = attached
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: [.fork, .exec, .exit], queue: queue)
         source.setEventHandler { [weak self] in self?.handle(source.data) }
         self.source = source
         source.activate()
@@ -94,11 +122,16 @@ final class ClaudeAttachWatcher: @unchecked Sendable {
         stopped = true
         lock.unlock()
         current?.cancel()
+        queue.async { [weak self] in
+            guard let self else { return }
+            for source in self.tracked.values { source.cancel() }
+            self.tracked.removeAll()
+        }
     }
 
     private func handle(_ data: DispatchSource.ProcessEvent) {
         if data.contains(.exit) { stop(); return }
-        if data.contains(.fork) { scheduleChecks() }
+        if data.contains(.fork) || data.contains(.exec) { scheduleChecks() }
     }
 
     private func scheduleChecks() {
@@ -107,12 +140,69 @@ final class ClaudeAttachWatcher: @unchecked Sendable {
         }
     }
 
+    /// Every descendant of the pane's process, nearest first.
+    private func tree() -> [pid_t] {
+        var found: [pid_t] = []
+        var level = [pid]
+        for _ in 0..<Self.maxDepth {
+            var next: [pid_t] = []
+            for parent in level {
+                for child in ProcessInspector.children(of: parent) where !found.contains(child) && found.count < Self.maxProcesses {
+                    found.append(child)
+                    next.append(child)
+                }
+            }
+            if next.isEmpty { break }
+            level = next
+        }
+        return found
+    }
+
+    private func track(_ child: pid_t) {
+        guard tracked[child] == nil, isWatching else { return }
+        let source = DispatchSource.makeProcessSource(identifier: child, eventMask: [.fork, .exec, .exit], queue: queue)
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let source else { return }
+            if source.data.contains(.exit) {
+                self.tracked.removeValue(forKey: child)
+                source.cancel()
+            }
+            if source.data.contains(.fork) || source.data.contains(.exec) { self.scheduleChecks() }
+        }
+        tracked[child] = source
+        source.activate()
+    }
+
     private func check() {
         guard isWatching else { return }
-        for child in ProcessInspector.children(of: pid) where Self.isSessionsScreen(ProcessInspector.arguments(of: child)) {
-            for grandchild in ProcessInspector.children(of: child) { kill(grandchild, SIGTERM) }
-            kill(child, SIGTERM)
-            ended?(child)
+        let descendants = tree()
+        for process in [pid] + descendants {
+            let arguments = ProcessInspector.arguments(of: process)
+            if let id = Self.attachedID(arguments) {
+                sawAttach = true
+                if attachedIDs.insert(id).inserted { attached?(id) }
+            }
+            if Self.isSessionsScreen(arguments) { endScreen(process) }
+        }
+        for child in descendants { track(child) }
+    }
+
+    private func endScreen(_ process: pid_t) {
+        for child in ProcessInspector.children(of: process) { kill(child, SIGTERM) }
+        // Told before the signal, so the pane learns why its process ends before it sees it end.
+        ended?(process)
+        kill(process, SIGTERM)
+        // A screen that ignores the signal is ended for good, if it is still the same one.
+        queue.asyncAfter(deadline: .now() + 2) {
+            if Self.isSessionsScreen(ProcessInspector.arguments(of: process)) { kill(process, SIGKILL) }
+        }
+        // The person left the session, so a wrapper that outlives its `claude attach` has nothing more to show.
+        if process != pid, sawAttach {
+            queue.asyncAfter(deadline: .now() + 1.5) { [pid] in
+                guard !ProcessInspector.arguments(of: pid).isEmpty else { return }
+                kill(pid, SIGHUP)
+                kill(pid, SIGTERM)
+            }
         }
     }
 }

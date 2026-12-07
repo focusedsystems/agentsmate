@@ -27,6 +27,7 @@ final class ResumeHereFailedStopTests: XCTestCase {
         let script = """
         #!/bin/sh
         { printf 'call'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\\n'; } >> "$AM_CALLS"
+        if [ "$1" = "--bg" ]; then printf 'backgrounded · 7c4cc4bb · row\\n'; exit 0; fi
         if [ "$1" = stop ]; then
           case "$AM_STOP" in
             ok) exit 0 ;;
@@ -94,7 +95,7 @@ final class ResumeHereFailedStopTests: XCTestCase {
             let rig = try rig()
             defer { try? FileManager.default.removeItem(at: rig.root) }
             let result = try run(launch(rig, shell: shell), rig, stop: "ok")
-            XCTAssertEqual(calls(rig), ["call [stop] [\(id)]", "call [--resume] [\(full)]"], shell)
+            XCTAssertEqual(calls(rig), ["call [stop] [\(id)]", "call [--bg] [--resume] [\(full)]", "call [attach] [\(id)]"], shell)
             XCTAssertEqual(result.status, 0, shell)
             XCTAssertFalse(result.timedOut, shell)
         }
@@ -147,7 +148,7 @@ final class ResumeHereFailedStopTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: rig.folder.appendingPathComponent("pwned2").path), shell)
             let ok = try run(launch(rig, sessionName: hostile, shell: shell), rig, stop: "ok")
             XCTAssertEqual(ok.status, 0, shell)
-            XCTAssertEqual(calls(rig).suffix(2), ["call [stop] [\(id)]", "call [--resume] [\(full)]"], shell)
+            XCTAssertEqual(calls(rig).suffix(3), ["call [stop] [\(id)]", "call [--bg] [--resume] [\(full)]", "call [attach] [\(id)]"], shell)
         }
     }
 
@@ -156,7 +157,7 @@ final class ResumeHereFailedStopTests: XCTestCase {
             let rig = try rig()
             defer { try? FileManager.default.removeItem(at: rig.root) }
             let result = try run(launch(rig, shell: shell, stopping: false), rig, stop: "fail")
-            XCTAssertEqual(calls(rig), ["call [--resume] [\(full)]"], shell)
+            XCTAssertEqual(calls(rig), ["call [--bg] [--resume] [\(full)]", "call [attach] [\(id)]"], shell)
             XCTAssertEqual(result.status, 0, shell)
         }
     }

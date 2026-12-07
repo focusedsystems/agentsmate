@@ -2534,6 +2534,7 @@ public final class AgentLaneStore: ObservableObject {
         var entries: [String] = []
         if let owned = ownedSession(for: lane) { entries.append(Self.hiddenID(host: owned.host, id: owned.agentID)) }
         if let id = lane.agentSessionID, HostSessions.isValidAgentID(id) { entries.append(Self.hiddenID(host: lane.host, id: id)) }
+        entries += attachedSessionEntries(of: lane, backend: backend)
         if let backend {
             for item in discovered where item.backendID == lane.backendID && DetachedSessions.claims(lane, backend: backend, item.session) {
                 entries.append("key:" + item.session.key)
@@ -2541,6 +2542,29 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         hide(entries)
+    }
+
+    /// The entries for the sessions the row's own terminal is attached to, which the row may not have recorded yet: the
+    /// Claude session its backend resolves by the exact id it knows or its start printed, the one its own status record
+    /// names when that record is bound to it by id, and the tmux session its presence was found under by name. Without
+    /// them a row closed before its binding settled would come back as a found row while its session keeps running.
+    func attachedSessionEntries(of lane: AgentLane, backend: (any LaneBackend)?) -> [String] {
+        var entries: [String] = []
+        if let claude = backend as? ClaudeBackgroundLaneBackend, let id = claude.attachID(for: lane) {
+            entries.append(Self.hiddenID(host: lane.host, id: id))
+        }
+        if let session = sessions[lane.id] {
+            // What the row's own terminal attached, under whichever backend it was found.
+            if let id = session.attachedClaudeID, HostSessions.isValidAgentID(id) { entries.append(Self.hiddenID(host: lane.host, id: id)) }
+            if isBoundBySession(session), let id = session.record?.agentID, HostSessions.isValidAgentID(id), session.record?.isPolled == true {
+                entries.append(Self.hiddenID(host: lane.host, id: id))
+            }
+            if let backend, backend.keepsRunningWhenDetached, session.isPresentByName, let name = session.presenceName,
+               DetachedSessions.isTmuxLane(backend) {
+                entries.append("key:" + [TmuxLaneSessions.kind, DetachedSessions.laneHost(backend) ?? lane.host ?? "", name].joined(separator: "\u{1}"))
+            }
+        }
+        return entries
     }
 
     /// Close a found row: it is hidden, its terminal here ends, and its
@@ -4398,6 +4422,11 @@ public final class AgentLaneStore: ObservableObject {
     /// and nothing runs. Told the row's id and the attach-only launch.
     var sessionStartProbeForTests: ((AgentLane.ID, TerminalLaunch?) -> Void)?
     #endif
+    /// What `claude agents --json --all` printed, for a test; the real one runs when nil. Release builds read it too,
+    /// so it is declared in every configuration and simply stays nil outside tests.
+    var claudeListForTests: (@Sendable (String) -> Data?)?
+    /// Rows whose open is waiting for the agent's own list.
+    var claudeOpensPending: Set<AgentLane.ID> = []
 
     private func makeSession(for lane: AgentLane) {
         if let existing = sessions[lane.id] {
@@ -4437,6 +4466,7 @@ public final class AgentLaneStore: ObservableObject {
         session.onDirectoryChange = { [weak self] session in self?.laneDirectoryChanged(session) }
         session.onTerminalOutput = { [weak self] session in self?.endedSessionOutput(session) }
         session.onTerminalEnded = { [weak self] session in self?.endedSessionTerminalEnded(session) }
+        session.onClaudeAttached = { [weak self] _ in self?.recordBackgroundSessionIDs(self?.statusFeed?.records ?? []) }
         if configuration.closesLaneWhenSessionEnds != nil, defaults.stringArray(forKey: keys.endedSessions)?.contains(id) == true {
             session.endedSession = .unconfirmed
         }
@@ -4833,6 +4863,11 @@ public final class AgentLaneStore: ObservableObject {
     public func reattach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id] else { return }
         if session.endedSession != nil { return reattachEnded(session, origin: origin) }
+        // One action for a Claude background row: its running session is attached, and its stopped one resumes by the same
+        // exact id. Only the person's command resumes; nothing automatic wakes a stopped session.
+        if origin == .person, session.attachOnlyLaunch == nil, canResumeBackground(id) {
+            return openClaudeRow(id, focus: true, restart: true)
+        }
         session.detach()
         open(id, origin: origin)
     }
@@ -4841,7 +4876,25 @@ public final class AgentLaneStore: ObservableObject {
     /// is kept, so opening the lane again resumes it.
     /// A Detached row goes with its session.
     public func stop(_ id: AgentLane.ID) {
-        guard let session = sessions[id], session.backend.canStop(session.lane) else { return }
+        // A Claude row stops exactly the session its terminal attached, by its id, whatever backend runs it. A wrapper's own
+        // stop command works from a folder name, may run on the wrong Mac and reports success whatever happened.
+        if let session = sessions[id], let exact = exactStopID(session) {
+            openLaneCoordinator?.personClosed(id)
+            session.detach()
+            let claude = claudeCommand(for: session), title = session.title
+            let backend = claudeBackend(for: session)
+            Task.detached {
+                let outcome = await AgentSessionStop.run(.claudeBackground(id: exact), host: nil, claude: claude)
+                if outcome.stopped { backend?.forgetInList(exact) } else { await LaneStopReport.failed(title, outcome.message) }
+            }
+            if detachedIDs.contains(id) {
+                discovered.removeAll { DetachedSessions.laneID($0) == id }
+                removeDetachedRow(id)
+            }
+            statusFeed?.reload()
+            return
+        }
+        guard let session = sessions[id], session.backend.canStop(session.lane), !hasNothingToStop(session) else { return }
         // Stop Agent ends the session, which is not this feature's business; what the open set records is that
         // the lane is no longer open here, so the other Mac closes its view and does not try to connect.
         openLaneCoordinator?.personClosed(id)
@@ -4859,7 +4912,28 @@ public final class AgentLaneStore: ObservableObject {
     /// Whether the lane's session can be stopped from here.
     public func canStop(_ id: AgentLane.ID) -> Bool {
         guard let session = sessions[id] else { return false }
-        return session.backend.canStop(session.lane)
+        return exactStopID(session) != nil || (session.backend.canStop(session.lane) && !hasNothingToStop(session))
+    }
+
+    /// A Claude row run by a tmux wrapper that has no id of its session and no tmux session listed under its name: its
+    /// background session cannot be named, and a tmux kill by name would find nothing yet report that it succeeded.
+    func hasNothingToStop(_ session: AgentLaneSession) -> Bool {
+        session.backend is CommandLaneBackend && SessionIdentity.agentName(of: session.backend) == "claude"
+            && session.lane.host == nil && claudeRowID(session) == nil && !session.isPresent && !session.isPresentByName
+            && !hasStatusRecordByName(session)
+    }
+
+    private func hasStatusRecordByName(_ session: AgentLaneSession) -> Bool {
+        guard let command = session.backend as? CommandLaneBackend, let name = command.sessionName(for: session.lane) else { return false }
+        return LaneStatusMatch.lane(name).find(in: statusFeed?.records ?? []) != nil
+    }
+
+    /// The exact id a Stop on this row ends: a local Claude row whose terminal attached a session, or that recorded one.
+    func exactStopID(_ session: AgentLaneSession) -> String? {
+        guard session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "claude",
+              !holdsNoBackgroundSession(session.lane), let id = claudeRowID(session),
+              AgentSessionStop.isValidClaudeID(id) else { return nil }
+        return id
     }
 
     /// Hide a row and end its terminal here. Never ends the agent's
@@ -4874,7 +4948,8 @@ public final class AgentLaneStore: ObservableObject {
         if detachedIDs.contains(id) { return closeFound(id) }
         guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
         guard lanes[index].isClosable else {
-            sessions[id]?.detach()
+            // A row the app lists stays, with its terminal gone and no error bar; opening it brings it back.
+            collapse(id)
             return
         }
         let decision = willCloseLane?(lanes[index], sessions[id]?.isAttached == true) ?? .remove
@@ -4888,6 +4963,18 @@ public final class AgentLaneStore: ObservableObject {
             return
         }
         removeClosedLane(lanes[index], at: index, hidingSessions: true)
+    }
+
+    /// Put a row the app lists away without removing it: its terminal ends, the session keeps running, and the row is an
+    /// unattached one again, with nothing to say about an ended terminal.
+    func collapse(_ id: AgentLane.ID) {
+        guard let index = lanes.firstIndex(where: { $0.id == id }) else { return }
+        sessions[id]?.detach()
+        sessions.removeValue(forKey: id)
+        forgetEndedSession(id)
+        makeSession(for: lanes[index])
+        apply(statusFeed?.records ?? [])
+        objectWillChange.send()
     }
 
     /// Take a closed lane's row away: its names and variant are retired as for any close, and the session it attached is
@@ -5001,7 +5088,8 @@ public final class AgentLaneStore: ObservableObject {
             guard let onNewLane else { return false }
             onNewLane()
         case .closeLane:
-            guard lanes.first(where: { $0.id == id })?.isClosable == true || detachedIDs.contains(id) else { return false }
+            // Command-W is the lane's, never the window's, so a row the app lists is put away too.
+            guard lanes.contains(where: { $0.id == id }) else { return false }
             close(id, origin: .person)
         case .split: toggleSplit()
         case .clear: sessions[id]?.view.clearScreen()
@@ -5045,7 +5133,14 @@ public final class AgentLaneStore: ObservableObject {
             guard let id = records.first(where: { $0.agentID == owned.agentID })?.sessionID, !id.isEmpty else { return .none }
             return .session(id)
         }
-        return session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)
+        let own = session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)
+        // The session the row's terminal attached, by its exact short id, and the conversation the list says it is in now:
+        // after a resume that is not the one a name or an old id points at.
+        if let attached = session.attachedClaudeID, session.lane.host == nil,
+           let full = (records ?? statusFeed?.records ?? []).first(where: { $0.agentID == attached })?.sessionID, !full.isEmpty {
+            return .firstOf([.session(full), own])
+        }
+        return own
     }
 
     private func apply(_ records: [LaneStatus]) {
@@ -5062,6 +5157,7 @@ public final class AgentLaneStore: ObservableObject {
         for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
         // Rows whose session has just started running while a rename of the person's waits for it.
         var startedRunning: [AgentLane.ID] = []
+        let listedLive = backends.values.lazy.compactMap { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }.first
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
             var record = match.find(in: records)
@@ -5086,6 +5182,7 @@ public final class AgentLaneStore: ObservableObject {
                 }
                 record = allowed(record)
                 polled = allowed(polled)
+                if exact { record = Self.endedIfUnlisted(record, lane: session.lane, backend: session.backend, list: listedLive, short: session.attachedClaudeID) }
             }
             let wasRunning = session.isAlive
             session.update(record: record, polled: polled, remote: remote, exact: exact)
@@ -5120,6 +5217,18 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
+    /// A hook's record of a Claude background session that Claude's own list no longer shows. A session stopped with
+    /// `claude stop` fires no hook that says so, so its last record would say running for ever; the list is the agent's own
+    /// word, and it wins over a record older than it. A record newer than the list is a hook that fired since, and stands.
+    static func endedIfUnlisted(_ record: LaneStatus?, lane: AgentLane, backend: any LaneBackend,
+                                list: ClaudeBackgroundLaneBackend.ListedLive?, short attached: String? = nil) -> LaneStatus? {
+        guard var record, !record.isPolled, record.state != .ended, let list, SessionIdentity.agentName(of: backend) == "claude",
+              lane.host == nil, let short = attached ?? lane.agentSessionID, HostSessions.isValidAgentID(short),
+              !list.ids.contains(short), record.updatedAt <= list.readAt else { return record }
+        record.state = .ended
+        return record
+    }
+
     /// Give each attached Claude background row on this Mac the short id of
     /// its session once the list shows exactly one with its name in its
     /// folder, so it is attached and restored by that id from then on. A
@@ -5146,6 +5255,21 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         var holding = Set(lanes.compactMap(\.agentSessionID))
+        // A row that resumed its session follows it to the id its resume printed, the same conversation under a new id.
+        for index in lanes.indices {
+            guard let had = lanes[index].agentSessionID, lanes[index].host == nil, !detachedIDs.contains(lanes[index].id),
+                  let backend = backends[lanes[index].backendID] as? ClaudeBackgroundLaneBackend,
+                  let printed = backend.startedID(for: lanes[index]) else { continue }
+            let file = backend.startedIDFile(for: lanes[index])
+            if printed != had, !holding.contains(printed) {
+                lanes[index].agentSessionID = printed
+                lanes[index].agentConversationID = nil
+                holding.insert(printed)
+                sessions[lanes[index].id]?.update(lane: lanes[index])
+                rowSessionChanged(lanes[index].id, .sameConversation)
+            }
+            if printed == lanes[index].agentSessionID { try? FileManager.default.removeItem(at: file) }
+        }
         // A row that holds a short id learns the full session id behind it
         // from that id's own record, never from a name or folder.
         for index in lanes.indices {
@@ -5156,6 +5280,25 @@ public final class AgentLaneStore: ObservableObject {
                   lanes[index].agentConversationID != full else { continue }
             lanes[index].agentConversationID = full
             sessions[lanes[index].id]?.update(lane: lanes[index])
+        }
+        // Whatever backend runs a Claude row, it follows the session its own terminal attached: the id the pane's process
+        // printed, never one found by name or folder. It is saved on the row, so it outlives the pane and a relaunch.
+        for index in lanes.indices {
+            let lane = lanes[index]
+            guard lane.host == nil, !detachedIDs.contains(lane.id), let session = sessions[lane.id],
+                  let attached = session.attachedClaudeID, HostSessions.isValidAgentID(attached),
+                  attached != lane.agentSessionID, !holding.contains(attached),
+                  SessionIdentity.agentName(of: session.backend) == "claude", !holdsNoBackgroundSession(lane) else { continue }
+            let had = lane.agentSessionID
+            let oldConversation = lane.agentConversationID
+            lanes[index].agentSessionID = attached
+            lanes[index].agentConversationID = nil
+            holding.insert(attached)
+            session.update(lane: lanes[index])
+            if had != nil {
+                let now = listed.first(where: { $0.agentID == attached })?.sessionID
+                rowSessionChanged(lane.id, Self.sameConversation(oldConversation, now) ? .sameConversation : .another)
+            }
         }
         for index in lanes.indices {
             let lane = lanes[index]
@@ -5183,34 +5326,108 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
 
-    /// Whether a Claude background row is a session this Mac can resume in
-    /// its own pane.
+    /// The Claude backend that knows how to resume and list sessions for a row: the row's own, else the first registered by
+    /// id, so which one is used never depends on dictionary order.
+    func claudeBackend(for session: AgentLaneSession) -> ClaudeBackgroundLaneBackend? {
+        if let own = session.backend as? ClaudeBackgroundLaneBackend { return own }
+        return backends.keys.sorted().lazy.compactMap { self.backends[$0] as? ClaudeBackgroundLaneBackend }.first
+    }
+
+    /// The exact short id of the Claude session a row follows: the one its terminal's own process attached, else the one the
+    /// row recorded, else the one its start printed. Never found by name or folder.
+    func claudeRowID(_ session: AgentLaneSession) -> String? {
+        if let id = session.attachedClaudeID, HostSessions.isValidAgentID(id) { return id }
+        if let id = session.lane.agentSessionID, HostSessions.isValidAgentID(id) { return id }
+        if let id = claudeBackend(for: session)?.startedID(for: session.lane) { return id }
+        return nil
+    }
+
+    /// Whether a Claude row, whatever backend runs it (a wrapper, a background backend, a bound or found row), is a session
+    /// this Mac can resume in its own pane: it is local, runs Claude, holds no tmux-only session, and its exact id is known.
     public func canResumeBackground(_ id: AgentLane.ID) -> Bool {
-        guard let session = sessions[id], session.lane.host == nil, session.lane.agentSessionID != nil else { return false }
-        return session.backend is ClaudeBackgroundLaneBackend
+        guard let session = sessions[id], session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "claude",
+              !holdsNoBackgroundSession(session.lane), claudeBackend(for: session) != nil else { return false }
+        return claudeRowID(session) != nil
     }
 
     /// Whether the row's background session is running, per the daemon's
     /// list. Unknown counts as running, so nothing is resumed over it.
     public func isBackgroundLive(_ id: AgentLane.ID) -> Bool {
-        guard let session = sessions[id], let backend = session.backend as? ClaudeBackgroundLaneBackend,
-              let short = session.lane.agentSessionID else { return false }
+        guard let session = sessions[id], let backend = claudeBackend(for: session), let short = claudeRowID(session) else { return false }
         return backend.liveness(of: short) != .stopped
     }
 
-    /// Run `claude --resume <full session id>` in the row's own pane. With
-    /// `stoppingBackground`, `claude stop <id>` runs first and finishes
-    /// before it. Never starts a new session.
-    public func resumeBackground(_ id: AgentLane.ID, stoppingBackground: Bool) {
-        guard canResumeBackground(id), let session = sessions[id],
-              let backend = session.backend as? ClaudeBackgroundLaneBackend else { return }
-        if !stoppingBackground, isBackgroundLive(id) { return }
-        let launch = backend.resumeLaunch(for: session.lane, shell: AgentLaneSession.loginShell,
+    /// Continue the row's conversation as a background session in its own pane, and attach it. With `stoppingBackground`,
+    /// `claude stop <id>` runs first and finishes before it. Never starts a new conversation. `forced` skips the cached
+    /// list's opinion, for a caller that has just asked the agent itself.
+    public func resumeBackground(_ id: AgentLane.ID, stoppingBackground: Bool, forced: Bool = false) {
+        guard canResumeBackground(id), let session = sessions[id], let backend = claudeBackend(for: session),
+              let short = claudeRowID(session) else { return }
+        if !stoppingBackground, !forced, isBackgroundLive(id) { return }
+        let launch = backend.resumeLaunch(for: session.lane, shortID: short, shell: AgentLaneSession.loginShell,
                                           stoppingBackground: stoppingBackground)
         session.detach()
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
+        // The person's own command may start a row whose pane ended; nothing automatic may.
+        session.permitsGuardedStart = true
         open(id, origin: .person)
+        session.permitsGuardedStart = false
+        if session.isAttached, session.endedSession != nil { setEndedSession(nil, on: session) }
+    }
+
+    /// What opening a Claude row does, from the agent's own list read now (`claude agents --json --all`) and, when that
+    /// could not be read, the shared list.
+    enum ClaudeOpenPlan: Equatable, Sendable { case attach, resume }
+
+    nonisolated static func openPlan(verdict: ClaudeSessionEnd.Verdict, cached: ClaudeBackgroundLaneBackend.Liveness) -> ClaudeOpenPlan {
+        switch verdict {
+        case .ended: return .resume
+        case .running: return .attach
+        case .unconfirmed: return cached == .stopped ? .resume : .attach
+        }
+    }
+
+    /// The one open for a Claude row: attach if a worker runs, else continue the conversation in the background by the same
+    /// exact id. `restart` ends the pane first, as Reattach does. Asks the agent off the main actor, once at a time.
+    private func openClaudeRow(_ id: AgentLane.ID, focus: Bool, restart: Bool) {
+        guard let session = sessions[id], let backend = claudeBackend(for: session), let short = claudeRowID(session),
+              !claudeOpensPending.contains(id) else { return }
+        claudeOpensPending.insert(id)
+        let object = ObjectIdentifier(session), claude = claudeCommand(for: session), cached = backend.liveness(of: short)
+        let fetch = claudeListForTests
+        Task.detached { [weak self] in
+            let data = fetch.map { $0(claude) } ?? ClaudeSessionEnd.fetch(claude: claude)
+            let plan = Self.openPlan(verdict: ClaudeSessionEnd.judge(data, id: short), cached: cached)
+            await MainActor.run { self?.finishClaudeOpen(id, object: object, short: short, focus: focus, restart: restart, plan) }
+        }
+    }
+
+    private func finishClaudeOpen(_ id: AgentLane.ID, object: ObjectIdentifier, short: String, focus: Bool, restart: Bool,
+                                  _ plan: ClaudeOpenPlan) {
+        claudeOpensPending.remove(id)
+        guard let session = sessions[id], ObjectIdentifier(session) == object, claudeRowID(session) == short else { return }
+        switch plan {
+        case .resume:
+            resumeBackground(id, stoppingBackground: false, forced: true)
+        case .attach:
+            if restart { session.detach() }
+            open(id, focus: focus, origin: .person)
+        }
+    }
+
+    /// The one open action, for a button, a menu command, a double-click or Return: shows the row, attaching its running
+    /// session, or continuing its conversation in the background by the same exact id when that session is stopped. Selecting
+    /// a row does neither for a stopped session; only this does.
+    public func openAction(_ id: AgentLane.ID, focus: Bool = true) {
+        guard let session = sessions[id] else { return }
+        // A session another app on this Mac holds is neither attached nor resumed here: open brings that app forward.
+        if !session.isAttached, deferAttach(session) { return open(id, focus: focus, origin: .person) }
+        if session.endedSession != nil, !session.isAttached { return reattach(id, origin: .person) }
+        if !session.isAttached, session.attachOnlyLaunch == nil, canResumeBackground(id) {
+            return openClaudeRow(id, focus: focus, restart: false)
+        }
+        open(id, focus: focus, origin: .person)
     }
 
     /// Tell each Claude background backend which row holds which id.

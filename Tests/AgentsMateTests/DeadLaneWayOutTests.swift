@@ -180,7 +180,7 @@ final class DeadLaneWayOutTests: XCTestCase {
         let r = try backgroundRig(listing: entry("ffff0000"))
         XCTAssertTrue(r.store.canResumeBackground("a"))
         XCTAssertTrue(r.store.isEnabled(.resume, for: r.session))
-        XCTAssertTrue(LaneMenuPlan.commands(r.store.menuState(for: r.session)).contains(.resume))
+        XCTAssertFalse(LaneMenuPlan.commands(r.store.menuState(for: r.session)).contains(.resume), "no menu lists it; the bar's button runs it")
         XCTAssertTrue(starts.isEmpty, "nothing starts until Resume is chosen")
         r.store.perform(.open, on: r.session, openWindow: nil)
         XCTAssertTrue(starts.isEmpty)
@@ -189,7 +189,7 @@ final class DeadLaneWayOutTests: XCTestCase {
         let line = (starts.first ?? nil)?.arguments.last ?? ""
         XCTAssertTrue(line.contains("--resume"))
         XCTAssertTrue(line.contains(fullID), "the row's own conversation")
-        XCTAssertFalse(line.contains("--bg"), "never a new session")
+        XCTAssertTrue(line.contains("--bg '--resume'"), "continued as a background session, never a new one")
         XCTAssertFalse(line.contains("claude stop"), "Resume does not stop anything")
     }
 

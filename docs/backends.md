@@ -181,6 +181,26 @@ TmuxLaneSessions(prefixes: ["lane-"], host: "user@build-host", remoteTmux: "/opt
 - Status hooks run on the host and write its status folder, not this Mac's,
   so host lanes show no status unless the app brings those records over.
 
+## One lifecycle for every Claude row
+
+A Claude row is identified by the exact session id its own terminal attached, read from the pane's process tree
+(`claude attach <id>`), whichever backend started it: a tmux wrapper row, a `ClaudeBackgroundLaneBackend` row, a bound row or a
+found row. Nothing is matched by name or folder.
+
+- **Open** (click on the button, menu, double-click, Return, Reattach, the palette) asks the agent itself, once, with
+  `claude agents --json --all`. A session with a worker is attached. A stopped one, or one that is `done` with no worker, is
+  continued as a background session with `claude --bg --resume <conversation id>`, and the pane attaches the id that printed.
+  The row records that id, so it follows its session to a new id. If the list cannot be read, the shared list decides; if
+  neither can, the session is attached. Selecting a row, and anything automatic, never wakes a stopped session.
+- **`/exit`, the left arrow or the session ending** ends the sessions screen Claude Code would show: the app watches the pane's
+  process and every descendant, and ends a process that becomes `claude agents`. The row closes, and a fixed row the app lists
+  is put away as an unattached row, with no error bar. The session keeps running and is hidden so it does not come back.
+- **Close** (the menu, Delete, command-W) detaches, hides the exact session it left running, and removes the row. A fixed row
+  is put away the same way and stays. Command-W is always the lane's, never the window's. Close never ends a session.
+- **Stop Agent** ends the exact session by its id.
+- **Status** follows the agent's own list: a hook's record older than the list, for a session the list no longer shows, reads
+  as ended, so a stopped session is never shown running.
+
 ## Room for more
 
 A backend that serves models from elsewhere (local models on other machines,
