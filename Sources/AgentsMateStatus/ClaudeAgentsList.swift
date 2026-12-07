@@ -116,7 +116,7 @@ public enum ClaudeAgentsList {
     /// The raw output of `claude agents --json`, or nil when the call fails.
     public static func fetchData(binary: URL, timeout: TimeInterval = 10) -> Data? {
         let process = Process()
-        process.qualityOfService = .background
+        process.qualityOfService = .utility
         process.executableURL = binary
         process.arguments = ["agents", "--json"]
         let pipe = Pipe()
