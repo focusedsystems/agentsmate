@@ -255,6 +255,15 @@ public final class AgentLaneStore: ObservableObject {
         /// The bundle id this app records itself under in ``sessionOwnerFile``;
         /// nil is the running bundle's.
         public var ownerAppID: String?
+        /// Which app attaches a session that several apps on one Mac list. A session is attached in one terminal
+        /// per Mac: the app with the higher number attaches it, and on a tie the app with the lexically smaller
+        /// bundle id does. The others show the row running with "Open in <app>". The default, 0, leaves the choice
+        /// to the bundle ids. An app that lists everything (a hub) sets a lower number than the apps that list a
+        /// part of it, so each part is attached where it belongs.
+        public var attachPriority: Int = 0
+        /// Where the other apps on this Mac and what they list are read, to apply ``attachPriority``. The running
+        /// app's own by default, nil outside an app bundle; nil turns the rule off.
+        public var attachPeers: AttachPeers? = .standard
         /// Whether a lane's repository is shared with another app. A lane it
         /// says is not shared is always this app's to notify about; nil
         /// treats every lane that way, so an app that cannot tell notifies as
@@ -718,6 +727,7 @@ public final class AgentLaneStore: ObservableObject {
             startHostListing()
         }
         startLaneRequests()
+        startAttachDeferral()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             // Terminals ending as the app quits are not the person closing
@@ -734,6 +744,8 @@ public final class AgentLaneStore: ObservableObject {
     private var terminationObserver: NSObjectProtocol?
     /// Watches for ``LaneRequest``s from other processes.
     var laneRequestObserver: NSObjectProtocol?
+    /// Looks at the other apps on this Mac again (``AttachPeers``).
+    var attachDeferralTimer: Timer?
 
     // MARK: History
 
@@ -2768,7 +2780,7 @@ public final class AgentLaneStore: ObservableObject {
         }
     }
     /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
-    private var reattachConsidered: Set<AgentLane.ID> = []
+    var reattachConsidered: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
     var presenceAnswered = false
     private var presenceAnsweredSubscription: AnyCancellable?
@@ -2909,6 +2921,8 @@ public final class AgentLaneStore: ObservableObject {
     private func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
         launchReattachPending.remove(id)
         guard let session = sessions[id] else { return }
+        // Another app on this Mac holds this session's terminal: this row shows it running and attaches nothing.
+        if deferAttach(session) { return }
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         session.start(configuration: configuration, font: font)
@@ -2916,6 +2930,7 @@ public final class AgentLaneStore: ObservableObject {
 
     private func attachOnly(_ id: AgentLane.ID, with launch: TerminalLaunch, focus: Bool) {
         guard let session = sessions[id] else { return }
+        if deferAttach(session) { return }
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         // Reattaching what was open at launch is not the person working in it.
@@ -4446,6 +4461,18 @@ public final class AgentLaneStore: ObservableObject {
         recordVisit(id)
         if id == splitID { splitID = selectedID == id ? nil : selectedID }
         selectedID = id
+        // One terminal per session per Mac: a running session another app holds is not attached a second time here.
+        // The person's open brings that app forward at this row; anything else only selects the row.
+        if !session.isAttached, deferAttach(session) {
+            if origin == .person {
+                openInOwner(session)
+                noteSharedSelectionChange()
+                automaticViewOperations.removeValue(forKey: id)
+                openLaneCoordinator?.personSelected(id)
+            }
+            updateShown()
+            return
+        }
         let starting = !session.isAttached
         if !suppressOwnerClaim { claimOwnership(of: session) }
         start(session)

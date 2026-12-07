@@ -850,6 +850,22 @@ struct LaneTerminalPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.launchAttachPending == session.id {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let other = session.openElsewhere, session.endedSession == nil {
+                // Another app on this Mac has the terminal: one terminal per session per Mac. Opening brings that app
+                // forward at this row; nothing is attached here.
+                VStack(spacing: 10) {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text(session.title).font(.title3)
+                    Text("Open in \(other.appName)").foregroundStyle(.secondary)
+                    Button("Open in \(other.appName)") { store.open(session.id, focus: true, origin: .person) }
+                        .keyboardShortcut(.defaultAction)
+                        .controlSize(.large)
+                        .help(LaneMenuCommand.openInOwner.help(for: LaneMenuState()) ?? "")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .contain)
             } else {
                 // Nothing runs for this lane yet: say so and offer to start
                 // it, rather than a spinner that never ends.
@@ -1111,6 +1127,7 @@ struct LaneRow: View {
         let status = session.showsOrphanMark ? "Running, nothing attached"
             : session.needsAttention ? "\(session.status.title), new" : session.status.title
         var parts = [loadStage?.title ?? status]
+        if let other = session.openElsewhere, !session.isAttached { parts.append("open in \(other.appName)") }
         if let badges { parts.append(badges.summary) }
         if let subtitle = session.subtitle { parts.append(subtitle) }
         if let notice = session.renameNotice { parts.append(notice) }
@@ -1146,6 +1163,12 @@ struct LaneRow: View {
     }
 
     private var statusSubtitle: String {
+        let base = baseStatusSubtitle
+        guard let other = session.openElsewhere, !session.isAttached else { return base }
+        return base.isEmpty ? "Open in \(other.appName)" : base + " · Open in \(other.appName)"
+    }
+
+    private var baseStatusSubtitle: String {
         if let loadStage { return loadStage.title }
         if session.showsOrphanMark, !session.isAttached { return "Running, nothing attached" }
         if session.lane.isClosable, session.status == .attached || session.status == .detached {
