@@ -8,7 +8,7 @@ import SwiftTerm
 /// while a turn is under way, so this reaches rows that are not open here,
 /// rows whose agent is busy, and sessions on another Mac (the attach then
 /// runs over `ssh`).
-final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
+final class HeadlessAgentRename: AgentProcessDelegate, @unchecked Sendable {
     /// How long to wait for the session's prompt to draw, and then for Claude
     /// to confirm the new name.
     struct Timing: Sendable {
@@ -18,9 +18,7 @@ final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "agentsmate.headless-rename")
-    private var process: LocalProcess?
-    /// Keeps SwiftTerm's child-exit source alive through its own race (see `AgentTerminalView.heldChildMonitor`).
-    private var heldChildMonitor: DispatchSourceProcess?
+    private var process: AgentProcess?
     private var output = ""
     private var stage = Stage.starting
     private var continuation: CheckedContinuation<Bool, Never>?
@@ -56,14 +54,13 @@ final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
                 self.continuation = continuation
                 self.command = command
                 self.gap = timing.gap
-                let process = LocalProcess(delegate: self, dispatchQueue: self.queue)
+                let process = AgentProcess(delegate: self, dispatchQueue: self.queue)
                 self.process = process
                 var env = environment
                 env["TERM"] = "xterm-256color"
                 process.startProcess(executable: launch.executable, args: launch.arguments,
                                      environment: env.map { "\($0.key)=\($0.value)" }, execName: nil,
                                      currentDirectory: launch.directory)
-                self.heldChildMonitor = AgentTerminalView.childMonitor(of: process)
                 self.queue.asyncAfter(deadline: .now() + timing.ready) { [weak self] in
                     guard let self, self.stage == .starting else { return }
                     // The prompt never showed: an unreadable screen is not typed into.
@@ -88,9 +85,9 @@ final class HeadlessAgentRename: LocalProcessDelegate, @unchecked Sendable {
         continuation = nil
     }
 
-    // MARK: LocalProcessDelegate
+    // MARK: AgentProcessDelegate
 
-    func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+    func processTerminated(_ source: AgentProcess, exitCode: Int32?) {
         queue.async { self.finish(false) }
     }
 

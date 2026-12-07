@@ -184,10 +184,10 @@ final class TerminalLinkTests: XCTestCase {
 }
 
 @MainActor
-private final class TitleRecorder: LocalProcessTerminalViewDelegate {
+private final class TitleRecorder: AgentProcessTerminalViewDelegate {
     var titles: [String] = []
-    nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
-    nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+    nonisolated func sizeChanged(source: AgentProcessTerminalView, newCols: Int, newRows: Int) {}
+    nonisolated func setTerminalTitle(source: AgentProcessTerminalView, title: String) {
         MainActor.assumeIsolated { titles.append(title) }
     }
     nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}

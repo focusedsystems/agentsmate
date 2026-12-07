@@ -52,14 +52,40 @@ final class TerminalExitRaceTests: XCTestCase {
         settle(0.3)
     }
 
-    /// The guard against SwiftTerm's own race needs its exit source to be
-    /// found; if a SwiftTerm release renames it, this fails instead of the
-    /// guard quietly doing nothing.
-    func testTheChildExitSourceOfSwiftTermIsFound() {
-        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        view.startProcess(executable: "/bin/sh", args: ["-c", "sleep 5"], environment: ["TERM=xterm-256color"])
-        XCTAssertNotNil(AgentTerminalView.childMonitor(of: view.process))
-        view.shutDown()
+    /// Stopping from every path at once, as end of file, the exit event and a
+    /// shut down do when a child closes its terminal as it exits, is safe.
+    func testStoppingFromEveryPathAtOnce() {
+        let queue = DispatchQueue(label: "test.hammer", attributes: .concurrent)
+        for round in 0..<40 {
+            let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+            view.startProcess(executable: "/bin/sh", args: ["-c", "exec </dev/null >/dev/null 2>&1; exit 0"],
+                              environment: ["TERM=xterm-256color"])
+            let process = view.process!
+            let group = DispatchGroup()
+            for _ in 0..<4 {
+                queue.async(group: group) { process.terminate(); _ = process.running; _ = process.childfd }
+            }
+            settle(Double(round % 4) * 0.003)
+            view.shutDown()
+            group.wait()
+        }
+        settle(0.3)
+    }
+
+    func testOutputArrivesWhole() {
+        final class Sink: AgentProcessDelegate {
+            var bytes = 0
+            func processTerminated(_ source: AgentProcess, exitCode: Int32?) {}
+            func dataReceived(slice: ArraySlice<UInt8>) { bytes += slice.count }
+            func getWindowSize() -> winsize { winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0) }
+        }
+        let sink = Sink()
+        let process = AgentProcess(delegate: sink)
+        process.startProcess(executable: "/bin/sh", args: ["-c", "head -c 1000000 /dev/zero | tr '\\0' x"], environment: ["TERM=dumb"])
+        let deadline = Date().addingTimeInterval(20)
+        while process.running, Date() < deadline { settle(0.05) }
+        settle(0.3)
+        XCTAssertGreaterThanOrEqual(sink.bytes, 1_000_000)
     }
 
     func testShutDownTwiceAndAfterExit() {
