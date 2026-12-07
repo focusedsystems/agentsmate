@@ -174,6 +174,10 @@ public enum AgentBoard {
         /// summary: what its hook reported at the end of the turn, or what
         /// the end of its transcript says.
         public var lastReply: String?
+        /// Claude Code's own recap from the transcript (`away_summary`), when
+        /// the conversation has one and nothing was said after it. Read from
+        /// the transcript on this Mac only.
+        public var awaySummary: String?
         /// The conversation's transcript file on the Mac the session runs on,
         /// for a card with no recap to read the end of.
         public var transcriptPath: String?
@@ -183,8 +187,10 @@ public enum AgentBoard {
         /// Whether the session is running at all.
         public var isRunning: Bool { column != .notRunning }
 
-        /// The line a card shows: its summary, else the agent's last reply.
+        /// The line a card shows: Claude Code's own recap, else the app's
+        /// summary, else the agent's last reply.
         public var recap: String? {
+            if let awaySummary, !awaySummary.isEmpty { return awaySummary }
             if let summary, !summary.isEmpty { return summary }
             if let lastReply, !lastReply.isEmpty { return lastReply }
             return nil
@@ -486,6 +492,17 @@ struct ActivityIndex {
 /// A one-line recap taken from an agent's own words, without a model.
 public enum RecapLine {
     public static let maxLength = 140
+
+    /// Claude Code's own recap, which is already a few sentences: whitespace
+    /// folded and cut to a short paragraph at a word.
+    public static func recap(_ text: String) -> String? {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !flat.isEmpty else { return nil }
+        guard flat.count > 240 else { return flat }
+        let cut = flat.prefix(239)
+        let atWord = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)
+        return atWord.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
+    }
 
     /// The first sentence or line of a reply, with markdown marks removed
     /// and cut to a short line at a word; nil for an empty reply.

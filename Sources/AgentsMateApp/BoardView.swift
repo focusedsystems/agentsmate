@@ -312,7 +312,7 @@ struct CardView: View {
         switch card.state {
         case .needsYou: "Needs you"
         case .working: "Working"
-        case .active: card.attached ? "Attached" : "Running"
+        case .active: card.attached ? "Attached" : "Idle"
         case .idle: "Idle"
         case .notAttached: "Not attached"
         case .stopped: "Stopped"

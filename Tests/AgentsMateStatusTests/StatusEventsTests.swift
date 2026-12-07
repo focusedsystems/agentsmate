@@ -228,8 +228,9 @@ final class TurnEndTests: XCTestCase {
     func testStopOtherwiseIsDone() {
         let status = stop(["last_assistant_message": "All done.", "background_tasks": []])
         XCTAssertEqual(status?.state, .done)
-        XCTAssertNil(status?.message)
+        XCTAssertEqual(status?.message, "All done.", "a finished turn keeps its last reply for the board")
         XCTAssertEqual(stop([:])?.state, .done)
+        XCTAssertNil(stop([:])?.message)
     }
 
     func testOlderHooksFallBackToTheTranscript() {

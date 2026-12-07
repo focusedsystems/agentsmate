@@ -26,7 +26,7 @@ final class BoardModel: ObservableObject {
     private var activityRead: [String: Date] = [:]
     /// The recap taken from the end of a transcript, by file, with the time
     /// it was last written so an unchanged file is read once.
-    private var tails: [String: (modified: Date, line: String?)] = [:]
+    private var tails: [String: (modified: Date, recap: String?, reply: String?)] = [:]
 
     init() {
         let registry = AgentHosts.load()
@@ -92,20 +92,27 @@ final class BoardModel: ObservableObject {
         if next != cards { cards = next }
     }
 
-    /// A session with no summary and no reply from its hook, on this Mac:
-    /// the first line of the last reply at the end of its transcript, read
-    /// without waking the session and again only when the file changes.
+    /// For a session on this Mac, the end of its transcript, read without
+    /// waking the session and again only when the file changes: Claude Code's
+    /// own recap when it wrote one, else the first line of the last reply for
+    /// a card with nothing better. A few files are read per pass so a first
+    /// look at many sessions does not stall the window.
     private func withTailRecaps(_ cards: [AgentBoard.Card]) -> [AgentBoard.Card] {
-        cards.map { card in
-            guard card.recap == nil, isLocal(card.host), let path = card.transcriptPath,
+        var reads = 0
+        return cards.map { card in
+            guard isLocal(card.host), let path = card.transcriptPath,
                   let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
             else { return card }
             if tails[path]?.modified != modified {
-                let reply = TranscriptDigest.read(path: path, prompts: 0)?.lastReply
-                tails[path] = (modified, reply.flatMap(RecapLine.make))
+                guard reads < 12 else { return card }
+                reads += 1
+                let transcript = LaneTranscript.tail(path: path, bytes: 128 * 1024)
+                tails[path] = (modified, transcript?.awaySummary.flatMap(RecapLine.recap),
+                               transcript?.lastReply.flatMap(RecapLine.make))
             }
             var card = card
-            card.lastReply = tails[path]?.line
+            card.awaySummary = tails[path]?.recap
+            if card.recap == nil { card.lastReply = tails[path]?.reply }
             return card
         }
     }

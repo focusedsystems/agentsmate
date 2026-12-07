@@ -189,4 +189,43 @@ final class AgentBoardTests: XCTestCase {
         XCTAssertLessThanOrEqual(line?.count ?? 999, RecapLine.maxLength)
         XCTAssertTrue(line?.hasSuffix("…") == true)
     }
+
+    func testACodexCardWithAHookRecordGetsItsRolloutTimeEvenWhenStopped() {
+        let thread = "01a00000-0000-7000-8000-000000000003"
+        let row = DisplayedExport.Row(title: "Demo", laneID: "L1", backend: "tmux", agent: "codex", sessionName: "cx-demo",
+                                      host: "hub", state: .notAttached)
+        let record = LaneStatus(agent: "codex", state: .done, lane: "cx-demo", sessionID: thread, event: "agent-turn-complete", updatedAt: t1)
+        let snap = AgentBoard.HostSnapshot(host: "hub", exports: [export("app.one", rows: [row])], runningApps: ["app.one"],
+                                           laneRecords: [record],
+                                           transcripts: [thread: .init(modified: t1.addingTimeInterval(600), path: "/t/rollout.jsonl")])
+        let card = AgentBoard.cards(from: [snap], localHost: "hub")[0]
+        XCTAssertEqual(card.lastActiveAt, t1.addingTimeInterval(600))
+        XCTAssertEqual(card.transcriptPath, "/t/rollout.jsonl")
+    }
+
+    func testAClaudeStopKeepsItsLastReplyOnADoneRecord() throws {
+        let hook = #"{"hook_event_name":"Stop","session_id":"s1","cwd":"/w","last_assistant_message":"Shipped the export. Tests pass.","background_tasks":[]}"#
+        let record = try XCTUnwrap(StatusEvents.claude(hookInput: Data(hook.utf8), lane: "demo"))
+        XCTAssertEqual(record.state, .done)
+        XCTAssertEqual(record.message, "Shipped the export. Tests pass.")
+        let asking = #"{"hook_event_name":"Stop","session_id":"s1","last_assistant_message":"Which one should I use?","background_tasks":[]}"#
+        XCTAssertEqual(StatusEvents.claude(hookInput: Data(asking.utf8), lane: "demo")?.state, .waitingForInput)
+    }
+
+    func testClaudeCodesOwnRecapIsPreferredUntilSomethingNewIsSaid() {
+        let reply = #"{"type":"assistant","message":{"content":[{"type":"text","text":"All done here."}]}}"#
+        let away = #"{"type":"system","subtype":"away_summary","content":"Export shipped. Next is the rebuild."}"#
+        let prompt = #"{"type":"user","message":{"content":"carry on"}}"#
+        var transcript = LaneTranscript(path: "", window: nil)
+        transcript.consume(Data((reply + "\n" + away + "\n").utf8))
+        XCTAssertEqual(transcript.awaySummary, "Export shipped. Next is the rebuild.")
+        transcript.consume(Data((prompt + "\n").utf8))
+        XCTAssertNil(transcript.awaySummary)
+        var card = AgentBoard.Card(id: "a", title: "a", sessionTitle: nil, summary: "Model line", column: .idleOrDone, state: .idle,
+                                   app: nil, section: nil, host: "hub", seenOn: "hub", folder: nil, agent: "claude", backend: "tmux",
+                                   laneID: nil, sessionID: nil, conversationID: nil, sessionName: nil, updatedAt: nil, attached: false)
+        XCTAssertEqual(card.recap, "Model line")
+        card.awaySummary = "Export shipped. Next is the rebuild."
+        XCTAssertEqual(card.recap, "Export shipped. Next is the rebuild.")
+    }
 }
