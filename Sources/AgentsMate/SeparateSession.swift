@@ -213,6 +213,7 @@ extension AgentLaneStore {
         lane.statusMatch = nil
         lane.sessionName = nil
         lane.agentSessionID = nil
+        lane.agentConversationID = nil
         lane.variant = nil
         guard let backend = backend(id: lane.backendID) else { return .separate }
         let folderName = (lane.path as NSString).lastPathComponent
