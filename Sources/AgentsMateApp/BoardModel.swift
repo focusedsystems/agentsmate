@@ -54,7 +54,7 @@ final class BoardModel: ObservableObject {
     private func read(host: String, remote: Bool) {
         guard inFlight.insert(host).inserted else { return }
         let marks = AgentBoard.Marks()
-        let script = AgentBoard.script(marks: marks)
+        let script = AgentBoard.script(marks: marks, listsApps: remote)
         Task.detached(priority: .utility) {
             let output = Self.run(script: script, host: remote ? host : nil)
             let snapshot = output.flatMap { AgentBoard.parse($0, host: host, marks: marks) }

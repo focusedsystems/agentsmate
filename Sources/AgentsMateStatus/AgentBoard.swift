@@ -170,19 +170,25 @@ public enum AgentBoard {
     }
 
     /// The read-only script that prints one Mac's snapshot.
-    public static func script(marks: Marks) -> String {
+    ///
+    /// `listsApps` false leaves out the running-app lookup (a `ps` and one `PlistBuddy` per app, every few seconds), for the
+    /// Mac the board runs on, which asks the system for its running apps in process instead.
+    public static func script(marks: Marks, listsApps: Bool = true) -> String {
         let q = ShellWords.quote
-        return [
+        var lines = [
             "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate\"",
             "for f in \"$d\"/*/displayed.json; do [ -f \"$f\" ] || continue; echo " + q(marks.export) + "; cat \"$f\"; echo; done",
             "for f in \"$HOME\"/Library/Caches/*/agent-summaries.json; do [ -f \"$f\" ] || continue; echo "
                 + q(marks.summariesPrefix) + "; cat \"$f\"; echo; done",
             "echo " + q(marks.agents) + "; cat \"$d/claude-agents.json\" 2>/dev/null; echo",
             "echo " + q(marks.apps),
-            "ps -axo comm= | sed -n 's#^\\(.*\\.app\\)/Contents/MacOS/[^/]*$#\\1#p' | sort -u | while read -r a; do "
-                + "/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$a/Contents/Info.plist\" 2>/dev/null; done",
-            "echo " + q(marks.end),
-        ].joined(separator: "\n")
+        ]
+        if listsApps {
+            lines.append("ps -axo comm= | sed -n 's#^\\(.*\\.app\\)/Contents/MacOS/[^/]*$#\\1#p' | sort -u | while read -r a; do "
+                + "/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$a/Contents/Info.plist\" 2>/dev/null; done")
+        }
+        lines.append("echo " + q(marks.end))
+        return lines.joined(separator: "\n")
     }
 
     /// The snapshot in a Mac's output, or nil when it did not answer to the end.

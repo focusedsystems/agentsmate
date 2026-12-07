@@ -726,7 +726,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, L
         view.onChildExit = { [weak self] in self?.processEnded(ofView: ended) }
         view.startWatchedProcess(executable: launch.executable, args: launch.arguments,
                                  environment: env.map { "\($0.key)=\($0.value)" },
-                                 execName: nil, currentDirectory: launch.directory)
+                                 execName: nil, currentDirectory: launch.directory,
+                                 watchesClaudeAttach: launch.watchesClaudeAttach)
     }
 
     /// What tells the lane wrappers which host to run a lane on: nothing

@@ -10,27 +10,51 @@ import AgentsMateStatus
 /// waits for it. That screen lists every session on the Mac. `CLAUDE_CODE_DISABLE_AGENT_VIEW` would stop it, but also
 /// disables `claude attach` and `--bg` themselves.
 public enum ClaudeAttachGuard {
-    /// Shell text that runs before `exec claude attach <id>`, in the same shell, so the shell's process id becomes
-    /// `claude attach`'s. A watcher in the background looks, every fifth of a second, for a child of that process whose
-    /// own command line has the word `agents` among its first four words, which is the relaunch, and ends it and its
-    /// children. `claude attach` then ends with it, and the pane's process exits.
+    /// How an attach is kept from showing the sessions screen.
+    public enum Mode: Equatable, Sendable {
+        /// Not at all.
+        case none
+        /// A shell watcher in the line itself, for a line another host's shell runs, where this app cannot watch the process.
+        case shell
+        /// The app's terminal watches the process through kernel events (see `ClaudeAttachWatcher`), so the line carries
+        /// only ``watchMarker`` for the launch to recognise. For a line run by a terminal this app owns, on this Mac.
+        case app
+    }
+
+    /// Text in a local line that makes its launch ask the terminal to watch the attach. It is a shell no-op.
+    public static let watchMarker = ": agentsmate-watches-attach; "
+
+    /// Whether `line` is one the app's terminal must watch.
+    static func isWatched(_ line: String) -> Bool { line.contains(watchMarker) }
+
+    /// Shell text that runs before `exec claude attach <id>` on another host, in the same shell, so the shell's process id
+    /// becomes `claude attach`'s. A background loop looks every three seconds, with one `pgrep`, for a child of that
+    /// process whose command line has the word `agents` among its first four words, which is the relaunch, and ends it and
+    /// its children. `claude attach` then ends with it, and the pane's process exits. The loop ends with `claude attach`.
     ///
-    /// It reads child process ids from `pgrep -P` and command lines from `ps`, one cheap call per tick, never the terminal's text, and ends when `claude
-    /// attach` does. It never runs `claude`, stops nothing and starts nothing. The word is written `ag""ents` so the
-    /// watcher's own command line never contains it whole.
+    /// The pattern is written `ag[e]nts` so the loop's own command line never matches it, and it is anchored to the first
+    /// four words, so a session whose name or path says `agents` is left alone. It never runs `claude`, and starts only
+    /// `pgrep` and `sleep`, two processes every three seconds. On this Mac the app's own watcher does this with none.
     public static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
-        + "for __c in $(pgrep -P $__am 2>/dev/null); do "
-        + "set -- $(ps -ww -p $__c -o command= 2>/dev/null); "
-        + "for __w in \"$1\" \"$2\" \"$3\" \"$4\"; do "
-        + "[ \"$__w\" = ag\"\"ents ] && { kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; break; }; "
-        + "done; done; sleep 0.5; done ) </dev/null >/dev/null 2>&1 & "
+        + "for __c in $(pgrep -P $__am -f '^([^ ]+ +){0,3}ag[e]nts( |$)' 2>/dev/null); do "
+        + "kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; done; sleep 3; done ) </dev/null >/dev/null 2>&1 & "
 
     /// The one place a `claude attach` line is built, so every attach in the package, on this Mac or on another host, runs
-    /// under the guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed). Unguarded only
-    /// when the caller says so, which is a backend's `keepsToOwnSession` set to false. On another host the line is run by
-    /// that host's shell, which needs only `pgrep`, `ps` and `kill`.
+    /// under a guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed).
+    public static func line(claude: String, id: String, mode: Mode) -> String {
+        let head: String
+        switch mode {
+        case .none: head = ""
+        case .shell: head = prefix
+        case .app: head = watchMarker
+        }
+        return head + "exec " + claude + " attach " + id
+    }
+
+    /// A line for another host's shell, guarded there unless the caller says so, which is a backend's `keepsToOwnSession`
+    /// set to false.
     public static func line(claude: String, id: String, guarded: Bool = true) -> String {
-        (guarded ? prefix : "") + "exec " + claude + " attach " + id
+        line(claude: claude, id: id, mode: guarded ? .shell : .none)
     }
 }
 
