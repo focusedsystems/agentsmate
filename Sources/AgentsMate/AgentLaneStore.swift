@@ -4446,6 +4446,7 @@ public final class AgentLaneStore: ObservableObject {
         session.onDirectoryChange = { [weak self] session in self?.laneDirectoryChanged(session) }
         session.onTerminalOutput = { [weak self] session in self?.endedSessionOutput(session) }
         session.onTerminalEnded = { [weak self] session in self?.endedSessionTerminalEnded(session) }
+        session.onClaudeAttached = { [weak self] _ in self?.recordBackgroundSessionIDs(self?.statusFeed?.records ?? []) }
         if configuration.closesLaneWhenSessionEnds != nil, defaults.stringArray(forKey: keys.endedSessions)?.contains(id) == true {
             session.endedSession = .unconfirmed
         }
@@ -4861,7 +4862,7 @@ public final class AgentLaneStore: ObservableObject {
             statusFeed?.reload()
             return
         }
-        guard let session = sessions[id], session.backend.canStop(session.lane) else { return }
+        guard let session = sessions[id], session.backend.canStop(session.lane), !hasNothingToStop(session) else { return }
         // Stop Agent ends the session, which is not this feature's business; what the open set records is that
         // the lane is no longer open here, so the other Mac closes its view and does not try to connect.
         openLaneCoordinator?.personClosed(id)
@@ -4879,7 +4880,20 @@ public final class AgentLaneStore: ObservableObject {
     /// Whether the lane's session can be stopped from here.
     public func canStop(_ id: AgentLane.ID) -> Bool {
         guard let session = sessions[id] else { return false }
-        return exactStopID(session) != nil || session.backend.canStop(session.lane)
+        return exactStopID(session) != nil || (session.backend.canStop(session.lane) && !hasNothingToStop(session))
+    }
+
+    /// A Claude row run by a tmux wrapper that has no id of its session and no tmux session listed under its name: its
+    /// background session cannot be named, and a tmux kill by name would find nothing yet report that it succeeded.
+    func hasNothingToStop(_ session: AgentLaneSession) -> Bool {
+        session.backend is CommandLaneBackend && SessionIdentity.agentName(of: session.backend) == "claude"
+            && session.lane.host == nil && claudeRowID(session) == nil && !session.isPresent && !session.isPresentByName
+            && !hasStatusRecordByName(session)
+    }
+
+    private func hasStatusRecordByName(_ session: AgentLaneSession) -> Bool {
+        guard let command = session.backend as? CommandLaneBackend, let name = command.sessionName(for: session.lane) else { return false }
+        return LaneStatusMatch.lane(name).find(in: statusFeed?.records ?? []) != nil
     }
 
     /// The exact id a Stop on this row ends: a local Claude row whose terminal attached a session, or that recorded one.
@@ -5232,6 +5246,25 @@ public final class AgentLaneStore: ObservableObject {
                   lanes[index].agentConversationID != full else { continue }
             lanes[index].agentConversationID = full
             sessions[lanes[index].id]?.update(lane: lanes[index])
+        }
+        // Whatever backend runs a Claude row, it follows the session its own terminal attached: the id the pane's process
+        // printed, never one found by name or folder. It is saved on the row, so it outlives the pane and a relaunch.
+        for index in lanes.indices {
+            let lane = lanes[index]
+            guard lane.host == nil, !detachedIDs.contains(lane.id), let session = sessions[lane.id],
+                  let attached = session.attachedClaudeID, HostSessions.isValidAgentID(attached),
+                  attached != lane.agentSessionID, !holding.contains(attached),
+                  SessionIdentity.agentName(of: session.backend) == "claude", !holdsNoBackgroundSession(lane) else { continue }
+            let had = lane.agentSessionID
+            let oldConversation = lane.agentConversationID
+            lanes[index].agentSessionID = attached
+            lanes[index].agentConversationID = nil
+            holding.insert(attached)
+            session.update(lane: lanes[index])
+            if had != nil {
+                let now = listed.first(where: { $0.agentID == attached })?.sessionID
+                rowSessionChanged(lane.id, Self.sameConversation(oldConversation, now) ? .sameConversation : .another)
+            }
         }
         for index in lanes.indices {
             let lane = lanes[index]

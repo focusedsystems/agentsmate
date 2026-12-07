@@ -268,6 +268,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// The person detached from the session inside this terminal (`/exit`, the left arrow): the terminal's watcher ended the
     /// sessions screen Claude Code shows then. Cleared at every start. Detaching leaves the session running.
     var leftClaudeSession = false
+    /// Called on the main queue when the terminal's process told which session it attached.
+    var onClaudeAttached: ((AgentLaneSession) -> Void)?
     /// The id of the `claude attach` the pane's process tree ran, as the watcher read it from the process. The exact session
     /// this terminal shows, whatever backend started it. Cleared at every start.
     var attachedClaudeID: String?
@@ -734,6 +736,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         view.onClaudeAttached = { [weak self] id in
             guard let self, ObjectIdentifier(self.view) == ended else { return }
             self.attachedClaudeID = id
+            self.onClaudeAttached?(self)
         }
         view.onSessionsScreenEnded = { [weak self] in
             guard let self, ObjectIdentifier(self.view) == ended else { return }

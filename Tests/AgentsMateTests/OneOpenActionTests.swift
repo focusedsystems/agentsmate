@@ -273,6 +273,40 @@ final class OneOpenActionTests: XCTestCase {
         XCTAssertNil(store.sessions["far"].flatMap { store.exactStopID($0) }, "another Mac's session is not stopped from here")
     }
 
+    func testAWrapperRowSavesTheIDItsPaneAttachedAndStopEndsThatExactIDWithNoPaneOpen() throws {
+        let store = makeStore()
+        let session = try XCTUnwrap(addWrapperRow(store))
+        XCTAssertNil(store.lanes.first { $0.id == "wrow" }?.agentSessionID)
+        store.recordBackgroundSessionIDs([])
+        XCTAssertEqual(store.lanes.first { $0.id == "wrow" }?.agentSessionID, "aaaa1111", "the id the pane's process attached is saved on the row")
+        session.attachedClaudeID = nil
+        XCTAssertEqual(store.claudeRowID(session), "aaaa1111", "it outlives the pane")
+        XCTAssertEqual(store.exactStopID(session), "aaaa1111")
+        XCTAssertTrue(store.canStop("wrow"))
+    }
+
+    func testARowNeverTakesAnIDAnotherRowHoldsOrOneItsPaneDidNotAttach() throws {
+        let store = makeStore()
+        addRow(store, id: "other", short: "aaaa1111")
+        addWrapperRow(store)
+        store.recordBackgroundSessionIDs([])
+        XCTAssertNil(store.lanes.first { $0.id == "wrow" }?.agentSessionID, "one session per row")
+        let second = makeStore()
+        addWrapperRow(second, attached: nil)
+        second.recordBackgroundSessionIDs([LaneStatus(agent: "claude", state: .running, lane: "docs", directory: "/w/docs", sessionID: "11111111-2222-4333-8444-555555555555", message: "background session", event: ClaudeAgentsList.event, agentID: "cccc3333")])
+        XCTAssertNil(second.lanes.first?.agentSessionID, "never bound by name or folder")
+    }
+
+    func testAWrapperRowWithNoIDAndNoTmuxSessionStopsNothingAndReportsNothing() throws {
+        let store = makeStore()
+        let session = try XCTUnwrap(addWrapperRow(store, attached: nil))
+        XCTAssertNil(store.exactStopID(session))
+        XCTAssertTrue(store.hasNothingToStop(session))
+        XCTAssertFalse(store.canStop("wrow"))
+        store.stop("wrow")
+        XCTAssertTrue(store.sessions["wrow"] === session, "nothing was detached or changed")
+    }
+
     // MARK: /exit, session end and close
 
     func testExitClosesAWrapperRowAndHidesTheSessionThatKeepsRunning() throws {
