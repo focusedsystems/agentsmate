@@ -125,6 +125,43 @@ final class OneAttachPerMacTests: XCTestCase {
         XCTAssertTrue(store.launchReattachPending.isEmpty)
     }
 
+    // MARK: Grace for a peer that lists the session without a terminal
+
+    func testAPeerListingTheSessionUnattachedDoesNotBlockAfterTheGrace() throws {
+        let mac = Mac()
+        let unattached = DisplayedExport.Row(title: "area-a", laneID: "area-a", backend: "tmux", sessionName: "cx-alpha",
+                                             state: .notAttached, attached: false)
+        mac.launch("com.example.area", name: "Area", priority: 10, rows: [unattached])
+        let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = try launched(file, mac: mac)
+        var now = Date()
+        store.attachClock = { now }
+        running(store, ["cx-alpha"])
+        store.reattachOpenLanes()
+        XCTAssertTrue(starts.isEmpty, "inside the grace the peer has the first go")
+        XCTAssertNotNil(store.sessions["a"]?.openElsewhere)
+
+        now.addTimeInterval(AgentLaneStore.unattachedPeerGrace + 1)
+        store.refreshAttachDeferrals()
+        XCTAssertNil(store.sessions["a"]?.openElsewhere)
+        XCTAssertEqual(Set(starts.keys), ["a"], "after the grace this app attaches")
+    }
+
+    func testAPeerWithTheSessionAttachedHoldsItPastTheGrace() throws {
+        let mac = Mac()
+        mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")])
+        let file = try saved([.init(directory: "/w/cx-alpha", backendID: "cx", sessionName: "cx-alpha", id: "a")])
+        let store = try launched(file, mac: mac)
+        var now = Date()
+        store.attachClock = { now }
+        running(store, ["cx-alpha"])
+        store.reattachOpenLanes()
+        now.addTimeInterval(AgentLaneStore.unattachedPeerGrace + 60)
+        store.refreshAttachDeferrals()
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertNotNil(store.sessions["a"]?.openElsewhere)
+    }
+
     func testAnAppThatIsNotRunningHoldsNothingEvenWithAnExport() throws {
         let mac = Mac()
         mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")], running: false)

@@ -185,6 +185,61 @@ final class LaunchReattachTests: XCTestCase {
         XCTAssertFalse(store.sessions["d"]?.isStarted ?? true)
     }
 
+    // MARK: Recovery after a host did not answer
+
+    private func hostStore(_ lanes: [LaneWorkspace.Lane]) throws -> AgentLaneStore {
+        let inert = HostSessionsConfiguration(claude: "/usr/bin/true", tmux: "/usr/bin/true", ssh: "/usr/bin/true", hosts: hosts)
+        let store = store(file: try saved(lanes), hostSessions: inert)
+        _ = store.restoreAtLaunch()
+        probe(store)
+        return store
+    }
+
+    func testLaunchWhileTheHubIsUnknownAttachesTheRowsWhenItAnswers() throws {
+        let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a"),
+                                   .init(directory: "/w/b", backendID: "cx", sessionName: "repo-two", id: "b")])
+        store.received(nil, from: "hub-mac", hosts: hosts)
+        XCTAssertTrue(starts.isEmpty, "an unanswered host is unknown, not a reason to attach")
+        XCTAssertTrue(store.launchReattachPending.isEmpty)
+
+        store.received(.init(tmux: ["repo", "repo-two"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a", "b"], "the rows were still waiting for the host")
+        XCTAssertTrue(store.reattachWaiting.isEmpty)
+    }
+
+    func testARowMissingFromTheFirstListingAttachesWhenALaterOneHasIt() throws {
+        let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a")])
+        store.received(.init(tmux: []), from: "hub-mac", hosts: hosts)
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertEqual(store.reattachWaiting["a"], "hub-mac")
+        store.received(.init(tmux: []), from: "hub-mac", hosts: hosts)
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertEqual(store.reattachWaiting["a"], "hub-mac", "still waiting after a second listing without it")
+
+        store.received(.init(tmux: ["repo"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a"])
+    }
+
+    func testARowThePersonClosedIsNotReattachedWhenTheHostRecovers() throws {
+        let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a"),
+                                   .init(directory: "/w/b", backendID: "cx", sessionName: "repo-two", id: "b")])
+        store.received(nil, from: "hub-mac", hosts: hosts)
+        store.close("a", origin: .person)
+        store.received(.init(tmux: ["repo", "repo-two"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["b"], "only the row nobody closed attaches")
+    }
+
+    func testARowOfAnotherHostWaitsForItsOwnHost() throws {
+        let store = try hostStore([.init(directory: "/w/a", backendID: "cx", sessionName: "repo", id: "a"),
+                                   .init(directory: "/w/c", backendID: "cx", sessionName: "other", id: "c", host: "lane-mac")])
+        store.received(nil, from: "hub-mac", hosts: hosts)
+        store.received(nil, from: "lane-mac", hosts: hosts)
+        store.received(.init(tmux: ["repo", "other"]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a"])
+        store.received(.init(tmux: ["other"]), from: "lane-mac", hosts: hosts)
+        XCTAssertEqual(Set(starts.keys), ["a", "c"])
+    }
+
     func testARunningRowCountsAsActiveOnlyWhileItIsAttachingOrAttached() throws {
         let file = try saved([.init(directory: "/w/a", backendID: "cx", sessionName: "cx-alpha", id: "a"),
                               .init(directory: "/w/b", backendID: "cx", sessionName: "cx-beta", id: "b"),

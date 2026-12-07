@@ -114,12 +114,19 @@ enum AttachDeferral {
 
     /// The winning peer that lists exactly this session, the best of them when several do. Matching is exact: the
     /// same agent session id, or the same tmux session name, on the same host. Never a folder, a title or a prefix.
+    ///
+    /// Only a peer whose row is attached there holds the session for good. A peer that merely lists it unattached
+    /// holds it while `unattachedHolds` says so (the grace the store gives it), so a winner that failed to attach never
+    /// leaves every other app standing down.
     static func owner(of identity: AttachIdentity, ownBundleID: String, ownPriority: Int, peers: [AttachPeers.Peer],
-                      sameHost: (String?, String?) -> Bool) -> OpenElsewhere? {
+                      sameHost: (String?, String?) -> Bool,
+                      unattachedHolds: (AttachPeers.Peer, DisplayedExport.Row) -> Bool = { _, _ in false }) -> OpenElsewhere? {
         guard !identity.isEmpty else { return nil }
         var best: (peer: AttachPeers.Peer, row: DisplayedExport.Row)?
         for peer in peers where wins(theirs: (peer.priority, peer.bundleID), over: (ownPriority, ownBundleID)) {
-            guard let row = peer.rows.first(where: { matches($0, identity, sameHost: sameHost) }) else { continue }
+            let rows = peer.rows.filter { matches($0, identity, sameHost: sameHost) }
+            guard let row = rows.first(where: { $0.attachedHere ?? $0.attached })
+                    ?? rows.first(where: { unattachedHolds(peer, $0) }) else { continue }
             if let current = best, wins(theirs: (current.peer.priority, current.peer.bundleID), over: (peer.priority, peer.bundleID)) { continue }
             best = (peer, row)
         }
@@ -145,6 +152,10 @@ extension AgentLaneStore {
     /// followed by an attach within this long.
     static let attachDeferralPoll: TimeInterval = 3
 
+    /// How long a peer that lists a session without a terminal on it is given the first go, from when it first
+    /// listed it. After that this app attaches, and one terminal per Mac is kept by the poll, never at the cost of none.
+    static let unattachedPeerGrace: TimeInterval = 10
+
     /// What names the row's session, as the exporter would write it.
     func attachIdentity(of session: AgentLaneSession) -> AttachIdentity {
         let lane = session.lane
@@ -167,7 +178,13 @@ extension AgentLaneStore {
               session.isAlive || session.isAttachPending || detachedIDs.contains(session.id) else { return nil }
         return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
                                     ownPriority: configuration.attachPriority, peers: peers.peers(),
-                                    sameHost: { Self.sameHost($0, $1) })
+                                    sameHost: { Self.sameHost($0, $1) },
+                                    unattachedHolds: { [self] peer, _ in
+            let key = "\(peer.bundleID)|\(session.id)"
+            let first = peerFirstListed[key] ?? attachClock()
+            peerFirstListed[key] = first
+            return attachClock().timeIntervalSince(first) < Self.unattachedPeerGrace
+        })
     }
 
     /// Look at every unattached row again. A row another app now holds is marked; one that was held and is free
