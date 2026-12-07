@@ -111,3 +111,88 @@ final class DuplicateLaneTests: XCTestCase {
         store.detachAll()
     }
 }
+
+@MainActor
+final class DuplicateFixesTests: XCTestCase {
+    private func wrapper(_ id: String, _ name: String, command: String, agent: String, prefix: String) -> CommandLaneBackend {
+        .tmuxLane(id: id, displayName: name, command: command, statusAgent: agent, variantFlag: "-n",
+                  tmuxSessions: TmuxLaneSessions(prefixes: prefix.isEmpty ? [] : [prefix],
+                                                 sessionName: TmuxLaneSessions.folderSessionName(prefix: prefix)))
+    }
+
+    private func store(_ backends: [any LaneBackend], rows: [AgentLane]) -> AgentLaneStore {
+        let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, liveSnapshotFile: nil, opensActiveOnly: false,
+                                                  displayedExportFile: nil)
+        let store = AgentLaneStore(configuration: config, backends: backends, statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-dupfix-\(UUID().uuidString)")!)
+        store.sync(lanes: rows)
+        return store
+    }
+
+    func testACopyCarriesNoSessionIdentityFromItsSource() throws {
+        var background = ClaudeBackgroundLaneBackend(id: "app.bg", claude: "/usr/bin/false")
+        background.localHostNames = ["this-mac"]
+        var row = AgentLane(id: "row", title: "Harbor", directory: URL(fileURLWithPath: "/w/Harbor"), backendID: "app.bg")
+        row.sessionName = "Harbor"
+        row.agentSessionID = "abcd1234"
+        row.agentConversationID = "0e249dbf-0000-4000-8000-000000000001"
+        row.variant = "7"
+        let store = store([background], rows: [row])
+        store.liveSelfNameOverride = "this-mac"
+        let copy = try XCTUnwrap(store.duplicate("row", focus: false, origin: .person)).lane
+        XCTAssertNil(copy.agentConversationID)
+        XCTAssertNil(copy.agentSessionID)
+        XCTAssertNil(copy.statusMatch)
+        XCTAssertNotEqual(copy.sessionName, "Harbor")
+        XCTAssertEqual(store.lanes.first { $0.id == "row" }?.agentConversationID, "0e249dbf-0000-4000-8000-000000000001",
+                       "the source keeps its own")
+        store.detachAll()
+    }
+
+    func testSameAgentIsTheSourcesOwnBackendWhateverNewSessionsChooses() throws {
+        let backends = ["cmd:claude-remote", "cmd:codex-remote"].map { CommandLaneBackend(id: $0, displayName: $0, command: "true") }
+        let store = AgentLaneStore(configuration: .init(termProgram: "Test", reopenChoices: [
+            .sameAgent(),
+            LaneReopenChoice("Claude (remote)", backendID: "cmd:claude-remote", kind: .claudeRemote),
+            LaneReopenChoice("Codex (remote)", backendID: "cmd:codex-remote", kind: .codexRemote),
+        ]), backends: backends, statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-dupfix-\(UUID().uuidString)")!)
+        store.configuration.allowedAgents = Set(LaneAgentKind.allCases)
+        store.configuration.agentAllowedForFolder = { _, _ in true }
+        store.sync(lanes: [AgentLane(id: "row", title: "Harbor", directory: URL(fileURLWithPath: "/w/Harbor"),
+                                     backendID: "cmd:codex-remote")])
+        store.newSessionAgent = .claudeRemote
+        XCTAssertEqual(store.newSessionPlan(preferring: "cmd:codex-remote", in: URL(fileURLWithPath: "/w/Harbor")).backendID, "cmd:claude-remote",
+                       "a new session does follow the choice")
+        XCTAssertEqual(store.duplicateBackendID(for: store.lanes[0], in: store.lanes[0].directory), "cmd:codex-remote")
+        XCTAssertTrue(store.canDuplicate("row"))
+        store.detachAll()
+    }
+
+    func testARowWithNoSessionTellsThePersonAndAnAutomaticCallStaysQuiet() {
+        let store = store([CommandLaneBackend.shell], rows: [])
+        var alerts: [String] = []
+        store.presentStartFailure = { alerts.append($0) }
+        store.lanes.append(AgentLane(id: "row", title: "Row", backendID: "shell"))
+        XCTAssertNil(store.sessions["row"])
+        XCTAssertNil(store.duplicate("row", focus: false, origin: .person))
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertNil(store.duplicate("row", focus: false, origin: .system))
+        XCTAssertEqual(alerts.count, 1, "an automatic call shows nothing")
+        XCTAssertEqual(store.lanes.count, 1)
+        store.detachAll()
+    }
+
+    func testACopyOfAPinnedRowIsPinnedAndInTheSameSectionBesideIt() throws {
+        let store = store([CommandLaneBackend.shell], rows: [AgentLane(id: "a", title: "A", backendID: "shell", section: "Work"),
+                                                              AgentLane(id: "b", title: "B", backendID: "shell")])
+        store.layout.setPinned("a", true)
+        let copy = try XCTUnwrap(store.duplicate("a", focus: false, origin: .person))
+        XCTAssertTrue(store.layout.pinned.contains(copy.id))
+        XCTAssertEqual(store.layout.assignments[copy.id], "Work")
+        let unpinned = try XCTUnwrap(store.duplicate("b", focus: false, origin: .person))
+        XCTAssertFalse(store.layout.pinned.contains(unpinned.id))
+        XCTAssertEqual(store.displayOrder.map(\.id).prefix(2), [store.lanes[0].id, copy.id])
+        store.detachAll()
+    }
+}

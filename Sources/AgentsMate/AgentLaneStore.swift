@@ -4046,8 +4046,19 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true,
                           origin: LaneChangeOrigin) -> AgentLaneSession? {
-        guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else { return nil }
-        guard canDuplicate(id, backendID: backendID) else { return nil }
+        guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else {
+            // A row with no session object has nothing to copy from: say so rather than do nothing.
+            if origin == .person {
+                presentStartFailure("This row has no session to copy, so nothing was started.")
+            }
+            return nil
+        }
+        guard canDuplicate(id, backendID: backendID) else {
+            if origin == .person {
+                presentStartFailure("This session can't be duplicated on that agent from here, so nothing was started.")
+            }
+            return nil
+        }
         var lane = source
         lane.id = UUID().uuidString
         lane.isClosable = true
@@ -4058,7 +4069,6 @@ public final class AgentLaneStore: ObservableObject {
         // the registry gave this Mac in the source row.
         if backends[lane.backendID] is ClaudeBackgroundLaneBackend { lane.host = nil }
         lane.section = layout.section(of: source)
-        lane.statusMatch = nil
         // The copy is a lane of its own, not another view of the same session:
         // the one naming rule gives it a name or variant nothing else has.
         let base = SessionNameKeys.cleanBase(session.title, fallback: source.title)
@@ -4073,6 +4083,10 @@ public final class AgentLaneStore: ObservableObject {
             return nil
         }
         if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
+        // The copy sits where its source does: the same section, recorded as the person's own placement, and
+        // pinned when the source is.
+        layout.move(lane.id, to: lane.section)
+        if layout.pinned.contains(source.id) { layout.setPinned(lane.id, true) }
         let added = add(lane, focus: focus, open: true, after: id, keepingVariant: true, origin: origin)
         setName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
@@ -4101,19 +4115,11 @@ public final class AgentLaneStore: ObservableObject {
         return isThisMac(source.host)
     }
 
-    /// What a "Same Agent" duplicate of `source` runs. A lane on an agent
-    /// starts the way a new lane in its folder does (the New Sessions
-    /// choice, else the source's own backend); a Claude background lane
-    /// takes what a new session in that folder starts on, folder rules and
-    /// all. Anything else, such as a shell, keeps its backend.
+    /// What a "Same Agent" duplicate of `source` runs: the source's own backend, whatever the New Sessions
+    /// choice or the usage switch would start a new session on. A person who wants another agent picks it from
+    /// the menu's list.
     func duplicateBackendID(for source: AgentLane, in folder: URL?) -> String {
-        if backends[source.backendID] is ClaudeBackgroundLaneBackend {
-            let plan = newSessionPlan(in: folder).backendID
-            return backends[plan] == nil ? source.backendID : plan
-        }
-        guard agentKind(ofBackend: source.backendID) != nil else { return source.backendID }
-        let plan = newSessionPlan(preferring: source.backendID, in: folder).backendID
-        return backends[plan] == nil ? source.backendID : plan
+        source.backendID
     }
 
     /// The variant a new lane needs so it is a session of its own: nil when
