@@ -4100,8 +4100,15 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func duplicate(_ id: AgentLane.ID, backendID: String? = nil, focus: Bool = true,
                           origin: LaneChangeOrigin) -> AgentLaneSession? {
-        guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else { return nil }
         guard canDuplicate(id, backendID: backendID) else { return nil }
+        guard let source = lanes.first(where: { $0.id == id }), let session = sessions[id] else {
+            // The menu offered this and the row has nothing to copy from: say so when the person chose it. A call
+            // the menu would never offer stays quiet.
+            if origin == .person {
+                presentStartFailure("This row has no session to copy, so nothing was started.")
+            }
+            return nil
+        }
         var lane = source
         lane.id = UUID().uuidString
         lane.isClosable = true
@@ -4112,7 +4119,6 @@ public final class AgentLaneStore: ObservableObject {
         // the registry gave this Mac in the source row.
         if backends[lane.backendID] is ClaudeBackgroundLaneBackend { lane.host = nil }
         lane.section = layout.section(of: source)
-        lane.statusMatch = nil
         // The copy is a lane of its own, not another view of the same session:
         // the one naming rule gives it a name or variant nothing else has.
         let base = SessionNameKeys.cleanBase(session.title, fallback: source.title)
@@ -4127,6 +4133,10 @@ public final class AgentLaneStore: ObservableObject {
             return nil
         }
         if backends[lane.backendID]?.keepsRunningWhenDetached == true { lane.startsNewSession = true }
+        // The copy sits where its source does: the same section, recorded as the person's own placement, and
+        // pinned when the source is.
+        layout.move(lane.id, to: lane.section)
+        if layout.pinned.contains(source.id) { layout.setPinned(lane.id, true) }
         let added = add(lane, focus: focus, open: true, after: id, keepingVariant: true, origin: origin)
         setName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
@@ -4155,19 +4165,16 @@ public final class AgentLaneStore: ObservableObject {
         return isThisMac(source.host)
     }
 
-    /// What a "Same Agent" duplicate of `source` runs. A lane on an agent
-    /// starts the way a new lane in its folder does (the New Sessions
-    /// choice, else the source's own backend); a Claude background lane
-    /// takes what a new session in that folder starts on, folder rules and
-    /// all. Anything else, such as a shell, keeps its backend.
+    /// What a "Same Agent" duplicate of `source` runs. A Claude background lane starts the way a new lane in its
+    /// folder does (the app's new-lane start command, folder rules and all), but only while that is still Claude:
+    /// the person's New Sessions choice for another agent does not apply, and neither does the usage switch. Any
+    /// other lane keeps its own backend.
     func duplicateBackendID(for source: AgentLane, in folder: URL?) -> String {
-        if backends[source.backendID] is ClaudeBackgroundLaneBackend {
-            let plan = newSessionPlan(in: folder).backendID
-            return backends[plan] == nil ? source.backendID : plan
-        }
-        guard agentKind(ofBackend: source.backendID) != nil else { return source.backendID }
-        let plan = newSessionPlan(preferring: source.backendID, in: folder).backendID
-        return backends[plan] == nil ? source.backendID : plan
+        guard backends[source.backendID] is ClaudeBackgroundLaneBackend else { return source.backendID }
+        let plan = newSessionPlan(in: folder, switchingOnUsage: false).backendID
+        guard backends[plan] != nil else { return source.backendID }
+        if let agent = agentKind(ofBackend: plan)?.agent, agent != "claude" { return source.backendID }
+        return plan
     }
 
     /// The variant a new lane needs so it is a session of its own: nil when
