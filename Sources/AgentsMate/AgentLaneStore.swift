@@ -2793,7 +2793,8 @@ public final class AgentLaneStore: ObservableObject {
         // A row that has just appeared is matched against what the presence sources last listed, so a session that
         // was already running is attached now and not let go as unlisted.
         let fed = statusFeed?.presence ?? []
-        if presenceAnswered, case let presence = fed.isEmpty ? (lastPresence ?? []) : fed, !presence.isEmpty { apply(presence: presence) }
+        let listed = presenceAnswered ? (fed.isEmpty ? (lastPresence ?? []) : fed) : []
+        if !listed.isEmpty { apply(presence: listed) }
         for id in launchReattachPending.sorted() {
             guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
                   !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded,
@@ -2823,6 +2824,13 @@ public final class AgentLaneStore: ObservableObject {
                 reattachQuietly(id, with: attach)
                 continue
             }
+            // A row whose backend names its tmux session after the folder (and a second lane's `-<number>`) while the
+            // app gave the backend no variant status name is matched to its status by folder, so it holds no session
+            // name. The session it would be named is still the one running under that exact name.
+            if let attach = derivedNameAttach(for: session, presence: listed) {
+                reattachQuietly(id, with: attach)
+                continue
+            }
             // A Claude background session on this Mac, by the exact id the row owns or is named by, listed as running.
             if let launch = exactClaudeAttach(for: session) {
                 reattachQuietly(id, with: launch)
@@ -2848,6 +2856,16 @@ public final class AgentLaneStore: ObservableObject {
                                                    config: config) else { continue }
             reattachQuietly(id, with: launch)
         }
+    }
+
+    /// The attach of a tmux row whose session name is the one its backend derives for it (the folder's name and its
+    /// prefix, with the variant), when this Mac's presence lists exactly that name with an agent running in it.
+    /// Nothing that matches by folder: another session in the same folder is not this row's.
+    private func derivedNameAttach(for session: AgentLaneSession, presence: [LanePresence]) -> TerminalLaunch? {
+        guard session.backend.keepsRunningWhenDetached, session.lane.host == nil,
+              let name = session.backend.sessionName(for: session.lane), TmuxLaneSessions.isValidSessionName(name),
+              presence.contains(where: { $0.name == name && $0.hasAgent != false }) else { return nil }
+        return session.backend.attachLaunch(for: session.lane, sessionName: name, shell: AgentLaneSession.loginShell)
     }
 
     /// Whether a host will not answer for now: it was asked and failed, or it is never asked.
