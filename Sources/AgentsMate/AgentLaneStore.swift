@@ -752,6 +752,8 @@ public final class AgentLaneStore: ObservableObject {
     var attachDeferralTimer: Timer?
     /// When each peer app first listed a session without a terminal on it, by `bundle|row`, for the grace.
     var peerFirstListed: [String: Date] = [:]
+    /// Since when a winning peer has shown each attached row's session attached, for the yield debounce.
+    var yieldingSince: [AgentLane.ID: Date] = [:]
     /// The clock the grace reads; tests replace it.
     var attachClock: () -> Date = { Date() }
     private var wakeObserver: NSObjectProtocol?
@@ -1703,6 +1705,8 @@ public final class AgentLaneStore: ObservableObject {
         }
         applySharedOrder(list, captured: captured)
         collapseDuplicateLanes()
+        // A row the list added is looked at now, not when the next listing happens to arrive.
+        reattachOpenLanes()
     }
 
     /// Take the name another Mac gave a row, with the time it was given. What
@@ -2969,8 +2973,12 @@ public final class AgentLaneStore: ObservableObject {
     /// A row is looked at once: one the person closes, or one whose session ends, is not put back.
     private func queueUnconsideredRows() {
         guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled else { return }
-        for lane in lanes where reattachConsidered.insert(lane.id).inserted {
-            guard let session = sessions[lane.id], !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
+        for lane in lanes where !reattachConsidered.contains(lane.id) {
+            // A row with no session yet, or one that cannot start for now, is looked at again on a later pass,
+            // not used up: only a row that was queued, is open already or never attaches counts as considered.
+            guard let session = sessions[lane.id], session.unavailableReason == nil else { continue }
+            reattachConsidered.insert(lane.id)
+            guard !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
             launchReattachPending.insert(lane.id)
         }
     }
