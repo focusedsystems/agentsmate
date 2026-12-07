@@ -2132,41 +2132,10 @@ public final class AgentLaneStore: ObservableObject {
     /// Match the last sweep against the rows: add a Detached row for each
     /// session nothing attaches, and take away rows whose session has gone
     /// or now has a row of its own, unless they are attached here.
-    /// True while ``reconcileDetached()`` runs. Reconciling applies presence, and a change in which rows run tmux
-    /// sessions reconciles again; nested, that recursed until the main thread's stack ran out. A call made while a pass
-    /// runs only asks for one more pass, run on the next main-actor turn.
-    private var reconciling = false
-    private var reconcileAgain = false
-    /// Follow-up passes run in a row. A state that never settles stops after a few, instead of spinning.
-    private var reconcileFollowUps = 0
-    static let maxReconcileFollowUps = 4
-
     private func reconcileDetached() {
         guard configuration.findsDetachedSessions else { return }
-        if reconciling {
-            reconcileAgain = true
-            return
-        }
-        reconciling = true
-        defer {
-            reconciling = false
-            if reconcileAgain {
-                reconcileAgain = false
-                if reconcileFollowUps < Self.maxReconcileFollowUps {
-                    reconcileFollowUps += 1
-                    Task { @MainActor [weak self] in self?.reconcileDetached() }
-                } else {
-                    NSLog("AgentsMate: found sessions did not settle after %d passes", reconcileFollowUps)
-                    reconcileFollowUps = 0
-                }
-            } else {
-                reconcileFollowUps = 0
-            }
-        }
-        reconcileDetachedPass()
-    }
-
-    private func reconcileDetachedPass() {
+        enterPass()
+        defer { leavePass() }
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
         let inScope = configuration.sessionScope.map { scope in
             discovered.filter { scope($0.session.directory, $0.session.host) }
@@ -2819,6 +2788,8 @@ public final class AgentLaneStore: ObservableObject {
     ///   focused or claimed, and nothing is resumed, created, stopped or renamed. A session that has ended stays an
     ///   inactive row.
     func reattachOpenLanes() {
+        enterPass()
+        defer { leavePass() }
         queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
         if statusFeed == nil, configuration.hostSessions == nil, listingHosts == nil, discovered.isEmpty {
@@ -5051,6 +5022,8 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     private func apply(_ records: [LaneStatus]) {
+        enterPass()
+        defer { leavePass() }
         refreshLedgerSessions(records: records)
         recordBackgroundSessionIDs(records)
         var held: [AgentLane.ID: [String]] = [:]
@@ -5106,7 +5079,7 @@ public final class AgentLaneStore: ObservableObject {
         defer {
             noticeStatusSessions(records)
             // Rows and sessions appear and answer as the status feed does; launch's reattach follows them for a while.
-            reattachOpenLanes()
+            requestFollowUp(reattach: true)
         }
         // A queued rename is applied as soon as its session runs, not at the next sweep.
         for id in startedRunning { flushPendingRename(id) }
@@ -5116,7 +5089,7 @@ public final class AgentLaneStore: ObservableObject {
         if held != heldSessionIDs || owned != ownedSessionIDs {
             heldSessionIDs = held
             ownedSessionIDs = owned
-            if !discovered.isEmpty { reconcileDetached() }
+            if !discovered.isEmpty { requestFollowUp(reconcile: true) }
         }
     }
 
@@ -5243,19 +5216,100 @@ public final class AgentLaneStore: ObservableObject {
     private func holdsNoBackgroundSession(_ lane: AgentLane) -> Bool {
         guard let backend = backends[lane.backendID], DetachedSessions.isTmuxLane(backend),
               (backend as? CommandLaneBackend)?.statusAgent == "claude" else { return false }
-        return sessions[lane.id]?.isPresent == true
+        return tmuxHolders.contains(lane.id) || (!tmuxHoldersKnown && sessions[lane.id]?.isPresent == true)
+    }
+
+    /// The rows whose own tmux session the presence sources list with an agent running in it, as of the last
+    /// ``apply(presence:)``.
+    private var tmuxHolders: Set<AgentLane.ID> = [] { didSet { tmuxHoldersKnown = true } }
+    private var tmuxHoldersKnown = false
+
+    // MARK: One pass at a time
+
+    /// How many of reconcile, apply and reattach are running, one inside another.
+    private var passDepth = 0
+    /// The most it has been, for tests.
+    private(set) var passDepthHighWater = 0
+    var followUpReconcile = false
+    var followUpReattach = false
+    private var drainingFollowUps = false
+    /// How many follow-up passes may run one after another before the state is called non-converging.
+    static let followUpLimit = 5
+    /// How many times that limit was reached, for tests.
+    private(set) var followUpLimitHits = 0
+
+    /// For tests: told before each follow-up pass.
+    var followUpHookForTests: (() -> Void)?
+
+    private func enterPass() {
+        passDepth += 1
+        passDepthHighWater = max(passDepthHighWater, passDepth)
+    }
+
+    private func leavePass() {
+        passDepth -= 1
+        if passDepth == 0 { drainFollowUps() }
+    }
+
+    /// Ask for a reconcile or a reattach from inside apply. Called by itself (the caller is the only pass
+    /// running) it runs now; called inside another pass it is noted and runs once, after that pass ends, so
+    /// the passes never call each other recursively.
+    private func requestFollowUp(reconcile: Bool = false, reattach: Bool = false) {
+        guard passDepth > 1 else {
+            if reconcile { reconcileDetached() }
+            if reattach { reattachOpenLanes() }
+            return
+        }
+        followUpReconcile = followUpReconcile || reconcile
+        followUpReattach = followUpReattach || reattach
+    }
+
+    /// Run the follow-ups the last pass asked for, one coalesced pass at a time, up to ``followUpLimit`` in a row.
+    private func drainFollowUps() {
+        guard !drainingFollowUps, followUpReconcile || followUpReattach else { return }
+        drainingFollowUps = true
+        defer { drainingFollowUps = false }
+        var passes = 0
+        while followUpReconcile || followUpReattach {
+            guard passes < Self.followUpLimit else {
+                followUpLimitHits += 1
+                followUpReconcile = false
+                followUpReattach = false
+                Logger(subsystem: "AgentsMate", category: "Reconcile")
+                    .error("Rows did not settle after \(Self.followUpLimit, privacy: .public) passes in a row; stopped until the next change.")
+                return
+            }
+            passes += 1
+            followUpHookForTests?()
+            let reconcile = followUpReconcile, reattach = followUpReattach
+            followUpReconcile = false
+            followUpReattach = false
+            if reconcile { reconcileDetached() }
+            if reattach { reattachOpenLanes() }
+        }
     }
 
     func apply(presence: [LanePresence]) {
+        enterPass()
+        defer { leavePass() }
         lastPresence = presence
         let runningBefore = Set(lanes.filter(holdsNoBackgroundSession).map(\.id))
+        var holding: Set<AgentLane.ID> = []
         defer {
+            tmuxHolders = holding
             if Set(lanes.filter(holdsNoBackgroundSession).map(\.id)) != runningBefore {
                 resolveOwners()
-                reconcileDetached()
+                requestFollowUp(reconcile: true)
             }
         }
         for session in sessions.values {
+            // Whether the row's own tmux session runs is read by the row's own match, never by the match it
+            // takes once it owns a background session (``statusMatch(for:records:)``): owning one changes that
+            // match to the folder, which finds some other tmux session there, and that flipped the ownership
+            // and the presence back and forth without end.
+            if presence.locate(for: session.lane, match: session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)).map({ $0.presence.hasAgent != false }) == true {
+                holding.insert(session.id)
+            }
             let match = statusMatch(for: session)
             var found = presence.locate(for: session.lane, match: match)
             // A pane with no Claude or Codex process is not a running agent.
