@@ -2888,6 +2888,15 @@ public final class AgentLaneStore: ObservableObject {
     /// row's own id), when the list of running sessions has it running here. Nothing that matches by name or folder.
     private func exactClaudeAttach(for session: AgentLaneSession) -> TerminalLaunch? {
         if let launch = boundSessionLaunch(for: session) { return launch }
+        // A saved row holds the exact short id of the session it was last attached to. Where the app has no bindings
+        // to say so again, that id is still exact: attached when listed running here and no other row owns it.
+        if !detachedIDs.contains(session.id), session.backend is ClaudeBackgroundLaneBackend, session.lane.host == nil,
+           let saved = session.lane.agentSessionID, HostSessions.isValidAgentID(saved),
+           !resolvedOwners.contains(where: { $0.key != session.id && $0.value.host == nil && $0.value.agentID == saved }),
+           isLive(.init(host: nil, agentID: saved)) {
+            return HostSessions.launch(.claude(id: saved, host: nil), lane: session.lane, shell: AgentLaneSession.loginShell,
+                                       config: configuration.hostSessions ?? HostSessionsConfiguration())
+        }
         guard detachedIDs.contains(session.id), let own = DetachedSessions.ownSession(ofLaneID: session.id), own.host == nil,
               isLive(.init(host: nil, agentID: own.id)) else { return nil }
         return HostSessions.launch(.claude(id: own.id, host: nil), lane: session.lane, shell: AgentLaneSession.loginShell,

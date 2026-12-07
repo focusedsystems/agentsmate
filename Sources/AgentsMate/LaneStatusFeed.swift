@@ -101,6 +101,9 @@ public final class LaneStatusFeed: ObservableObject {
             var running: [LanePresence] = []
             for source in presenceSources { running += await source.sessions() }
             self?.sourceRecords = all
+            // The records are published before the presence answers: launch reattach runs when presence has
+            // answered for the first time, and must find the sessions the sources listed in the same poll.
+            self?.publish()
             if self?.presence != running { self?.presence = running }
             if self?.presenceAnswered == false { self?.presenceAnswered = true }
             self?.polling = false
