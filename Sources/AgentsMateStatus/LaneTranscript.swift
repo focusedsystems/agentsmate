@@ -32,6 +32,10 @@ public struct LaneTranscript: Equatable, Sendable {
     public private(set) var prompts: [String] = []
     /// The text of the agent's last reply.
     public private(set) var lastReply: String?
+    /// Claude Code's own recap of the conversation, written to the file when
+    /// the person came back after being away (`away_summary`). Kept only while
+    /// nothing newer has been said: a later prompt or reply clears it.
+    public private(set) var awaySummary: String?
     /// The title the person gave a Claude conversation (`/rename`), the last
     /// one written to the file. Nil when it was never renamed.
     public private(set) var sessionTitle: String?
@@ -181,6 +185,11 @@ public struct LaneTranscript: Equatable, Sendable {
                 } else {
                     for block in results { toolResult(block, result: result) }
                 }
+            }
+        case "system":
+            if object["subtype"] as? String == "away_summary", let text = object["content"] as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { awaySummary = trimmed }
             }
         case "assistant":
             guard let message = object["message"] as? [String: Any],
@@ -335,11 +344,13 @@ public struct LaneTranscript: Equatable, Sendable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Command echoes, notices and other tagged inserts are not typed prompts.
         guard !trimmed.isEmpty, !trimmed.hasPrefix("<") else { return }
+        awaySummary = nil
         prompts.append(String(trimmed.prefix(Self.promptLength)))
         if prompts.count > Self.promptLimit { prompts.removeFirst(prompts.count - Self.promptLimit) }
     }
 
     private mutating func reply(_ text: String) {
+        awaySummary = nil
         lastReply = text.count > Self.replyLength ? String(text.suffix(Self.replyLength)) : text
         replyIsLast = true
         for link in Self.pullRequestLinks(in: text) where !pullRequestLinks.contains(link) {

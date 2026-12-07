@@ -113,7 +113,10 @@ public enum StatusEvents {
         } else {
             shells = read?.openBackgroundTasks.count ?? 0
         }
-        return shells > 0 ? (.running, nil) : (.done, nil)
+        // A finished turn keeps its last reply, so the board can show what the
+        // session last said after it stops.
+        let reply = (hookReply ?? read?.lastReply).map { truncate($0) }
+        return shells > 0 ? (.running, nil) : (.done, reply)
     }
 
     static func truncate(_ s: String, _ limit: Int = 200) -> String {

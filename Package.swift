@@ -53,6 +53,7 @@ let package = Package(
         .testTarget(name: "AgentsMateStatusTests", dependencies: ["AgentsMateStatus"]),
         .testTarget(name: "AgentsMateUpdatesTests", dependencies: ["AgentsMateUpdates"]),
         .testTarget(name: "AgentsMateTests", dependencies: ["AgentsMate"]),
+        .testTarget(name: "AgentsMateAppTests", dependencies: ["AgentsMateApp", "AgentsMateStatus"]),
         .testTarget(name: "AgentsMateDevelopmentTests",
                     dependencies: ["AgentsMateDevelopment", "AgentsMateStatus", .product(name: "DevMateCore", package: "devmate")]),
         .testTarget(name: "AgentsMateChatTests", dependencies: ["AgentsMateChat"]),

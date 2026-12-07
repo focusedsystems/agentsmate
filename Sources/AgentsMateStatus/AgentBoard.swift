@@ -67,6 +67,17 @@ public enum AgentBoard {
         public var conversationID: String
     }
 
+    /// When a conversation's transcript file was last written, and where it is.
+    public struct TranscriptTime: Equatable, Sendable {
+        public var modified: Date
+        public var path: String
+
+        public init(modified: Date, path: String) {
+            self.modified = modified
+            self.path = path
+        }
+    }
+
     /// What one Mac had when it was asked.
     public struct HostSnapshot: Equatable, Sendable {
         /// The Mac's name in the hosts registry.
@@ -78,14 +89,24 @@ public enum AgentBoard {
         public var claudeSessions: [LaneStatus]
         /// Bundle ids of the apps running on the Mac; nil when not known.
         public var runningApps: Set<String>?
+        /// The latest status record each agent's hooks wrote for a lane or a
+        /// conversation (`agentsmate-status`): when it last did something and,
+        /// for Codex, the last thing it said.
+        public var laneRecords: [LaneStatus]
+        /// When each conversation's transcript was last written, by
+        /// conversation id; nil when this read did not look.
+        public var transcripts: [String: TranscriptTime]?
 
         public init(host: String, exports: [DisplayedExport] = [], summaries: [String: Summary] = [:],
-                    claudeSessions: [LaneStatus] = [], runningApps: Set<String>? = nil) {
+                    claudeSessions: [LaneStatus] = [], runningApps: Set<String>? = nil,
+                    laneRecords: [LaneStatus] = [], transcripts: [String: TranscriptTime]? = nil) {
             self.host = host
             self.exports = exports
             self.summaries = summaries
             self.claudeSessions = claudeSessions
             self.runningApps = runningApps
+            self.laneRecords = laneRecords
+            self.transcripts = transcripts
         }
     }
 
@@ -98,7 +119,7 @@ public enum AgentBoard {
             if !host.isEmpty, card.host.caseInsensitiveCompare(host) != .orderedSame { return false }
             if !agent.isEmpty, (card.agent ?? "").caseInsensitiveCompare(agent) != .orderedSame { return false }
             guard !text.isEmpty else { return true }
-            let fields = [card.title, card.sessionTitle, card.summary, card.section, card.folder, card.host,
+            let fields = [card.title, card.sessionTitle, card.recap, card.section, card.folder, card.host,
                           appName(card.app)]
             return fields.contains { $0?.localizedCaseInsensitiveContains(text) == true }
         }
@@ -145,11 +166,38 @@ public enum AgentBoard {
         /// last reply; nil when it has none. (A polled list's time is only
         /// when it was read.)
         public var updatedAt: Date?
+        /// When the agent last did anything in the session: its transcript's
+        /// last write, or its newest hook record. Known for a stopped or
+        /// unattached session too; nil only when no source has it.
+        public var lastActiveAt: Date?
+        /// The first line of the agent's last reply, for a session with no
+        /// summary: what its hook reported at the end of the turn, or what
+        /// the end of its transcript says.
+        public var lastReply: String?
+        /// Claude Code's own recap from the transcript (`away_summary`), when
+        /// the conversation has one and nothing was said after it. Read from
+        /// the transcript on this Mac only.
+        public var awaySummary: String?
+        /// The conversation's transcript file on the Mac the session runs on,
+        /// for a card with no recap to read the end of.
+        public var transcriptPath: String?
         /// Whether a terminal in the app has it open.
         public var attached: Bool
 
         /// Whether the session is running at all.
         public var isRunning: Bool { column != .notRunning }
+
+        /// The line a card shows: Claude Code's own recap, else the app's
+        /// summary, else the agent's last reply.
+        public var recap: String? {
+            if let awaySummary, !awaySummary.isEmpty { return awaySummary }
+            if let summary, !summary.isEmpty { return summary }
+            if let lastReply, !lastReply.isEmpty { return lastReply }
+            return nil
+        }
+
+        /// When the session last did anything, as far as any source knows.
+        public var activity: Date? { lastActiveAt ?? updatedAt }
     }
 
     // MARK: Script
@@ -166,6 +214,8 @@ public enum AgentBoard {
         var summariesPrefix: String { mark("summaries") }
         var agents: String { mark("agents") }
         var apps: String { mark("apps") }
+        var lanes: String { mark("lanes") }
+        var times: String { mark("times") }
         var end: String { mark("end") }
     }
 
@@ -173,7 +223,11 @@ public enum AgentBoard {
     ///
     /// `listsApps` false leaves out the running-app lookup (a `ps` and one `PlistBuddy` per app, every few seconds), for the
     /// Mac the board runs on, which asks the system for its running apps in process instead.
-    public static func script(marks: Marks, listsApps: Bool = true) -> String {
+    ///
+    /// `listsActivity` adds when each recent conversation's transcript was last written (one `find`, a fifth of a second
+    /// on a Mac with thousands of transcripts), so a poll every few seconds leaves it out most times.
+    public static func script(marks: Marks, listsApps: Bool = true, listsActivity: Bool = true,
+                              activityDays: Int = 7) -> String {
         let q = ShellWords.quote
         var lines = [
             "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate\"",
@@ -181,8 +235,14 @@ public enum AgentBoard {
             "for f in \"$HOME\"/Library/Caches/*/agent-summaries.json; do [ -f \"$f\" ] || continue; echo "
                 + q(marks.summariesPrefix) + "; cat \"$f\"; echo; done",
             "echo " + q(marks.agents) + "; cat \"$d/claude-agents.json\" 2>/dev/null; echo",
+            "for f in \"$d\"/lanes/*.json; do [ -f \"$f\" ] || continue; echo " + q(marks.lanes) + "; cat \"$f\"; echo; done",
             "echo " + q(marks.apps),
         ]
+        if listsActivity {
+            lines.append("echo " + q(marks.times))
+            lines.append("find \"$HOME/.claude/projects\" \"$HOME/.codex/sessions\" -name '*.jsonl' -mtime -\(max(activityDays, 1)) "
+                + "-not -path '*/subagents/*' -exec stat -f '%m %N' {} + 2>/dev/null")
+        }
         if listsApps {
             lines.append("ps -axo comm= | sed -n 's#^\\(.*\\.app\\)/Contents/MacOS/[^/]*$#\\1#p' | sort -u | while read -r a; do "
                 + "/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$a/Contents/Info.plist\" 2>/dev/null; done")
@@ -200,6 +260,8 @@ public enum AgentBoard {
         var body: [String] = []
         var apps: Set<String> = []
         var sawApps = false
+        var times: [String: TranscriptTime] = [:]
+        var sawTimes = false
         func flush() {
             defer { body = [] }
             guard let current else { return }
@@ -215,6 +277,18 @@ public enum AgentBoard {
                 }
             case "agents":
                 snapshot.claudeSessions = ClaudeAgentsList.parse(data, includeInteractive: false, now: now)
+            case "lanes":
+                if let record = LaneStatusDirectory.decode(data) { snapshot.laneRecords.append(record) }
+            case "times":
+                sawTimes = true
+                for line in body {
+                    guard let space = line.firstIndex(of: " "), let epoch = TimeInterval(line[..<space]) else { continue }
+                    let path = String(line[line.index(after: space)...])
+                    guard let conversation = conversationID(inTranscript: path) else { continue }
+                    let at = Date(timeIntervalSince1970: epoch)
+                    if let have = times[conversation], have.modified >= at { continue }
+                    times[conversation] = TranscriptTime(modified: at, path: path)
+                }
             case "apps":
                 sawApps = true
                 apps.formUnion(body.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
@@ -227,6 +301,8 @@ public enum AgentBoard {
             case marks.summariesPrefix: "summaries"
             case marks.agents: "agents"
             case marks.apps: "apps"
+            case marks.lanes: "lanes"
+            case marks.times: "times"
             case marks.end: "end"
             default: nil
             }
@@ -239,6 +315,7 @@ public enum AgentBoard {
             }
         }
         if sawApps { snapshot.runningApps = apps }
+        if sawTimes { snapshot.transcripts = times }
         return snapshot
     }
 
@@ -294,6 +371,8 @@ public enum AgentBoard {
             }
         }
 
+        let activity = ActivityIndex(snapshots)
+
         for snapshot in snapshots {
             for export in snapshot.exports {
                 let bundle = export.app.bundleID
@@ -310,12 +389,15 @@ public enum AgentBoard {
                     let column = Column.of(row: row)
                     let summary = conversation.flatMap { summaries[$0] }
                         ?? short.flatMap { id in summaries.first { $0.key.hasPrefix(id.lowercased()) }?.value }
+                    let seen = activity.lookup(host: host, conversation: conversation, session: row.sessionName,
+                                               lane: row.laneID)
                     let card = Card(id: key, title: row.title, sessionTitle: row.sessionTitle, summary: summary?.text,
                                     column: column, state: row.state, app: row.ownerApp ?? bundle, section: row.section,
                                     host: host, seenOn: snapshot.host, folder: row.folder, agent: row.agent,
                                     backend: row.backend, laneID: row.laneID, sessionID: short,
                                     conversationID: conversation, sessionName: row.sessionName,
-                                    updatedAt: summary?.generatedAt,
+                                    updatedAt: summary?.generatedAt, lastActiveAt: seen.at,
+                                    lastReply: summary == nil ? seen.reply : nil, transcriptPath: seen.path,
                                     attached: row.attached)
                     // Lower ranks win: listed here, listed by its owner, urgent, open.
                     let rank = [snapshot.host == localHost ? 0 : 1,
@@ -337,23 +419,112 @@ public enum AgentBoard {
                 let conversation = record.sessionID?.lowercased()
                 if let conversation, byKey.values.contains(where: { $0.card.conversationID == conversation }) { continue }
                 let column = Column.of(state: record.state)
+                let seen = activity.lookup(host: snapshot.host, conversation: conversation, session: nil, lane: nil)
                 let card = Card(id: key, title: record.lane ?? id, sessionTitle: nil,
                                 summary: conversation.flatMap { summaries[$0]?.text }, column: column,
                                 state: column == .needsYou ? .needsYou : column == .working ? .working : .idle,
                                 app: nil, section: nil, host: snapshot.host, seenOn: snapshot.host,
                                 folder: record.directory, agent: "claude", backend: "claude-bg", laneID: nil,
                                 sessionID: id, conversationID: conversation, sessionName: nil,
-                                updatedAt: conversation.flatMap { summaries[$0]?.generatedAt }, attached: false)
+                                updatedAt: conversation.flatMap { summaries[$0]?.generatedAt }, lastActiveAt: seen.at,
+                                lastReply: conversation.flatMap { summaries[$0] } == nil ? seen.reply : nil,
+                                transcriptPath: seen.path, attached: false)
                 byKey[key] = (card, [2, 1, column.urgency, 1])
             }
         }
 
         return byKey.values.map(\.card).sorted { a, b in
             if a.column != b.column { return a.column.urgency < b.column.urgency }
-            let at = a.updatedAt ?? .distantPast, bt = b.updatedAt ?? .distantPast
+            let at = a.activity ?? .distantPast, bt = b.activity ?? .distantPast
             if at != bt { return at > bt }
             return a.title.localizedStandardCompare(b.title) == .orderedAscending
         }
+    }
+}
+
+/// When each session last did anything and what it last said, from the hook
+/// records and the transcript times every Mac reported.
+struct ActivityIndex {
+    private struct Key: Hashable { var host: String; var name: String }
+    private var records: [Key: LaneStatus] = [:]
+    private var bySession: [Key: LaneStatus] = [:]
+    private var transcripts: [Key: AgentBoard.TranscriptTime] = [:]
+
+    init(_ snapshots: [AgentBoard.HostSnapshot]) {
+        for snapshot in snapshots {
+            let host = snapshot.host.lowercased()
+            for record in snapshot.laneRecords {
+                if let lane = record.lane, !lane.isEmpty { Self.keep(record, in: &records, Key(host: host, name: lane)) }
+                if let id = record.sessionID, !id.isEmpty { Self.keep(record, in: &bySession, Key(host: host, name: id.lowercased())) }
+            }
+            for (conversation, time) in snapshot.transcripts ?? [:] {
+                let key = Key(host: host, name: conversation)
+                if let have = transcripts[key], have.modified >= time.modified { continue }
+                transcripts[key] = time
+            }
+        }
+    }
+
+    private static func keep(_ record: LaneStatus, in table: inout [Key: LaneStatus], _ key: Key) {
+        if let have = table[key], have.updatedAt >= record.updatedAt { return }
+        table[key] = record
+    }
+
+    /// The session's last activity and last reply. A hook record found by the
+    /// session's tmux name or its app lane id counts only when it does not
+    /// name a different conversation than the one the row is attached to.
+    func lookup(host: String, conversation: String?, session: String?, lane: String?) -> (at: Date?, reply: String?, path: String?) {
+        let host = host.lowercased()
+        var record = conversation.flatMap { bySession[Key(host: host, name: $0)] }
+        if record == nil {
+            let names = [session, lane.map { "al-" + $0 }].compactMap { $0 }
+            record = names.compactMap { records[Key(host: host, name: $0)] }.max { $0.updatedAt < $1.updatedAt }
+            if let found = record, let conversation, let id = found.sessionID, !id.isEmpty, id.lowercased() != conversation { record = nil }
+        }
+        let conversation = conversation ?? record?.sessionID?.lowercased()
+        let transcript = conversation.flatMap { transcripts[Key(host: host, name: $0)] }
+        let at = [record?.updatedAt, transcript?.modified].compactMap { $0 }.max()
+        let reply = record.flatMap { $0.event == "Stop" || $0.agent == "codex" ? $0.message : nil }.flatMap(RecapLine.make)
+        return (at, reply, transcript?.path)
+    }
+}
+
+/// A one-line recap taken from an agent's own words, without a model.
+public enum RecapLine {
+    public static let maxLength = 140
+
+    /// Claude Code's own recap, which is already a few sentences: whitespace
+    /// folded and cut to a short paragraph at a word.
+    public static func recap(_ text: String) -> String? {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !flat.isEmpty else { return nil }
+        guard flat.count > 240 else { return flat }
+        let cut = flat.prefix(239)
+        let atWord = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)
+        return atWord.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
+    }
+
+    /// The first sentence or line of a reply, with markdown marks removed
+    /// and cut to a short line at a word; nil for an empty reply.
+    public static func make(_ reply: String) -> String? {
+        var text = ""
+        for raw in reply.split(whereSeparator: \.isNewline) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") || line.hasPrefix("|") || line.allSatisfy({ "-=*_# ".contains($0) }) { continue }
+            while let first = line.first, "#>-*• ".contains(first) { line.removeFirst() }
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            if line.isEmpty { continue }
+            text = line
+            break
+        }
+        guard !text.isEmpty else { return nil }
+        if let stop = text.range(of: ". ") ?? text.range(of: ": "), text.distance(from: text.startIndex, to: stop.lowerBound) >= 30 {
+            if text[stop].hasPrefix(".") { text = String(text[..<stop.lowerBound]) }
+        }
+        guard text.count > maxLength else { return text }
+        let cut = text.prefix(maxLength - 1)
+        let atWord = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)
+        return atWord.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
     }
 }
 
