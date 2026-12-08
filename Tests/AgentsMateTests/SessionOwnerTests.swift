@@ -192,6 +192,16 @@ final class SessionOwnerTests: XCTestCase {
         XCTAssertEqual(SessionOwners.load(file).entries["sess-1"]?.at.timeIntervalSince1970 ?? 0, stale.timeIntervalSince1970, accuracy: 1)
     }
 
+    func testAClaimFromABundleIDThatNoLongerExistsIsNotTheOwner() throws {
+        SessionOwners.claim(.init(sessionIDs: ["sess-1"], tmuxName: "lane-x"), app: "app.renamed-away", in: file)
+        let a = finder("app.a")
+        a.ownership?.isInstalled = { $0 != "app.renamed-away" }
+        let row = try XCTUnwrap(a.sessions[try XCTUnwrap(a.detachedIDs.first)])
+        XCTAssertEqual(a.ownerApp(of: row), "app.a", "the claim is ignored, not exported as owner_app")
+        a.ownership?.isInstalled = { _ in true }
+        XCTAssertEqual(a.ownerApp(of: row), "app.renamed-away", "an installed app's claim still stands")
+    }
+
     func testAFoundSessionNobodyElseListsStillHasAnAnswerer() throws {
         let a = finder("app.a")
         let row = try XCTUnwrap(a.sessions[try XCTUnwrap(a.detachedIDs.first)])
