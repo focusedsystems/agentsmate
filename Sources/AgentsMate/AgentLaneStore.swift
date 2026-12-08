@@ -77,6 +77,14 @@ public final class AgentLaneStore: ObservableObject {
         /// The name the main folder goes by in that menu item; the folder's
         /// own name when nil.
         public var mainFolderName: String?
+        /// The workspaces the New Session menus list: the folders a person
+        /// starts sessions in, each under its section's heading, with how
+        /// many sessions run there. Nil, the default, derives them from the
+        /// folders the store already knows (the sections' lanes), so an app
+        /// gets the menu without code. An app that keeps its own list of
+        /// folders gives it here; the menu follows it, in the sidebar's
+        /// section order.
+        public var workspaces: (@MainActor () -> [WorkspaceEntry])? = nil
         /// Whether the New Session menus offer Claude, Codex and Terminal (zsh) in this app even when it
         /// registered no backend for one: choosing it registers a standard backend (Claude as a background
         /// session, Codex and the terminal run directly). An agent whose program is not installed shows
@@ -803,6 +811,8 @@ public final class AgentLaneStore: ObservableObject {
 
     /// Whether Go to Lane… is showing.
     @Published public var paletteVisible = false
+    /// Whether Open Workspace… is showing.
+    @Published public var workspacePaletteVisible = false
     /// The lane whose folder's conversations Open Past Session… is listing.
     @Published var resumePickerLane: AgentLane.ID?
 

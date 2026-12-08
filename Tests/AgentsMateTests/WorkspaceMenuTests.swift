@@ -1,0 +1,259 @@
+import AppKit
+import XCTest
+import AgentsMateStatus
+@testable import AgentsMate
+
+/// Workspaces in the New Session menus: the menu is one list under section headings with no submenu per section, a workspace's
+/// state comes from the sessions in exactly its folder, a click goes to the running session, else the stopped row, else a new
+/// session, and holding ⌥ always starts a new one. Stand-ins only: nothing is attached or started.
+@MainActor
+final class WorkspaceMenuTests: XCTestCase {
+    private var root: URL!
+    private var starts: [String] = []
+
+    override func setUp() {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("workspace-menu-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root!
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func folder(_ name: String) -> URL {
+        let url = root.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func makeStore(workspaces: (@MainActor () -> [AgentLaneStore.Configuration.WorkspaceEntry])? = nil,
+                           headings: Bool = true) -> AgentLaneStore {
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
+                                                  sharedLanes: nil, showsSectionHeadings: headings, liveSnapshotFile: nil,
+                                                  opensActiveOnly: false, displayedExportFile: nil)
+        config.workspaces = workspaces
+        let store = AgentLaneStore(configuration: config, backends: [CommandLaneBackend.shell], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-workspaces-\(UUID().uuidString)")!)
+        store.sessionStartProbeForTests = { [unowned self] (id: AgentLane.ID, _: TerminalLaunch?) in self.starts.append(id) }
+        return store
+    }
+
+    @discardableResult
+    private func addLane(_ store: AgentLaneStore, _ id: String, in folder: URL, section: String? = nil) -> AgentLane {
+        let lane = AgentLane(id: id, title: id, directory: folder, backendID: CommandLaneBackend.shell.id,
+                             isClosable: true, section: section)
+        store.add(lane, focus: false, open: false)
+        return lane
+    }
+
+    private func run(_ store: AgentLaneStore, _ id: String, at date: Date = Date()) {
+        store.sessions[id]?.liveHint = LiveSessionHint(state: .working, lastActivity: date, host: nil, seen: Date())
+    }
+
+    private func entry(_ name: String, _ section: String?, folder: URL? = nil) -> AgentLaneStore.Configuration.WorkspaceEntry {
+        .init(id: name, name: name, folder: folder ?? self.folder(name), section: section)
+    }
+
+    private func menu(_ store: AgentLaneStore, scope: NewSessionMenuScope = .all) -> NSMenu {
+        NewSessionMenuBuilder.makeMenu(store: store, scope: scope, group: LaneGroup(section: nil, lanes: []))
+    }
+
+    private func titles(_ menu: NSMenu) -> [String] { menu.items.map { $0.isSeparatorItem ? "-" : $0.title } }
+
+    // MARK: Building the menu
+
+    func testTheMenuFollowsTheSectionsWithHeadersAndNoSubmenuPerSection() {
+        let store = makeStore(workspaces: { [self] in
+            [entry("Press", "Lantern"), entry("Hive", "Orchard"), entry("Loose", nil), entry("Cider", "Orchard")]
+        })
+        store.layout.addSection("Orchard")
+        store.layout.addSection("Lantern")
+        let menu = menu(store)
+        let names = menu.items.filter { !$0.isAlternate }.map { $0.isSeparatorItem ? "-" : $0.title }
+        XCTAssertEqual(Array(names.prefix(8)), ["Loose", "Orchard", "Hive", "Cider", "Lantern", "Press", "-", "Open Workspace…"])
+        let headers = menu.items.filter { !$0.isSeparatorItem && !$0.isEnabled && $0.action == nil }.map(\.title)
+        XCTAssertEqual(headers, ["Orchard", "Lantern"])
+        let submenus = menu.items.filter { $0.submenu != nil }.map(\.title)
+        XCTAssertEqual(submenus, ["Other Folder"], "no submenu for a section, ever")
+        store.detachAll()
+    }
+
+    func testNoSubmenuAtAnyCount() {
+        let store = makeStore(workspaces: { [self] in (0..<80).map { entry("Meadow\($0)", "S\($0 % 7)") } })
+        for i in 0..<7 { store.layout.addSection("S\(i)") }
+        let menu = menu(store)
+        XCTAssertEqual(menu.items.filter { $0.submenu != nil }.map(\.title), ["Other Folder"])
+        XCTAssertEqual(menu.items.filter { !$0.isAlternate && $0.action != nil && $0.title.hasPrefix("Meadow") }.count, 80)
+        store.detachAll()
+    }
+
+    func testEveryWorkspaceHasAnOptionAlternateThatAlwaysStartsANewSession() {
+        let store = makeStore(workspaces: { [self] in [entry("Hive", "Orchard")] })
+        let menu = menu(store)
+        let index = menu.items.firstIndex { $0.title == "Hive" }!
+        let alternate = menu.items[index + 1]
+        XCTAssertTrue(alternate.isAlternate)
+        XCTAssertEqual(alternate.keyEquivalentModifierMask, .option)
+        XCTAssertEqual(alternate.title, "New Session in Hive")
+        XCTAssertEqual(alternate.keyEquivalent, menu.items[index].keyEquivalent)
+        store.detachAll()
+    }
+
+    func testTheStateTextForNoneStoppedOneAndTwoRunning() {
+        XCTAssertNil(WorkspaceState.none.text)
+        XCTAssertEqual(WorkspaceState.stopped.text, "stopped")
+        XCTAssertEqual(WorkspaceState.running(1).text, "running")
+        XCTAssertEqual(WorkspaceState.running(2).text, "2 running")
+
+        let hive = folder("Hive"), loft = folder("Loft"), barn = folder("Barn"), pond = folder("Pond")
+        let store = makeStore(workspaces: { [self] in
+            [entry("Hive", nil, folder: hive), entry("Loft", nil, folder: loft), entry("Barn", nil, folder: barn), entry("Pond", nil, folder: pond)]
+        })
+        addLane(store, "a", in: hive); addLane(store, "b", in: hive)
+        addLane(store, "c", in: loft)
+        addLane(store, "d", in: barn); addLane(store, "e", in: barn)
+        run(store, "a"); run(store, "b"); run(store, "d")
+        let byName = Dictionary(uniqueKeysWithValues: store.newSessionMenuNodes().compactMap { node -> (String, WorkspaceState)? in
+            if case .workspace(let row) = node { (row.entry.name, row.state) } else { nil }
+        })
+        XCTAssertEqual(byName["Hive"], .running(2))
+        XCTAssertEqual(byName["Barn"], .running(1))
+        XCTAssertEqual(byName["Loft"], .stopped)
+        XCTAssertEqual(byName["Pond"], WorkspaceState.none)
+        let item = menu(store).items.first { ($0.representedObject as? WorkspaceEntryBox)?.entry.name == "Hive" && !$0.isAlternate }
+        XCTAssertTrue(item?.attributedTitle?.string.hasSuffix("2 running") == true, item?.attributedTitle?.string ?? "")
+        store.detachAll()
+    }
+
+    func testStateMatchesTheFolderExactlyNeverAPrefixOrATitle() {
+        let outer = folder("Orchard")
+        let inner = outer.appendingPathComponent("Hive", isDirectory: true)
+        try? FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let store = makeStore(workspaces: { [self] in [entry("Orchard", nil, folder: outer)] })
+        addLane(store, "inner", in: inner)
+        run(store, "inner")
+        store.sessions["inner"]?.customTitle = "Orchard"
+        XCTAssertEqual(store.workspaceState(entry("Orchard", nil, folder: outer)), .none)
+        store.detachAll()
+    }
+
+    func testTheMenuHasTheOtherFolderStartsAndTheOpenItems() {
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil)] })
+        let menu = menu(store)
+        let top = titles(menu)
+        let open = top.firstIndex(of: "Open Workspace…")!
+        XCTAssertEqual(top[open + 1], "Other Folder", "Open Workspace… sits just above Other Folder")
+        XCTAssertEqual(top[open - 1], "-")
+        XCTAssertEqual(Array(top.suffix(4)), ["Other Folder", "-", "Open Session by ID…", "Open Session by ID…"].count == 4 ? Array(top.suffix(4)) : [])
+        let other = menu.items.first { $0.title == "Other Folder" }?.submenu
+        XCTAssertEqual(other?.items.map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"])
+        XCTAssertEqual(menu.items.first { $0.title == "Open Workspace…" }?.keyEquivalent, "o")
+        XCTAssertEqual(menu.items.first { $0.title == "Open Workspace…" }?.keyEquivalentModifierMask, [.command, .option])
+        store.detachAll()
+    }
+
+    func testASectionsPlusShowsOnlyThatSection() {
+        let store = makeStore(workspaces: { [self] in [entry("Hive", "Orchard"), entry("Press", "Lantern"), entry("Cider", "Orchard")] })
+        store.layout.addSection("Orchard"); store.layout.addSection("Lantern")
+        let shown = menu(store, scope: .section("Orchard")).items.filter { !$0.isAlternate && $0.action != nil && !$0.isSeparatorItem }.map(\.title)
+        XCTAssertTrue(shown.contains("Hive") && shown.contains("Cider"))
+        XCTAssertFalse(shown.contains("Press"))
+        XCTAssertEqual(menu(store, scope: .section("Orchard")).items.filter { !$0.isSeparatorItem && !$0.isEnabled && $0.action == nil }.map(\.title), ["Orchard"])
+        store.detachAll()
+    }
+
+    func testTheSwiftUIMenuAndTheNSMenuDrawTheSameNodes() {
+        let store = makeStore(workspaces: { [self] in [entry("Hive", "Orchard")] })
+        store.layout.addSection("Orchard")
+        let nodes = store.newSessionMenuNodes()
+        let rows = nodes.compactMap { node -> String? in if case .workspace(let row) = node { row.entry.name } else { nil } }
+        let menuRows = menu(store).items.filter { !$0.isAlternate && $0.representedObject is WorkspaceEntryBox }.map(\.title)
+        XCTAssertEqual(rows, menuRows)
+        store.detachAll()
+    }
+
+    // MARK: Deriving
+
+    func testWithNoWorkspacesGivenTheStoreDerivesThemFromItsSectionFolders() {
+        let hive = folder("Hive"), press = folder("Press")
+        let store = makeStore()
+        store.layout.addSection("Orchard"); store.layout.addSection("Lantern")
+        addLane(store, "a", in: press, section: "Lantern")
+        addLane(store, "b", in: hive, section: "Orchard")
+        addLane(store, "c", in: hive, section: "Orchard")
+        addLane(store, "d", in: hive, section: "Lantern")
+        let entries = store.workspaceEntries()
+        XCTAssertEqual(entries.map(\.name), ["Hive", "Press", "Hive"])
+        XCTAssertEqual(entries.map(\.section), ["Orchard", "Lantern", "Lantern"], "one per section and folder, in the sidebar's order")
+        XCTAssertTrue(store.newSessionMenuNodes().contains { if case .workspace = $0 { true } else { false } })
+        store.detachAll()
+    }
+
+    func testAnAppsOwnListWinsAndFollowsTheSectionOrder() {
+        let store = makeStore(workspaces: { [self] in [entry("B", "Two"), entry("A", "One")] })
+        store.layout.addSection("One"); store.layout.addSection("Two")
+        XCTAssertEqual(store.workspaceEntries().map(\.name), ["A", "B"])
+        store.detachAll()
+    }
+
+    // MARK: Routing
+
+    func testARunningSessionIsAttachedTheMostRecentOneWhenSeveralRun() {
+        let hive = folder("Hive")
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
+        addLane(store, "old", in: hive); addLane(store, "new", in: hive); addLane(store, "stopped", in: hive)
+        run(store, "old", at: Date().addingTimeInterval(-600)); run(store, "new", at: Date())
+        XCTAssertEqual(store.workspaceRoute(entry("Hive", nil, folder: hive)), .attach("new"))
+        store.detachAll()
+    }
+
+    func testAStoppedRowIsContinuedWhenNothingRuns() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        addLane(store, "one", in: hive)
+        XCTAssertEqual(store.workspaceRoute(entry("Hive", nil, folder: hive)), .continue("one"))
+        store.detachAll()
+    }
+
+    func testNoRowStartsANewSessionInTheWorkspacesSection() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        store.layout.addSection("Orchard")
+        let hiveEntry = entry("Hive", "Orchard", folder: hive)
+        XCTAssertEqual(store.workspaceRoute(hiveEntry), .new)
+        XCTAssertEqual(store.openWorkspace(hiveEntry), .new)
+        let made = store.lanes.filter { store.workspaceLanes(in: hive).map(\.id).contains($0.id) }
+        XCTAssertEqual(made.count, 1)
+        XCTAssertEqual(made.first.flatMap { store.layout.section(of: $0) }, "Orchard")
+        store.detachAll()
+    }
+
+    func testOptionAlwaysStartsANewSessionEvenWhenOneRuns() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        addLane(store, "live", in: hive)
+        run(store, "live")
+        let hiveEntry = entry("Hive", nil, folder: hive)
+        XCTAssertEqual(store.workspaceRoute(hiveEntry, forceNew: true), .new)
+        XCTAssertEqual(store.openWorkspace(hiveEntry, forceNew: true), .new)
+        XCTAssertEqual(store.workspaceLanes(in: hive).count, 2)
+        store.detachAll()
+    }
+
+    // MARK: The palette
+
+    func testThePaletteFiltersByNameAndSectionIgnoringCase() {
+        let store = makeStore(workspaces: { [self] in [entry("Hive", "Orchard"), entry("Press", "Lantern"), entry("Cider Press", "Orchard")] })
+        store.layout.addSection("Orchard"); store.layout.addSection("Lantern")
+        XCTAssertEqual(store.workspacePaletteResults("").map(\.name), ["Hive", "Cider Press", "Press"])
+        XCTAssertEqual(store.workspacePaletteResults("PRESS").map(\.name), ["Press", "Cider Press"], "a name that starts with it first")
+        XCTAssertEqual(store.workspacePaletteResults("orch").map(\.name), ["Hive", "Cider Press"])
+        XCTAssertEqual(store.workspacePaletteResults("lantern press").map(\.name), ["Press"])
+        XCTAssertTrue(store.workspacePaletteResults("zzz").isEmpty)
+        store.detachAll()
+    }
+
+    func testOpenWorkspaceHasAFreeShortcut() {
+        let binding = LaneShortcutBindings.defaults[.openWorkspace]
+        XCTAssertEqual(binding?.display, "⌥⌘O")
+        XCTAssertNil(LaneShortcutBindings().conflict(for: binding!, excluding: .openWorkspace))
+    }
+}

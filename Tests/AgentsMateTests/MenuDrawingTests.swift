@@ -47,7 +47,7 @@ final class MenuDrawingTests: XCTestCase {
             XCTAssertTrue(store.canDuplicate("row"))
             // The two menus' own view bodies, and the Agent menu's.
             _ = NewSessionMenuItems(store: store, group: LaneGroup(section: nil, lanes: [])).body
-            _ = NewSessionMenuItems(store: store, group: LaneGroup(section: nil, lanes: []), includingMainFolder: false).body
+            _ = NewSessionMenuBuilder.makeMenu(store: store, scope: .section(nil), group: LaneGroup(section: nil, lanes: []))
             _ = AgentLaneCommands(store: store).body
         }
         XCTAssertEqual(checks.value, 0, "the app's occupancy check is never run by drawing")

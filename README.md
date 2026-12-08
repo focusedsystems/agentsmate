@@ -358,18 +358,53 @@ longer used: closing never stops a session. There is no Detach command: Close
 
 ### The New Session menu
 
-One menu, defined once in `NewSessionMenuEntry`, in every app: the list's +,
-a section's +, the empty space's menu and the Agent menu. Top to bottom:
+One menu, built from one definition (`AgentLaneStore.newSessionMenuNodes(scope:)`), in every
+app: the list's +, a section's +, the empty space's menu and the Agent menu. Top to bottom:
 
 - **Default Agent in** _the main folder_, when the app gave one.
-- **Claude…**, **Codex…** and **Terminal (zsh)…**, in every app. An app that
-  registered no backend for one gets a standard one when the item is chosen
-  (Claude as a background session, Codex and the terminal run directly;
-  `Configuration.offersAllAgentsEverywhere`, on by default). A program that
-  is not installed shows its item disabled, never hidden.
-- **In Section**, in the list's + only: a submenu of the sections, each with
-  Claude…, Codex… and Terminal (zsh)…. A section's own + starts in that section.
+- The **workspaces**, each section's under its own disabled heading, in the sidebar's
+  section order. An item shows the workspace's icon and name, and on the right how many
+  sessions run in that exact folder: "running" with a green dot for one, "N running" for
+  more, "stopped" with a hollow dot when only stopped rows are there, nothing otherwise.
+  Matching is by folder only, never a prefix or a title.
+- **Open Workspace…** (⌥⌘O, rebindable under Go to Lane's shortcuts as Open Workspace): a
+  panel with a search field and a list over every workspace, for an app with dozens of
+  folders. Type to filter by name or section, Return opens, Escape closes.
+- **Other Folder**, a submenu: **Claude…**, **Codex…** and **Terminal (zsh)…**, which ask for
+  a folder. An app that registered no backend for one gets a standard one when the item is
+  chosen (Claude as a background session, Codex and the terminal run directly;
+  `Configuration.offersAllAgentsEverywhere`, on by default). A program that is not installed
+  shows its item disabled, never hidden.
 - **Open Past Session…** and **Open Session by ID…**.
+
+There is never a submenu per section, however many workspaces there are: a long list scrolls.
+A section's own + shows the same menu with only that section's workspaces.
+
+Choosing a workspace opens it, one click deep: if a session runs in the folder its row comes
+forward and attaches (the most recently active one when several run); otherwise a stopped row
+is continued (the one Open action); otherwise a new session starts there, in the workspace's
+section. Holding ⌥ turns every workspace item into **New Session in** _name_, which always
+starts a new session.
+
+Where the workspaces come from: an app gives its own list, or leaves it nil and the store
+derives one entry per section and folder from its rows.
+
+On the configuration the app already builds:
+
+```swift
+configuration.workspaces = {
+    [
+        .init(id: "lantern", name: "Lantern", folder: lanternURL, section: "Garden", icon: .symbol("lightbulb")),
+        .init(id: "meadow", name: "Meadow", folder: meadowURL, section: "Garden"),
+    ]
+}
+```
+
+The list's +, a section's + and anything else that can show an `NSMenu` pop
+`NewSessionMenuBuilder.makeMenu`, which draws the state at a right tab stop and adds the
+⌥ alternates. SwiftUI menus (the Agent menu, the list's empty-space menu) have neither a
+right-aligned column nor alternates, so they draw the same nodes with the state after the
+name, and holding ⌥ while choosing a workspace starts a new session.
 
 The menu never says how a session is hosted: no tmux, background, remote or
 direct. That is Settings › New Sessions › Sessions Run As (`LaneHosting`):

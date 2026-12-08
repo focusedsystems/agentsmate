@@ -30,6 +30,7 @@ public struct AgentLaneInspector<Empty: View>: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .agentLanePalette(store)
+        .agentWorkspacePalette(store)
         .agentLaneResumePicker(store)
         .agentLaneBringSession(store)
         .onAppear {
