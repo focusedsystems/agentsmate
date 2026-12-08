@@ -2238,9 +2238,11 @@ public final class AgentLaneStore: ObservableObject {
     /// same host.
     private func duplicatesAttachedRow(_ id: AgentLane.ID) -> Bool {
         guard let found = lanes.first(where: { $0.id == id }), let name = attachedTmuxName(of: found) else { return false }
+        // A found row's host is its session's own; the row's `host` is only set for sessions found on the hub.
+        let host = discovered.first { DetachedSessions.laneID($0) == id }?.session.host ?? found.host
         return lanes.contains { other in
             other.id != id && !detachedIDs.contains(other.id) && sessions[other.id]?.isAttached == true
-                && other.host == found.host && attachedTmuxName(of: other) == name
+                && other.host == host && attachedTmuxName(of: other) == name
         }
     }
 
