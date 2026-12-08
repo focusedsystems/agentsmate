@@ -4,7 +4,7 @@ import AppKit
 /// A command in the lanes that has a keyboard shortcut a person can change.
 public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case next, previous, clear, newLane, closeLane, closeKeepRunning, split, maximize, togglePanel
-    case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home, takeOverHere, openInOwnerApp
+    case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home, takeOverHere, openInOwnerApp, openWorkspace
     case reopenSameAgent, reopenClaudeRemote, reopenCodexRemote, reopenClaudeDirect, reopenCodexDirect
 
     /// The kind of Reopen As choice this action picks.
@@ -37,6 +37,7 @@ public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identif
         case .resetFont: "Actual Size"
         case .jumpToUnread: "Jump to Unread"
         case .goToLane: "Go to Lane"
+        case .openWorkspace: "Open Workspace"
         case .messageAgent: "Message Agent"
         case .back: "Back"
         case .forward: "Forward"
@@ -182,6 +183,8 @@ public struct LaneShortcutBindings: Codable, Equatable, Sendable {
         .resetFont: .init("0", command: true),
         .jumpToUnread: .init("u", command: true, shift: true),
         .goToLane: .init("o", command: true, shift: true),
+        // ⌥⌘O, beside Go to Lane's ⇧⌘O: that one finds a row, this one a folder to start in.
+        .openWorkspace: .init("o", command: true, option: true),
         .messageAgent: .init("k", command: true, option: true),
         // ⌘[ and ⌘], as in Finder, Safari and Xcode.
         .back: .init("[", command: true),

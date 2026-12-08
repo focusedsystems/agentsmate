@@ -4,7 +4,7 @@ import AgentsMateStatus
 
 /// Open Past Session… lives in the New Session menus, takes the selected
 /// lane's folder, and Keep in Section's text. These use the shared menu rules
-/// (`newSessionMenuEntries`, `NewSessionMenuItems.divides`,
+/// (`newSessionMenuEntries`, `newSessionMenuNodes`,
 /// `pastSessionTarget`) that every real menu is drawn from.
 @MainActor
 final class OpenPastSessionMenuTests: XCTestCase {
@@ -43,8 +43,9 @@ final class OpenPastSessionMenuTests: XCTestCase {
         XCTAssertEqual(entries.dropLast().last, .openPastSession)
         XCTAssertTrue(store.newSessionMenuEntries(includingMainFolder: false).contains(.openPastSession), "the Agent menu's list too")
         XCTAssertEqual(PastSessionMenu.title, "Open Past Session…")
-        XCTAssertFalse(NewSessionMenuItems.divides(.openPastSession, .openSessionByID), "the two share a group")
-        XCTAssertTrue(NewSessionMenuItems.divides(.agent(.claude, backendID: "x"), .openPastSession))
+        XCTAssertEqual(Array(store.newSessionMenuNodes().suffix(3)),
+                       [.separator, .command(.openPastSession), .command(.openSessionByID)],
+                       "the two share a group, after the folder starts")
         store.detachAll()
     }
 

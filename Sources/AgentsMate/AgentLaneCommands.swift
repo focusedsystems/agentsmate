@@ -136,7 +136,7 @@ public struct AgentLaneCommands: Commands {
             }
             Divider()
             // The same menu as the list's +, starting in the selected lane's section.
-            NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, includingSections: true, reveal: reveal)
+            NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, bindsShortcut: true, reveal: reveal)
             // The selected lane's own menu, the one its row shows: the same
             // commands, names and shortcuts. Mark Read and Message Agent are
             // listed above, where Mark Read also follows the inbox's selection.

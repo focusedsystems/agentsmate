@@ -155,21 +155,17 @@ final class NewSessionMenuTests: XCTestCase {
         XCTAssertEqual(store(mainFolder: dir).mainFolderItemTitle, "Default Agent in \(dir.lastPathComponent)")
     }
 
-    private func dividers(_ entries: [NewSessionMenuEntry]) -> [Int] {
-        entries.indices.dropFirst().filter { NewSessionMenuItems.divides(entries[$0 - 1], entries[$0]) }
-    }
-
     func testTheMenuNamesAgentsAndNeverHowTheyAreHosted() throws {
         let tmux = CommandLaneBackend.tmuxLane(id: "app.codex", displayName: "Codex (tmux)", command: "codex-wrapper",
                                                statusAgent: "codex", variantFlag: "-n",
                                                tmuxSessions: TmuxLaneSessions(prefixes: ["cx-"], sessionName: TmuxLaneSessions.folderSessionName(prefix: "cx-")))
         let store = store(mainFolder: try folder(), name: "Home",
                           extra: [tmux, ClaudeBackgroundLaneBackend(id: "bg", displayName: "Claude (background)")])
-        let entries = store.newSessionMenuEntries(includingSections: true)
+        let entries = store.newSessionMenuEntries()
         XCTAssertEqual(entries.map(\.title), ["Default Agent in Home", "Claude…", "Codex…", "Terminal (zsh)…",
                                               "Open Past Session…", "Open Session by ID…"])
         for entry in entries { for word in ["tmux", "background", "remote", "direct"] { XCTAssertFalse(entry.title.lowercased().contains(word)) } }
-        XCTAssertEqual(dividers(entries), [1, 4])
+        XCTAssertEqual(store.newSessionMenuNodes().filter { $0 == .separator }.count, 2, "default agent, workspaces and folder starts, then the opens")
         XCTAssertEqual(store.newSessionMenuEntries(includingMainFolder: false, startsOnly: true).map(\.title), ["Claude…", "Codex…", "Terminal (zsh)…"])
         store.detachAll()
     }

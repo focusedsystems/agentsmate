@@ -191,7 +191,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 LaneContextMenu(store: store, session: session, rowActions: rowActions)
             } else if ids.isEmpty {
                 // The list's empty space: the + button's menu.
-                newLaneItems(store.newSessionGroupForSelection, sections: true)
+                newLaneItems(store.newSessionGroupForSelection)
             }
         } primaryAction: { ids in
             if let id = ids.first { store.openAction(id) }
@@ -385,17 +385,11 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             }
             Spacer(minLength: 4)
             if store.canAddLane(to: group) {
-                Menu {
-                    newLaneItems(group, scope: .group(group))
-                } label: {
-                    Label("New \(labels.laneNoun.capitalized) in \(title)", systemImage: "plus")
-                        .labelStyle(.iconOnly)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Start a \(labels.laneNoun) in \(title): pick an agent, then a folder")
-                .accessibilityLabel("New \(labels.laneNoun) in \(title)")
+                NewSessionMenuButton(store: store, scope: group.isPinned ? .all : .section(group.section), group: { group },
+                                     pastSessionScope: .group(group),
+                                     help: "Start a \(labels.laneNoun) in \(title): open a workspace, or pick an agent and a folder",
+                                     label: "New \(labels.laneNoun) in \(title)")
+                    .fixedSize()
             }
         }
         .modifier(SectionDragging(name: movable ? group.section : nil, store: store))
@@ -404,7 +398,9 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 Button("Look for Detached Sessions Again") { store.sweepForDetachedSessions() }
                 Divider()
             } else {
-                Menu("New \(labels.laneNoun.capitalized) in Section") { newLaneItems(group, scope: .group(group)) }
+                Menu("New \(labels.laneNoun.capitalized) in Section") {
+                    newLaneItems(group, scope: .group(group), section: group.isPinned ? .all : .section(group.section))
+                }
                 Divider()
                 if movable, let name = group.section {
                     Button("Rename Section") { beginRenaming(name) }
@@ -430,8 +426,8 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     /// context menu and the Agent menu show.
     @ViewBuilder
     private func newLaneItems(_ group: LaneGroup, scope: PastSessionScope = .wholeList,
-                              sections: Bool = false) -> some View {
-        NewSessionMenuItems(store: store, group: group, includingSections: sections, pastSessionScope: scope)
+                              section: NewSessionMenuScope = .all) -> some View {
+        NewSessionMenuItems(store: store, group: group, scope: section, pastSessionScope: scope)
     }
 
     private var selectionBinding: Binding<AgentLane.ID?> {
@@ -621,16 +617,10 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             ForEach(store.accessoryLanes) { lane in
                 if let accessory = lane.accessory { AgentAccessoryLaneButton(store: store, lane: lane, accessory: accessory) }
             }
-            Menu {
-                newLaneItems(store.newSessionGroupForSelection, sections: true)
-            } label: {
-                Label("New \(labels.laneNoun.capitalized)", systemImage: "plus").labelStyle(.iconOnly)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Start a \(labels.laneNoun): pick an agent, then a folder")
-            .accessibilityLabel("New \(labels.laneNoun)")
+            NewSessionMenuButton(store: store, group: { store.newSessionGroupForSelection },
+                                 help: "Start a \(labels.laneNoun): open a workspace, or pick an agent and a folder",
+                                 label: "New \(labels.laneNoun.capitalized)")
+                .fixedSize()
             // The inbox sits with the other list controls at the top; the
             // foot belongs to the usage meter.
             if let inboxID = store.configuration.inboxWindowID {
@@ -737,6 +727,7 @@ public struct AgentLaneDetail<Empty: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
         .agentLanePalette(store)
+        .agentWorkspacePalette(store)
         .agentLaneResumePicker(store)
         .agentLaneBringSession(store)
         // The dialogs every lane menu asks for (rename, icon, stop, switch,

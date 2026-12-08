@@ -27,7 +27,18 @@ public extension AgentLaneStore {
     /// item or button, and the caller's to say; nothing here decides it.
     @discardableResult
     func newSessionInMainFolder(in group: LaneGroup? = nil, focus: Bool = true, origin: LaneChangeOrigin) -> AgentLaneSession? {
-        guard let folder = configuration.mainFolder, group.map(canAddLane(to:)) ?? true, canStartInMainFolder,
+        guard let folder = configuration.mainFolder, canStartInMainFolder else { return nil }
+        return newSessionInFolder(folder, in: group, focus: focus, origin: origin)
+    }
+
+    /// Start a session of its own in `folder`, in `group`'s section, on the agent a new session starts on there. It
+    /// never attaches, resumes or renames what is already in the folder.
+    @discardableResult
+    func newSessionInFolder(_ folder: URL, in group: LaneGroup? = nil, focus: Bool = true,
+                            origin: LaneChangeOrigin) -> AgentLaneSession? {
+        var isDirectory: ObjCBool = false
+        guard group.map(canAddLane(to:)) ?? true,
+              FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
               let lane = independentLane(in: Self.canonicalFolder(folder), group: group, origin: origin) else { return nil }
         let section = lane.section
         layout.move(lane.id, to: section)
