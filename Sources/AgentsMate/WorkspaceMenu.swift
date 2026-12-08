@@ -13,13 +13,18 @@ public extension AgentLaneStore.Configuration {
         /// a folder in no section.
         public var section: String?
         public var icon: LaneIcon?
+        /// The host the folder is on, by its name in the hosts registry; nil is this Mac. Rows and sessions count
+        /// toward the workspace only when their host is exactly this one.
+        public var host: String?
 
-        public init(id: String, name: String, folder: URL, section: String? = nil, icon: LaneIcon? = nil) {
+        public init(id: String, name: String, folder: URL, section: String? = nil, icon: LaneIcon? = nil,
+                    host: String? = nil) {
             self.id = id
             self.name = name
             self.folder = folder
             self.section = section
             self.icon = icon
+            self.host = host
         }
     }
 }
@@ -49,8 +54,11 @@ public enum WorkspaceRoute: Equatable, Sendable {
     case attach(AgentLane.ID)
     /// Continue the stopped row (the one Open action).
     case `continue`(AgentLane.ID)
-    /// Start a new session in the folder.
+    /// Start a new session in the folder, on the entry's host.
     case new
+    /// The folder is on another Mac and nothing there can start a session from this one: no row to continue and
+    /// no row to copy.
+    case unavailable
 }
 
 /// A workspace and what runs in its folder.
@@ -59,7 +67,12 @@ struct WorkspaceMenuRow: Equatable {
     var state: WorkspaceState
 
     /// The title of the ⌥ alternate: it always starts a session.
-    var newSessionTitle: String { "New Session in \(entry.name)" }
+    var newSessionTitle: String { "New Session in \(displayName)" }
+
+    /// The name as the menu shows it: with " on <host>" when the same folder is listed on two hosts.
+    var displayName: String
+    /// Whether a new session can be started on the entry's host from here.
+    var canStartNew = true
 }
 
 /// One item of a New Session menu, top to bottom. Both renderers (the
@@ -117,26 +130,61 @@ extension AgentLaneStore {
         for lane in lanes where lane.directory != nil && !detachedIDs.contains(lane.id) {
             let section = layout.section(of: lane)
             let path = LaneStatusMatch.normalizedPath(lane.path)
-            let id = (section ?? "") + "\u{1}" + path
+            let host = Self.normalizedHost(lane.host)
+            let id = (section ?? "") + "\u{1}" + (host ?? "") + "\u{1}" + path
             guard seen.insert(id).inserted else { continue }
             let folder = URL(fileURLWithPath: path, isDirectory: true)
             out.append(.init(id: id, name: folder.lastPathComponent, folder: folder, section: section,
-                             icon: layout.icons[lane.id].flatMap(LaneIcon.init)))
+                             icon: layout.icons[lane.id].flatMap(LaneIcon.init), host: host))
         }
         return out
     }
 
-    /// The rows whose folder is exactly `folder`: never a folder inside it, never matched by title.
-    public func workspaceLanes(in folder: URL) -> [AgentLane] {
+    nonisolated static func normalizedHost(_ host: String?) -> String? { host.flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// The rows whose folder and host are exactly these: never a folder inside it, never matched by title, and a row
+    /// on another Mac is not this Mac's.
+    public func workspaceLanes(in folder: URL, host: String? = nil) -> [AgentLane] {
         let path = LaneStatusMatch.normalizedPath(folder.path)
-        return lanes.filter { $0.directory != nil && LaneStatusMatch.normalizedPath($0.path) == path }
+        let host = Self.normalizedHost(host)
+        return lanes.filter {
+            $0.directory != nil && LaneStatusMatch.normalizedPath($0.path) == path && Self.normalizedHost($0.host) == host
+        }
+    }
+
+    /// The row a new session on another Mac is copied from: the most recently active row in the workspace that
+    /// Duplicate can copy there.
+    private func remoteSource(for entry: Configuration.WorkspaceEntry) -> AgentLane? {
+        workspaceLanes(in: entry.folder, host: entry.host)
+            .filter { canDuplicate($0.id) }
+            .max { (sessions[$0.id]?.lastActivity ?? .distantPast) < (sessions[$1.id]?.lastActivity ?? .distantPast) }
+    }
+
+    /// Whether a new session can start in the workspace: always for this Mac's folders; for another Mac's only by
+    /// copying one of its rows the way Duplicate does, which keeps the row's host. Nothing starts locally for a remote
+    /// folder.
+    public func canStartNewSession(in entry: Configuration.WorkspaceEntry) -> Bool {
+        isThisMac(entry.host) || remoteSource(for: entry) != nil
+    }
+
+    /// Each entry's name as shown: " on <host>" is added only where one folder is listed on two hosts.
+    func workspaceDisplayNames(_ entries: [Configuration.WorkspaceEntry]) -> [String: String] {
+        var hostsByFolder: [String: Set<String>] = [:]
+        for entry in entries {
+            hostsByFolder[LaneStatusMatch.normalizedPath(entry.folder.path), default: []].insert(Self.normalizedHost(entry.host) ?? "")
+        }
+        return Dictionary(uniqueKeysWithValues: entries.map { entry in
+            let shared = (hostsByFolder[LaneStatusMatch.normalizedPath(entry.folder.path)]?.count ?? 0) > 1
+            let host = Self.normalizedHost(entry.host) ?? (shared ? "this Mac" : nil)
+            return (entry.id, shared ? entry.name + " on " + (host ?? "") : entry.name)
+        })
     }
 
     private func isRunning(_ session: AgentLaneSession) -> Bool { session.isActive || session.isAlive }
 
     /// What runs in the workspace's folder, from the store's sessions.
     public func workspaceState(_ entry: Configuration.WorkspaceEntry) -> WorkspaceState {
-        let rows = workspaceLanes(in: entry.folder).compactMap { sessions[$0.id] }
+        let rows = workspaceLanes(in: entry.folder, host: entry.host).compactMap { sessions[$0.id] }
         guard !rows.isEmpty else { return .none }
         let running = rows.filter(isRunning).count
         return running > 0 ? .running(running) : .stopped
@@ -144,8 +192,9 @@ extension AgentLaneStore {
 
     /// What choosing the workspace does. `forceNew` is the ⌥ form, which always starts one.
     public func workspaceRoute(_ entry: Configuration.WorkspaceEntry, forceNew: Bool = false) -> WorkspaceRoute {
-        if forceNew { return .new }
-        let rows = workspaceLanes(in: entry.folder).compactMap { sessions[$0.id] }
+        let canStart = canStartNewSession(in: entry)
+        if forceNew, canStart { return .new }
+        let rows = workspaceLanes(in: entry.folder, host: entry.host).compactMap { sessions[$0.id] }
         func latest(_ list: [AgentLaneSession]) -> AgentLaneSession? {
             list.reduce(nil as AgentLaneSession?) { best, next in
                 guard let best else { return next }
@@ -154,7 +203,7 @@ extension AgentLaneStore {
         }
         if let running = latest(rows.filter(isRunning)) { return .attach(running.id) }
         if let stopped = latest(rows) { return .continue(stopped.id) }
-        return .new
+        return canStart ? .new : .unavailable
     }
 
     /// Choose a workspace as the person: attach its running session, continue its stopped one, or start a new one.
@@ -164,6 +213,11 @@ extension AgentLaneStore {
         switch route {
         case .attach(let id), .continue(let id):
             openAction(id)
+        case .unavailable:
+            break
+        case .new where !isThisMac(entry.host):
+            // Another Mac's folder: copy its row the way Duplicate does, which starts the copy on that row's host.
+            if let source = remoteSource(for: entry) { duplicate(source.id, origin: .person) }
         case .new:
             let group = groups.first { $0.section == entry.section && !$0.isPinned && !$0.isDetached }
                 ?? LaneGroup(section: entry.section, lanes: [])
@@ -178,8 +232,9 @@ extension AgentLaneStore {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let all = workspaceEntries()
         guard !words.isEmpty else { return all }
+        let names = workspaceDisplayNames(all)
         let hits = all.filter { entry in
-            let text = (entry.name + " " + (entry.section ?? "")).lowercased()
+            let text = ((names[entry.id] ?? entry.name) + " " + (entry.section ?? "")).lowercased()
             return words.allSatisfy(text.contains)
         }
         return hits.enumerated().sorted { a, b in
@@ -205,6 +260,7 @@ extension AgentLaneStore {
         case .all: shown = all
         case .section(let name): shown = all.filter { $0.section == name }
         }
+        let names = workspaceDisplayNames(all)
         if !shown.isEmpty {
             var nodes: [NewSessionMenuNode] = []
             var current: String?
@@ -215,7 +271,9 @@ extension AgentLaneStore {
                     current = entry.section
                     if let section = entry.section, configuration.showsSectionHeadings { nodes.append(.header(section)) }
                 }
-                nodes.append(.workspace(WorkspaceMenuRow(entry: entry, state: workspaceState(entry))))
+                nodes.append(.workspace(WorkspaceMenuRow(entry: entry, state: workspaceState(entry),
+                                                         displayName: names[entry.id] ?? entry.name,
+                                                         canStartNew: canStartNewSession(in: entry))))
             }
             groupsOfNodes.append(nodes)
         }
@@ -341,12 +399,12 @@ enum NewSessionMenuBuilder {
                 item.isEnabled = false
                 menu.addItem(item)
             case .workspace(let row):
-                let item = NSMenuItem(title: row.entry.name, action: #selector(NewSessionMenuController.workspaceItem(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: row.displayName, action: #selector(NewSessionMenuController.workspaceItem(_:)), keyEquivalent: "")
                 item.target = controller
                 item.representedObject = WorkspaceEntryBox(row.entry)
                 item.image = image(for: row.entry.icon)
                 item.attributedTitle = attributedTitle(for: row, tab: tab)
-                item.toolTip = [row.entry.name, row.state.text].compactMap { $0 }.joined(separator: ", ")
+                item.toolTip = [row.displayName, row.state.text].compactMap { $0 }.joined(separator: ", ")
                 menu.addItem(item)
                 // Holding ⌥ swaps it for a new session in the same workspace.
                 let alternate = NSMenuItem(title: row.newSessionTitle, action: #selector(NewSessionMenuController.newSessionItem(_:)), keyEquivalent: "")
@@ -354,6 +412,10 @@ enum NewSessionMenuBuilder {
                 alternate.representedObject = WorkspaceEntryBox(row.entry)
                 alternate.image = item.image
                 alternate.isAlternate = true
+                if !row.canStartNew {
+                    alternate.isEnabled = false
+                    alternate.toolTip = "A new session can't be started on \(row.entry.host ?? "that Mac") from here"
+                }
                 alternate.keyEquivalentModifierMask = .option
                 menu.addItem(alternate)
             case .openWorkspace(let enabled):
@@ -415,7 +477,7 @@ enum NewSessionMenuBuilder {
     /// The right tab stop, wide enough for the longest name and the longest state, with a gap between.
     private static func tabStop(for rows: [WorkspaceMenuRow]) -> CGFloat {
         let attributes: [NSAttributedString.Key: Any] = [.font: menuFont]
-        let names = rows.map { ($0.entry.name as NSString).size(withAttributes: attributes).width }.max() ?? 0
+        let names = rows.map { ($0.displayName as NSString).size(withAttributes: attributes).width }.max() ?? 0
         let states = rows.compactMap { stateString($0.state) }.map { ($0.string as NSString).size(withAttributes: attributes).width }.max() ?? 0
         return min(ceil(names + 24 + states), 480)
     }
@@ -439,7 +501,7 @@ enum NewSessionMenuBuilder {
         let style = NSMutableParagraphStyle()
         style.tabStops = [NSTextTab(textAlignment: .right, location: tab, options: [:])]
         style.lineBreakMode = .byTruncatingTail
-        let result = NSMutableAttributedString(string: row.entry.name, attributes: [.font: menuFont, .paragraphStyle: style])
+        let result = NSMutableAttributedString(string: row.displayName, attributes: [.font: menuFont, .paragraphStyle: style])
         if let state = stateString(row.state) {
             result.append(NSAttributedString(string: "\t", attributes: [.font: menuFont, .paragraphStyle: style]))
             let range = NSRange(location: 0, length: state.length)
