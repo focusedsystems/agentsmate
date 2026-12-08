@@ -67,14 +67,7 @@ public struct AttachPeers: Sendable {
         guard let own = Bundle.main.bundleIdentifier, !own.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         return AttachPeers(
             ownBundleID: own,
-            runningApps: {
-                var found: [String: String] = [:]
-                for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-                    guard let id = app.bundleIdentifier, found[id] == nil else { continue }
-                    found[id] = app.localizedName ?? id
-                }
-                return found
-            },
+            runningApps: { AppPresenceCache.shared.runningApps { AttachPeers.scanRunningApps() } },
             export: { DisplayedExport.load(DisplayedExport.standardURL(bundleID: $0)) },
             show: { target, request in
                 request.send()
@@ -83,6 +76,16 @@ public struct AttachPeers: Sendable {
                 configuration.activates = true
                 NSWorkspace.shared.openApplication(at: url, configuration: configuration)
             })
+    }
+
+    /// Every running app by bundle id, read from LaunchServices. Callers go through ``AppPresenceCache`` instead.
+    static func scanRunningApps() -> [String: String] {
+        var found: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            guard let id = app.bundleIdentifier, found[id] == nil else { continue }
+            found[id] = app.localizedName ?? id
+        }
+        return found
     }
 
     /// The running peers that list something: every other running app with a readable export.

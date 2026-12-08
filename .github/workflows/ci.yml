@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     name: Build and test
-    runs-on: xcode-27
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","focused-local"]') }}
     env:
       # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
       AGENTSMATE_REQUIRE_TMUX: "1"
