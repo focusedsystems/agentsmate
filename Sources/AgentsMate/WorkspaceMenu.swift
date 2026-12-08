@@ -160,11 +160,57 @@ extension AgentLaneStore {
             .max { (sessions[$0.id]?.lastActivity ?? .distantPast) < (sessions[$1.id]?.lastActivity ?? .distantPast) }
     }
 
-    /// Whether a new session can start in the workspace: always for this Mac's folders; for another Mac's only by
-    /// copying one of its rows the way Duplicate does, which keeps the row's host. Nothing starts locally for a remote
+    /// The app's wrapper backend a new session on another Mac runs on: a persistent command backend that names a
+    /// variant for a session of its own. It is the backend the workspace's rows already use when that is one; else
+    /// the wrapper for the agent the workspace runs (its rows' agent, or what a new session in that folder starts).
+    /// The wrapper itself reaches the host, from the lane's host (``AgentLaneSession/hostEnvironment(for:)``), so
+    /// nothing here opens an ssh of its own. Nil when the app has no such wrapper, as with Claude background
+    /// sessions only.
+    func remoteWrapperBackendID(for entry: Configuration.WorkspaceEntry) -> String? {
+        let folder = entry.folder
+        func capable(_ id: String) -> Bool {
+            guard let command = backend(id: id) as? CommandLaneBackend, command.keepsRunningWhenDetached,
+                  command.variantFlag != nil else { return false }
+            return command.isInstalled && canStartSeparately(backendID: id, folder: folder)
+        }
+        let rows = workspaceLanes(in: folder, host: entry.host)
+            .sorted { (sessions[$0.id]?.lastActivity ?? .distantPast) > (sessions[$1.id]?.lastActivity ?? .distantPast) }
+        if let own = rows.first(where: { capable($0.backendID) }) { return own.backendID }
+        let agent = rows.lazy.compactMap { self.agentHosting(ofBackend: $0.backendID)?.agent }.first
+            ?? agentHosting(ofBackend: newSessionPlan(in: folder).backendID)?.agent ?? .claude
+        return availableBackends.first { backend in
+            let hosting = agentHosting(ofBackend: backend.id)
+            return hosting?.agent == agent && hosting?.hosting == .persistent && capable(backend.id)
+        }?.id
+    }
+
+    /// Whether a new session can start in the workspace: always for this Mac's folders; for another Mac's by the app's
+    /// wrapper, or failing that by copying one of its rows the way Duplicate does. Nothing starts locally for a remote
     /// folder.
     public func canStartNewSession(in entry: Configuration.WorkspaceEntry) -> Bool {
-        isThisMac(entry.host) || remoteSource(for: entry) != nil
+        isThisMac(entry.host) || remoteWrapperBackendID(for: entry) != nil || remoteSource(for: entry) != nil
+    }
+
+    /// Start a new session of its own on the entry's host: a lane there on the app's wrapper backend, with the next
+    /// free variant, so the row's name and the session's name follow the one rule. The wrapper runs the session on
+    /// the host and this Mac attaches it. The row joins the shared lane list like any other.
+    @discardableResult
+    func newSessionOnHost(_ entry: Configuration.WorkspaceEntry, focus: Bool = true,
+                          origin: LaneChangeOrigin) -> AgentLaneSession? {
+        guard let backendID = remoteWrapperBackendID(for: entry) else { return nil }
+        let group = groups.first { $0.section == entry.section && !$0.isPinned && !$0.isDetached }
+        var lane = AgentLane(id: UUID().uuidString, title: entry.folder.lastPathComponent, directory: entry.folder,
+                             backendID: backendID, isClosable: true, section: group?.section ?? entry.section)
+        lane.host = Self.normalizedHost(entry.host)
+        let outcome = makeSeparateSession(&lane, host: .keep)
+        guard outcome == .separate else {
+            reportStartFailure(outcome, folder: lane.path, origin: origin)
+            return nil
+        }
+        layout.move(lane.id, to: lane.section)
+        let added = add(lane, focus: focus, open: true, after: nil, keepingVariant: true, origin: origin)
+        if let added { claimOwnership(of: added, created: true) }
+        return added
     }
 
     /// Each entry's name as shown: " on <host>" is added only where one folder is listed on two hosts.
@@ -216,8 +262,10 @@ extension AgentLaneStore {
         case .unavailable:
             break
         case .new where !isThisMac(entry.host):
-            // Another Mac's folder: copy its row the way Duplicate does, which starts the copy on that row's host.
-            if let source = remoteSource(for: entry) { duplicate(source.id, origin: .person) }
+            // Another Mac's folder: the app's wrapper starts a session there; failing that, copy a row the way
+            // Duplicate does, which starts the copy on that row's host.
+            if remoteWrapperBackendID(for: entry) != nil { newSessionOnHost(entry, origin: .person) }
+            else if let source = remoteSource(for: entry) { duplicate(source.id, origin: .person) }
         case .new:
             let group = groups.first { $0.section == entry.section && !$0.isPinned && !$0.isDetached }
                 ?? LaneGroup(section: entry.section, lanes: [])
