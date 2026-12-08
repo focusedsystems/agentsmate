@@ -148,6 +148,14 @@ extension AgentLaneStore {
         return id
     }
 
+    /// The row's export state. A row whose own terminal ended or never started, but whose session runs (it yielded to
+    /// another app, or that app holds it), is idle, not stopped.
+    private func exportState(of session: AgentLaneSession) -> DisplayedExport.State {
+        let status = session.status
+        if (status == .detached || status == .notOpened) && session.isRunningAnywhere { return .idle }
+        return status.exportState
+    }
+
     private func displayedRow(_ lane: AgentLane, session: AgentLaneSession, section: String?, collapsed: Bool,
                               nested: Bool, column: String?) -> DisplayedExport.Row {
         let backend = self.backend(id: lane.backendID)
@@ -168,7 +176,7 @@ extension AgentLaneStore {
             sessionID: ownID, attachedSessionID: attachedID,
             sessionName: lane.sessionName ?? backend?.sessionName(for: lane),
             host: liveHost(for: lane) ?? backend.flatMap(DetachedSessions.laneHost) ?? lane.host,
-            folder: lane.directory?.path, state: session.status.exportState, attached: session.isAttached,
+            folder: lane.directory?.path, state: exportState(of: session), attached: session.isAttached,
             selected: !isHomeShown && selectedID == lane.id, isParallel: parallel,
             isTopLevel: !(nested && parallel), collapsed: collapsed, column: column,
             ownerApp: ownerApp(of: session), sessionTitle: session.subtitle,
