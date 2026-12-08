@@ -69,8 +69,11 @@ final class YieldedRowsVisibleTests: XCTestCase {
         LaneStatusFilter.active.admits(AgentLaneSidebar<EmptyView>.filterState(session))
     }
 
-    private func exportedState(_ store: AgentLaneStore) -> DisplayedExport.State? {
-        store.sessions["a"].map { store.exportState(of: $0) }
+    /// The row the export lists for the lane, with the Open chip on as the apps ship it.
+    private func exportedRow(_ store: AgentLaneStore) -> DisplayedExport.Row? {
+        let export = store.displayedExport()
+        XCTAssertEqual(export.filter.statuses, ["active"], "the export is the Open list")
+        return export.rows.first { $0.laneID == "a" }
     }
 
     func testARowThatYieldedToAHigherPeerStaysInOpenAndExportsARunningState() throws {
@@ -95,8 +98,7 @@ final class YieldedRowsVisibleTests: XCTestCase {
         XCTAssertTrue(session.isRunningAnywhere)
         XCTAssertTrue(session.isActive)
         XCTAssertTrue(admitsOpen(session))
-        XCTAssertNotEqual(exportedState(store), .stopped)
-        XCTAssertEqual(exportedState(store), .idle)
+        XCTAssertEqual(exportedRow(store)?.state, .idle, "listed in the export's rows, not stopped")
     }
 
     func testARowDeferredAtLaunchToAnAttachedWinnerIsInOpen() throws {
@@ -110,6 +112,8 @@ final class YieldedRowsVisibleTests: XCTestCase {
         XCTAssertEqual(session.openElsewhere?.appName, "Area")
         XCTAssertTrue(session.isActive)
         XCTAssertTrue(admitsOpen(session))
+        XCTAssertNotNil(exportedRow(store), "listed in the export's rows")
+        XCTAssertNotEqual(exportedRow(store)?.state, .stopped)
     }
 
     func testARowWhoseSessionEndedIsNotInOpen() throws {
@@ -124,7 +128,7 @@ final class YieldedRowsVisibleTests: XCTestCase {
         XCTAssertFalse(session.isRunningAnywhere)
         XCTAssertFalse(session.isActive)
         XCTAssertFalse(admitsOpen(session))
-        XCTAssertEqual(exportedState(store), .stopped)
+        XCTAssertNil(exportedRow(store), "an ended session is not in the export's rows")
     }
 
     func testATerminalEndedRowWithAHostListingThatHasItRunningIsInOpen() throws {
@@ -135,11 +139,13 @@ final class YieldedRowsVisibleTests: XCTestCase {
         session.processEnded(ofView: ObjectIdentifier(session.view))
         XCTAssertFalse(session.isActive)
         XCTAssertFalse(admitsOpen(session))
+        XCTAssertNil(exportedRow(store))
         let polled = LaneStatus(agent: "codex", state: .running, lane: "cx-alpha", directory: "/w/cx-alpha", sessionID: "s",
                                 event: ClaudeAgentsList.event, updatedAt: Date())
         session.update(record: nil, polled: polled, remote: nil, exact: true)
         XCTAssertTrue(session.isActive)
         XCTAssertTrue(admitsOpen(session))
-        XCTAssertNotEqual(exportedState(store), .stopped)
+        XCTAssertNotNil(exportedRow(store), "listed in the export's rows")
+        XCTAssertNotEqual(exportedRow(store)?.state, .stopped)
     }
 }
