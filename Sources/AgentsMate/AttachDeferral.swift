@@ -174,8 +174,12 @@ extension AgentLaneStore {
     /// The app that holds this row's session on this Mac, read now: nil when this app is the one to attach it.
     /// Only a row whose session is running is ever deferred, and one already attached here keeps its terminal.
     func attachDeferral(for session: AgentLaneSession) -> OpenElsewhere? {
+        // A row that yielded has an ended terminal, so it is not alive here; it is still held while it shows the
+        // peer's mark, or while its host lists the session running. Otherwise the pass after a yield clears the
+        // mark it just set and asks launch to attach the session again.
         guard let peers = configuration.attachPeers, !session.isAttached,
-              session.isAlive || session.isAttachPending || detachedIDs.contains(session.id) else { return nil }
+              session.isAlive || session.isAttachPending || detachedIDs.contains(session.id)
+                || session.openElsewhere != nil || session.hostListsRunning else { return nil }
         return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
                                     ownPriority: configuration.attachPriority, peers: peers.peers(),
                                     sameHost: { Self.sameHost($0, $1) },

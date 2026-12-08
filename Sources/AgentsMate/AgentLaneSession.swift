@@ -199,7 +199,26 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
     /// here does not count, since launch attaches every running session it can and a row left over is either one that
     /// cannot be attached by itself (a Codex session that is not in tmux) or one the person closed.
-    public var isActive: Bool { isAttached || (isAttachPending && isAlive) || (openElsewhere != nil && isAlive) }
+    public var isActive: Bool {
+        isAttached || (isAttachPending && isAlive) || (openElsewhere != nil && isRunningAnywhere)
+            || (terminalEnded && hostListsRunning)
+    }
+
+    /// The agent's own session list, or the Mac that hosts the session, says it runs. Read afresh on every poll, so it
+    /// holds after this row's terminal ended or never started.
+    var hostListsRunning: Bool {
+        if agentSaysSessionEnded { return false }
+        if recordMatchIsExact, let polled = polledRecord, polled.state != .ended { return true }
+        return remoteStatus.map { $0.known && $0.alive } ?? false
+    }
+
+    /// The session runs on this Mac or elsewhere, from any source the row trusts, even when this row's own terminal
+    /// ended (it yielded to another app) or never started (another app holds the session). ``isAlive`` stays the
+    /// narrower question of whether this row can attach it. A session the agent has reported over is not running.
+    public var isRunningAnywhere: Bool {
+        if agentSaysSessionEnded { return false }
+        return isAlive || openElsewhere != nil || hostListsRunning
+    }
     /// Bumped on every start, so SwiftUI re-hosts the new view.
     @Published public private(set) var generation = 0
     @Published public var wantsFocus = false
