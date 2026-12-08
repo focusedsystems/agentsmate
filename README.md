@@ -390,10 +390,15 @@ A workspace is a folder on a host: `WorkspaceEntry.host` names the host as the h
 does, and nil is this Mac. Rows and sessions count toward a workspace only when both folder and
 host match exactly, so a hub row and a local row in one folder are two entries; the menu and
 palette add " on _host_" to the name only where one folder is listed on two hosts. A new session
-in another Mac's workspace is started the way Duplicate starts a copy of a row there, from that
-workspace's most recently active row, and never locally. When no row there can be copied (a
-Claude background session starts only on this Mac), choosing the workspace attaches or continues
-its rows, and the ⌥ "New Session in" alternate is disabled with a tooltip saying why.
+in another Mac's workspace is started on that Mac through the app's wrapper backend (the persistent
+command backend that names a variant): the workspace's rows' own wrapper, else the wrapper for
+the agent it runs. The new row has the entry's host, the next free variant, and the row's name
+and the session's name follow the one rule; the wrapper runs the session on the host from the
+lane's host, this Mac attaches it, and the row joins the shared lane list. Nothing starts
+locally. With no such wrapper (an app that has only Claude background sessions), a copy of one of
+the workspace's rows is used when Duplicate can make it; otherwise choosing the workspace
+attaches or continues its rows, and the ⌥ "New Session in" alternate is disabled with a tooltip
+saying why.
 
 Where the workspaces come from: an app gives its own list, or leaves it nil and the store
 derives one entry per section and folder from its rows.

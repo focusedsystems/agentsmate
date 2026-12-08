@@ -25,12 +25,12 @@ final class WorkspaceMenuTests: XCTestCase {
     }
 
     private func makeStore(workspaces: (@MainActor () -> [AgentLaneStore.Configuration.WorkspaceEntry])? = nil,
-                           headings: Bool = true) -> AgentLaneStore {
+                           headings: Bool = true, extra: [any LaneBackend] = []) -> AgentLaneStore {
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, findsDetachedSessions: false,
                                                   sharedLanes: nil, showsSectionHeadings: headings, liveSnapshotFile: nil,
                                                   opensActiveOnly: false, displayedExportFile: nil)
         config.workspaces = workspaces
-        let store = AgentLaneStore(configuration: config, backends: [CommandLaneBackend.shell], statusFeed: nil,
+        let store = AgentLaneStore(configuration: config, backends: [CommandLaneBackend.shell] + extra, statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-workspaces-\(UUID().uuidString)")!)
         store.sessionStartProbeForTests = { [unowned self] (id: AgentLane.ID, _: TerminalLaunch?) in self.starts.append(id) }
         return store
@@ -339,6 +339,78 @@ final class WorkspaceMenuTests: XCTestCase {
         XCTAssertEqual(store.workspaceRoute(far), .continue("far"))
         run(store, "far")
         XCTAssertEqual(store.workspaceRoute(far), .attach("far"))
+        store.detachAll()
+    }
+
+    // MARK: Starting on another Mac through the app's wrapper
+
+    private func wrapper() -> CommandLaneBackend {
+        CommandLaneBackend.tmuxLane(id: "app.claude", displayName: "Claude", command: "true", statusAgent: "claude", variantFlag: "-n",
+                                    tmuxSessions: TmuxLaneSessions(prefixes: [], sessionName: TmuxLaneSessions.folderSessionName()))
+    }
+
+    private func addLane(_ store: AgentLaneStore, _ id: String, in folder: URL, host: String?, backend: String) {
+        var lane = AgentLane(id: id, title: id, directory: folder, backendID: backend, isClosable: true)
+        lane.host = host
+        store.add(lane, focus: false, open: false)
+    }
+
+    func testOptionNewOnAHubEntryRunsTheWrapperOnTheHubWithTheNextVariant() throws {
+        let hive = folder("Hive")
+        let store = makeStore(extra: [wrapper()])
+        addLane(store, "far", in: hive, host: "hub", backend: "app.claude")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        XCTAssertEqual(store.remoteWrapperBackendID(for: far), "app.claude")
+        XCTAssertEqual(store.openWorkspace(far, forceNew: true), .new)
+        let made = try XCTUnwrap(store.lanes.first { $0.id != "far" })
+        XCTAssertEqual(made.host, "hub")
+        XCTAssertEqual(made.backendID, "app.claude")
+        XCTAssertNotNil(made.variant, "a session of its own, not the folder's first")
+        XCTAssertEqual(store.workspaceLanes(in: hive, host: nil).count, 0, "nothing local")
+        let env = AgentLaneSession.hostEnvironment(for: made)
+        XCTAssertEqual(env["CLAUDE_REMOTE_HOST"], "hub", "the wrapper starts the session on the hub and attaches over ssh")
+        store.detachAll()
+    }
+
+    func testTheRowsNameMatchesTheSessionsName() throws {
+        let hive = folder("Hive")
+        let backend = wrapper()
+        let store = makeStore(extra: [backend])
+        addLane(store, "far", in: hive, host: "hub", backend: "app.claude")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        store.openWorkspace(far, forceNew: true)
+        let made = try XCTUnwrap(store.lanes.first { $0.id != "far" })
+        let session = try XCTUnwrap(store.sessions[made.id])
+        XCTAssertEqual(backend.sessionName(for: made), session.lane.sessionName ?? backend.sessionName(for: session.lane))
+        XCTAssertEqual(session.lane.variant, made.variant)
+        store.detachAll()
+    }
+
+    func testAnEntryWithNoRowsOnAHostUsesTheDefaultHostedBackend() throws {
+        let hive = folder("Hive")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        let store = makeStore(workspaces: { [far] in [far] }, extra: [wrapper()])
+        XCTAssertEqual(store.remoteWrapperBackendID(for: far), "app.claude")
+        XCTAssertEqual(store.workspaceRoute(far), .new)
+        store.openWorkspace(far)
+        let made = try XCTUnwrap(store.lanes.first)
+        XCTAssertEqual(made.host, "hub")
+        XCTAssertEqual(made.backendID, "app.claude")
+        store.detachAll()
+    }
+
+    func testClaudeBackgroundOnlyKeepsTheAlternateOff() {
+        let hive = folder("Hive")
+        let store = makeStore(extra: [ClaudeBackgroundLaneBackend(id: "bg", displayName: "Claude (Background)")])
+        addLane(store, "far", in: hive, host: "hub", backend: "bg")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        XCTAssertNil(store.remoteWrapperBackendID(for: far))
+        XCTAssertFalse(store.canStartNewSession(in: far))
+        XCTAssertEqual(store.openWorkspace(far, forceNew: true), .continue("far"))
+        XCTAssertEqual(store.lanes.count, 1)
+        let alternate = menu(store).items.first { $0.isAlternate }
+        XCTAssertEqual(alternate?.isEnabled, false)
+        XCTAssertNotNil(alternate?.toolTip)
         store.detachAll()
     }
 }
