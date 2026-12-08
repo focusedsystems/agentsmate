@@ -2835,6 +2835,11 @@ public final class AgentLaneStore: ObservableObject {
     var reattachWaiting: [AgentLane.ID: String] = [:]
     /// The rows launch has already looked at, so a row the person closes or one that ends is not looked at again.
     var reattachConsidered: Set<AgentLane.ID> = []
+    /// Tmux-run rows launch looked at that were not attached then, and have not been started since. One whose bindings
+    /// own a Claude background session that is running now is attached by that exact id, as at launch, whenever it
+    /// starts running: a session started after the app opened is not left without a terminal until the next launch.
+    /// A row leaves it when it starts, ends or closes, so one the person put away is never brought back.
+    var reattachAwaiting: Set<AgentLane.ID> = []
     /// The presence sources have answered once since launch, so a lane they do not list is not running here.
     var presenceAnswered = false
     private var presenceAnsweredSubscription: AnyCancellable?
@@ -2990,6 +2995,23 @@ public final class AgentLaneStore: ObservableObject {
             reattachConsidered.insert(lane.id)
             guard !session.isStarted, Self.attachesWhenFollowing(session.backend) else { continue }
             launchReattachPending.insert(lane.id)
+            if session.backend is CommandLaneBackend { reattachAwaiting.insert(lane.id) }
+        }
+        queueAwaitingRowsWithRunningSession()
+    }
+
+    /// Put back in the pending set a row launch looked at whose bound Claude background session is running now.
+    private func queueAwaitingRowsWithRunningSession() {
+        for id in reattachAwaiting.sorted() {
+            guard let session = sessions[id], lanes.contains(where: { $0.id == id }), !session.isStarted, !session.isAttached,
+                  session.endedSession == nil, !session.terminalEnded else {
+                reattachAwaiting.remove(id)
+                continue
+            }
+            // Another app holds the session: the deferral frees the row when that changes.
+            guard !launchReattachPending.contains(id), session.openElsewhere == nil, session.unavailableReason == nil,
+                  boundSessionLaunch(for: session) != nil else { continue }
+            launchReattachPending.insert(id)
         }
     }
 
@@ -4546,11 +4568,19 @@ public final class AgentLaneStore: ObservableObject {
         session.onTerminalEnded = { [weak self] session in self?.endedSessionTerminalEnded(session) }
         session.onClaudeAttached = { [weak self] _ in self?.recordBackgroundSessionIDs(self?.statusFeed?.records ?? []) }
         if configuration.closesLaneWhenSessionEnds != nil, defaults.stringArray(forKey: keys.endedSessions)?.contains(id) == true {
-            session.endedSession = .unconfirmed
+            if Self.keepsEndedSessionAcrossLaunch(backend) {
+                session.endedSession = .unconfirmed
+            } else {
+                // Left by an earlier version for a Claude row: forgotten, so the row attaches its own session again.
+                forgetEndedSession(id)
+            }
         }
         session.onAttachmentChange = { [weak self] session in
             guard let self else { return }
-            if session.isStarted { self.restoredPending.remove(session.id) }
+            if session.isStarted {
+                self.restoredPending.remove(session.id)
+                self.reattachAwaiting.remove(session.id)
+            }
             self.scheduleRestoreWrite()
         }
         applyIconOverride(to: session)
@@ -5050,6 +5080,7 @@ public final class AgentLaneStore: ObservableObject {
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
         forgetEndedSession(id)
+        reattachAwaiting.remove(id)
         makeSession(for: lanes[index])
         apply(statusFeed?.records ?? [])
         objectWillChange.send()
