@@ -2195,7 +2195,10 @@ public final class AgentLaneStore: ObservableObject {
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         // An attached row stays when its session is no longer listed, but a hide another Mac recorded is the person's
         // choice, and applies to a row this Mac attached by itself as well.
-        for id in detachedIDs where !wantedIDs.contains(id) && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id)) {
+        // A found row whose tmux session a row of the person's attaches as well is dropped, whatever its terminal does:
+        // one app never holds two terminals on one session. The session keeps running, in the row that stays.
+        for id in detachedIDs where !wantedIDs.contains(id)
+            && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id) || duplicatesAttachedRow(id)) {
             removeDetachedRow(id)
         }
         let shared = DetachedSessions.sharedNames(wanted)
@@ -2222,6 +2225,23 @@ public final class AgentLaneStore: ObservableObject {
         placeDetached()
         apply(statusFeed?.records ?? [])
         if let presence = statusFeed?.presence { apply(presence: presence) }
+    }
+
+    /// The tmux session name a row attaches, when its backend or the row itself gives one.
+    private func attachedTmuxName(of lane: AgentLane) -> String? {
+        guard let backend = backends[lane.backendID], backend.keepsRunningWhenDetached,
+              let name = lane.sessionName ?? backend.sessionName(for: lane), !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Whether a found row attaches a tmux session that another row here, not found, attaches too: the same name on the
+    /// same host.
+    private func duplicatesAttachedRow(_ id: AgentLane.ID) -> Bool {
+        guard let found = lanes.first(where: { $0.id == id }), let name = attachedTmuxName(of: found) else { return false }
+        return lanes.contains { other in
+            other.id != id && !detachedIDs.contains(other.id) && sessions[other.id]?.isAttached == true
+                && other.host == found.host && attachedTmuxName(of: other) == name
+        }
     }
 
     /// Work out which row each found session is listed under. A found row
