@@ -70,7 +70,7 @@ final class YieldedRowsVisibleTests: XCTestCase {
     }
 
     private func exportedState(_ store: AgentLaneStore) -> DisplayedExport.State? {
-        store.displayedExport().rows.first { $0.laneID == "a" }?.state
+        store.sessions["a"].map { store.exportState(of: $0) }
     }
 
     func testARowThatYieldedToAHigherPeerStaysInOpenAndExportsARunningState() throws {
@@ -85,6 +85,7 @@ final class YieldedRowsVisibleTests: XCTestCase {
 
         mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")])
         store.refreshAttachDeferrals()
+        XCTAssertTrue(session.isAttached, "a momentary listing drops nothing")
         now.addTimeInterval(AgentLaneStore.yieldDebounce + 1)
         store.refreshAttachDeferrals()
         XCTAssertFalse(session.isAttached)

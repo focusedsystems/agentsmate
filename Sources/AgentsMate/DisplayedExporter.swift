@@ -150,7 +150,7 @@ extension AgentLaneStore {
 
     /// The row's export state. A row whose own terminal ended or never started, but whose session runs (it yielded to
     /// another app, or that app holds it), is idle, not stopped.
-    private func exportState(of session: AgentLaneSession) -> DisplayedExport.State {
+    func exportState(of session: AgentLaneSession) -> DisplayedExport.State {
         let status = session.status
         if (status == .detached || status == .notOpened) && session.isRunningAnywhere { return .idle }
         return status.exportState
