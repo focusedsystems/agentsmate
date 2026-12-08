@@ -33,10 +33,10 @@ struct NewSessionMenuItems: View {
                 let forceNew = NSEvent.modifierFlags.contains(.option)
                 store.perform(.workspace(row.entry, forceNew: forceNew), in: group, reveal: reveal)
             } label: {
-                Label { Text(row.state.text.map { "\(row.entry.name)  (\($0))" } ?? row.entry.name) }
+                Label { Text(row.state.text.map { "\(row.displayName)  (\($0))" } ?? row.displayName) }
                     icon: { Image(nsImage: NewSessionMenuBuilder.image(for: row.entry.icon) ?? NSImage()) }
             }
-            .help("Open \(row.entry.name). Hold ⌥ for \(row.newSessionTitle).")
+            .help("Open \(row.displayName). Hold ⌥ for \(row.newSessionTitle).")
         case .openWorkspace(let enabled):
             Button("Open Workspace…") { store.perform(.showWorkspacePalette, in: group, reveal: reveal) }
                 .laneShortcut(bindsShortcut ? store.shortcuts.binding(for: .openWorkspace) : nil)
@@ -131,6 +131,8 @@ struct AgentWorkspacePalette: View {
 
     private var results: [AgentLaneStore.Configuration.WorkspaceEntry] { store.workspacePaletteResults(query) }
 
+    private var names: [String: String] { store.workspaceDisplayNames(store.workspaceEntries()) }
+
     var body: some View {
         VStack(spacing: 0) {
             TextField("Open workspace", text: $query)
@@ -149,7 +151,7 @@ struct AgentWorkspacePalette: View {
                     HStack {
                         Image(nsImage: NewSessionMenuBuilder.image(for: entry.icon) ?? NSImage())
                         VStack(alignment: .leading) {
-                            Text(entry.name)
+                            Text(names[entry.id] ?? entry.name)
                             if let section = entry.section { Text(section).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()

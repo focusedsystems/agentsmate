@@ -256,4 +256,89 @@ final class WorkspaceMenuTests: XCTestCase {
         XCTAssertEqual(binding?.display, "⌥⌘O")
         XCTAssertNil(LaneShortcutBindings().conflict(for: binding!, excluding: .openWorkspace))
     }
+
+    // MARK: Hosts
+
+    private func addLane(_ store: AgentLaneStore, _ id: String, in folder: URL, host: String?, section: String? = nil) {
+        var lane = AgentLane(id: id, title: id, directory: folder, backendID: CommandLaneBackend.shell.id,
+                             isClosable: true, section: section)
+        lane.host = host
+        store.add(lane, focus: false, open: false)
+    }
+
+    func testAHubRowAndALocalRowInOneFolderAreTwoEntries() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        addLane(store, "local", in: hive, host: nil)
+        addLane(store, "far", in: hive, host: "hub")
+        let entries = store.workspaceEntries()
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(Set(entries.map(\.host)), [nil, "hub"])
+        XCTAssertEqual(Set(entries.map(\.id)).count, 2)
+        let names = store.workspaceDisplayNames(entries)
+        XCTAssertEqual(Set(names.values), ["Hive on this Mac", "Hive on hub"], "the host shows only because both exist")
+        store.detachAll()
+    }
+
+    func testAFolderOnOneHostKeepsItsPlainName() {
+        let store = makeStore()
+        addLane(store, "far", in: folder("Hive"), host: "hub")
+        XCTAssertEqual(store.workspaceDisplayNames(store.workspaceEntries()).values.first, "Hive")
+        store.detachAll()
+    }
+
+    func testStateAndRouteCountEachHostSeparately() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        addLane(store, "local", in: hive, host: nil)
+        addLane(store, "far1", in: hive, host: "hub")
+        addLane(store, "far2", in: hive, host: "hub")
+        run(store, "far1"); run(store, "far2")
+        let local = entry("Hive", nil, folder: hive)
+        var far = local; far.host = "hub"; far.id = "far"
+        XCTAssertEqual(store.workspaceState(local), .stopped)
+        XCTAssertEqual(store.workspaceState(far), .running(2))
+        XCTAssertEqual(store.workspaceRoute(local), .continue("local"))
+        if case .attach = store.workspaceRoute(far) {} else { XCTFail("the hub entry attaches its running session") }
+        store.detachAll()
+    }
+
+    func testOptionNewOnAHubEntryStartsOnTheHubNeverLocally() {
+        let hive = folder("Hive")
+        let store = makeStore()
+        addLane(store, "far", in: hive, host: "hub")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        XCTAssertEqual(store.workspaceRoute(far, forceNew: true), .new)
+        XCTAssertEqual(store.openWorkspace(far, forceNew: true), .new)
+        XCTAssertEqual(store.workspaceLanes(in: hive, host: "hub").count, 2)
+        XCTAssertEqual(store.workspaceLanes(in: hive, host: nil).count, 0, "nothing started on this Mac")
+        store.detachAll()
+    }
+
+    func testAHubEntryWithNothingToCopyStartsNothingAndTheAlternateIsOff() {
+        let hive = folder("Hive")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        let store = makeStore(workspaces: { [far] in [far] })
+        XCTAssertFalse(store.canStartNewSession(in: far))
+        XCTAssertEqual(store.workspaceRoute(far), .unavailable)
+        XCTAssertEqual(store.openWorkspace(far, forceNew: true), .unavailable)
+        XCTAssertTrue(store.lanes.isEmpty)
+        let menu = menu(store)
+        let alternate = menu.items.first { $0.isAlternate }
+        XCTAssertEqual(alternate?.isEnabled, false)
+        XCTAssertNotNil(alternate?.toolTip)
+        store.detachAll()
+    }
+
+    func testAnAppFedEntryWithAHostRoutesToThatHostsRows() {
+        let hive = folder("Hive")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        let store = makeStore(workspaces: { [far] in [far] })
+        addLane(store, "local", in: hive, host: nil)
+        addLane(store, "far", in: hive, host: "hub")
+        XCTAssertEqual(store.workspaceRoute(far), .continue("far"))
+        run(store, "far")
+        XCTAssertEqual(store.workspaceRoute(far), .attach("far"))
+        store.detachAll()
+    }
 }

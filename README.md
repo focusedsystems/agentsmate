@@ -386,6 +386,15 @@ is continued (the one Open action); otherwise a new session starts there, in the
 section. Holding ⌥ turns every workspace item into **New Session in** _name_, which always
 starts a new session.
 
+A workspace is a folder on a host: `WorkspaceEntry.host` names the host as the hosts registry
+does, and nil is this Mac. Rows and sessions count toward a workspace only when both folder and
+host match exactly, so a hub row and a local row in one folder are two entries; the menu and
+palette add " on _host_" to the name only where one folder is listed on two hosts. A new session
+in another Mac's workspace is started the way Duplicate starts a copy of a row there, from that
+workspace's most recently active row, and never locally. When no row there can be copied (a
+Claude background session starts only on this Mac), choosing the workspace attaches or continues
+its rows, and the ⌥ "New Session in" alternate is disabled with a tooltip saying why.
+
 Where the workspaces come from: an app gives its own list, or leaves it nil and the store
 derives one entry per section and folder from its rows.
 
