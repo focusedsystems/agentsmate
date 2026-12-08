@@ -311,6 +311,7 @@ final class AppPresenceCache: @unchecked Sendable {
     private let lock = NSLock()
     private var running: [String: (Bool, Date)] = [:]
     private var installed: [String: (Bool, Date)] = [:]
+    private var runningList: ([String: String], Date)?
     private let lifetime: TimeInterval = 60
     private var observers: [NSObjectProtocol] = []
 
@@ -322,11 +323,23 @@ final class AppPresenceCache: @unchecked Sendable {
     }
 
     func clear() {
-        lock.lock(); running.removeAll(); installed.removeAll(); lock.unlock()
+        lock.lock(); running.removeAll(); installed.removeAll(); runningList = nil; lock.unlock()
     }
 
     func isRunning(_ id: String) -> Bool {
         answer(id, in: \.running) { !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }
+    }
+
+    /// Every running app and the name it shows. The attach deferral timer asks on the main thread every tick, and
+    /// reading the list is a LaunchServices round trip, so it is kept like the single answers.
+    func runningApps(compute: () -> [String: String]) -> [String: String] {
+        let now = Date()
+        lock.lock()
+        if let hit = runningList, now.timeIntervalSince(hit.1) < lifetime { lock.unlock(); return hit.0 }
+        lock.unlock()
+        let value = compute()
+        lock.lock(); runningList = (value, now); lock.unlock()
+        return value
     }
 
     func isInstalled(_ id: String) -> Bool {
