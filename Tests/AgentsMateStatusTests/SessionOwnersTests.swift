@@ -29,6 +29,22 @@ final class SessionOwnersTests: XCTestCase {
         XCTAssertFalse(leftovers.contains { $0.hasSuffix(".tmp") }, "the temporary file is renamed away")
     }
 
+    func testAClaimByAnUninstalledAppIsIgnored() {
+        let file = temporaryFile()
+        SessionOwners.claim(keys, app: "app.gone", at: now, in: file)
+        SessionOwners.claim(keys, app: "app.here", created: true, at: now.addingTimeInterval(-60), in: file)
+        let snapshot = SessionOwners.load(file, now: now).ignoring { $0 != "app.gone" }
+        XCTAssertEqual(snapshot.owner(for: keys, now: now)?.app, "app.here", "the older claim by an installed app stands")
+        let onlyGone = SessionOwners.Snapshot(entries: ["s1": .init(app: "app.here", at: now, createdBy: "app.gone")])
+            .ignoring { $0 != "app.gone" }
+        XCTAssertNil(onlyGone.creator(for: keys), "an uninstalled creator is dropped")
+        XCTAssertEqual(onlyGone.owner(for: keys, now: now)?.app, "app.here")
+        let decision = SessionOwners.decide(keys: keys, me: "app.me", isShared: true,
+                                            snapshot: SessionOwners.load(file, now: now).ignoring { $0 != "app.gone" },
+                                            peers: { ["app.gone"] }, now: now)
+        XCTAssertNotEqual(decision.owner, "app.gone")
+    }
+
     func testTwoSessionsKeepTheirOwnClaims() {
         let file = temporaryFile()
         let other = SessionOwners.Keys(sessionIDs: ["s2"])

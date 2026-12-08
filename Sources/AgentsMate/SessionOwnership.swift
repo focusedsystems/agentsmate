@@ -60,6 +60,17 @@ final class SessionOwnership {
         !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
     }
 
+    /// Whether an app with this bundle id is installed, when set. Unset, an app counts as installed when it is
+    /// running or the system can find it by its bundle id. Replaced in tests.
+    var isInstalled: ((String) -> Bool)?
+
+    /// A claim by an app that is neither running nor installed is ignored: its bundle id no longer exists.
+    func installed(_ id: String) -> Bool {
+        if id == appID { return true }
+        if let isInstalled { return isInstalled(id) }
+        return isRunning(id) || NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
+    }
+
     init(store: AgentLaneStore, file: URL, appID: String, isShared: (@Sendable (AgentLane) -> Bool)?, watches: Bool = true,
          sharing: Sharing? = nil) {
         self.sharing = sharing
@@ -95,7 +106,7 @@ final class SessionOwnership {
         if store?.isDetached(session.id) == true { return unlistedDecision(keys: keys, now: now) }
         let shared = isShared?(session.lane) ?? false
         let reports = self.shared
-        return SessionOwners.decide(keys: keys, me: appID, isShared: shared, snapshot: snapshot,
+        return SessionOwners.decide(keys: keys, me: appID, isShared: shared, snapshot: snapshot.ignoring(uninstalled: installed),
                                     peers: { self.peerApps(for: keys, now: now) },
                                     isRunning: isRunning, myHost: sharing?.host,
                                     hostIsFresh: { reports.isFresh($0, now: now) }, now: now)
@@ -107,7 +118,7 @@ final class SessionOwnership {
     /// last worked in it, made it, or lists it. Only when no other app does is
     /// it left to this one, so something still answers for it.
     private func unlistedDecision(keys: SessionOwners.Keys, now: Date) -> SessionOwners.Decision {
-        var others = snapshot
+        var others = snapshot.ignoring(uninstalled: installed)
         others.entries = others.entries.filter { $0.value.app != appID }
         func running(_ app: String) -> Bool { isRunning(app) }
         if let entry = others.owner(for: keys, now: now), running(entry.app) {
@@ -129,7 +140,7 @@ final class SessionOwnership {
         if peers == nil || now.timeIntervalSince(peers!.at) > Self.peerLifetime {
             peers = (SessionOwners.peerIndex(excluding: appID, now: now), now)
         }
-        return keys.all.reduce(into: Set<String>()) { $0.formUnion(peers?.index[$1] ?? []) }
+        return keys.all.reduce(into: Set<String>()) { $0.formUnion(peers?.index[$1] ?? []) }.filter(installed)
     }
 
     /// The person is working in `session` here: this app becomes its owner.

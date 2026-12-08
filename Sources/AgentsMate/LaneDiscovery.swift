@@ -435,9 +435,11 @@ enum DetachedSessions {
     /// - it is on another backend on the same machine and its session name
     ///   is the session's, as a wrapper's row is that attaches a tmux lane
     ///   or a Claude Code background session of the same name;
-    /// - or, knowing no session id, it runs Claude in a folder where exactly
-    ///   one Claude Code background session works, which a wrapper attaches
-    ///   whatever it named the session.
+
+    /// A row that runs Claude but knows no session id holds nothing by its
+    /// folder: a running session is never left without a row because another
+    /// row in its folder lacks an id. Once the row learns its id, that id
+    /// holds the session.
     ///
     /// Before any of these, a Claude background session a row owns by the
     /// bindings (`ownedSessionIDs`) is that row's whatever its name: on the
@@ -454,7 +456,6 @@ enum DetachedSessions {
         let rowIDs = Set(lanes.map(\.id))
         let owned = Set(ownedSessionIDs.filter { rowIDs.contains($0.key) && !$0.value.agentID.isEmpty }.values)
         var reporters: [String: Set<String>] = [:]
-        var backgroundPerFolder: [String: Int] = [:]
         var tmuxPerFolder: [String: Int] = [:]
         var counted = Set<String>()
         for item in found {
@@ -463,17 +464,6 @@ enum DetachedSessions {
                 tmuxPerFolder[LaneStatusMatch.normalizedPath(directory), default: 0] += 1
             }
             reporters[item.session.key, default: []].insert(item.backendID)
-            if item.session.kind == ClaudeBackgroundLaneBackend.kind, item.session.host == nil,
-               let directory = item.session.directory, counted.insert(item.session.key).inserted {
-                backgroundPerFolder[LaneStatusMatch.normalizedPath(directory), default: 0] += 1
-            }
-        }
-        // Rows that run Claude and know no session id, by folder, for the
-        // one-session-in-the-folder rule.
-        var claudeFolders = Set<String>()
-        for lane in lanes where (heldSessionIDs[lane.id] ?? []).isEmpty && ownedSessionIDs[lane.id] == nil {
-            guard let backend = backends[lane.backendID], laneHost(backend) == nil, runsClaude(backend) else { continue }
-            claudeFolders.insert(LaneStatusMatch.normalizedPath(lane.path))
         }
         let heldIDs = heldSessionIDs.values.flatMap { $0 }.filter { !$0.isEmpty }
         var seen = Set<String>()
@@ -485,10 +475,6 @@ enum DetachedSessions {
             if session.kind == ClaudeBackgroundLaneBackend.kind, let id = session.agentID,
                owned.contains(OwnedSession(host: session.host, agentID: id)) { continue }
             if let id = session.sessionID, heldIDs.contains(where: { sameSession(id, $0) }) { continue }
-            if session.kind == ClaudeBackgroundLaneBackend.kind, session.host == nil, let directory = session.directory {
-                let folder = LaneStatusMatch.normalizedPath(directory)
-                if backgroundPerFolder[folder] == 1, claudeFolders.contains(folder) { continue }
-            }
             let ids = reporters[key] ?? []
             let claimed = lanes.contains { lane in
                 guard let backend = backends[lane.backendID] else { return false }
@@ -541,11 +527,14 @@ enum DetachedSessions {
         return best?.lane.id
     }
 
-    /// Two ids for one session: the same, or one the start of the other, as
-    /// a lane wrapper may record only the first eight characters.
+    /// Two ids for one session: the same, or one the start of the other when
+    /// the shorter is a whole short id (eight characters), as a lane wrapper
+    /// may record only that much. A shorter start matches nothing.
     static func sameSession(_ a: String, _ b: String) -> Bool {
         guard !a.isEmpty, !b.isEmpty else { return false }
-        return a == b || a.hasPrefix(b) || b.hasPrefix(a)
+        if a == b { return true }
+        let (short, long) = a.count <= b.count ? (a, b) : (b, a)
+        return short.count >= 8 && long.hasPrefix(short)
     }
 
     /// Whether a backend's lanes run Claude Code.
