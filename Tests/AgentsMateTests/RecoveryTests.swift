@@ -264,31 +264,53 @@ final class DetachedMatchingTests: XCTestCase {
                                                       record: LaneStatus(agent: "claude", state: .running, sessionID: "def", event: "e")),
                        ["abc", "def"])
         XCTAssertTrue(DetachedSessions.sameSession("7724e818-1111", "7724e818"))
+        XCTAssertFalse(DetachedSessions.sameSession("7724e818-1111", "7724"), "a start shorter than a whole short id matches nothing")
         XCTAssertFalse(DetachedSessions.sameSession("", "7724e818"))
         XCTAssertFalse(DetachedSessions.sameSession("7724e819", "7724e818"))
     }
 
-    func testClaudeRowHoldsTheOneBackgroundSessionInItsFolder() {
+    func testAClaudeRowWithNoIDNeverHidesTheSessionInItsFolder() {
         let wrapper = CommandLaneBackend.tmuxLane(id: "w", displayName: "W", command: "w", statusAgent: "claude",
                                                   tmuxSessions: TmuxLaneSessions(sessionName: { $0.title.lowercased() }))
         let codex = CommandLaneBackend.tmuxLane(id: "c", displayName: "C", command: "c", statusAgent: "codex")
         let background = ClaudeBackgroundLaneBackend(id: "bg")
         let backends: [String: any LaneBackend] = ["w": wrapper, "c": codex, "bg": background]
-        let s = { (name: String, dir: String) in
-            DetachedSessions.Found(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: name, directory: dir))
+        let s = { (name: String, dir: String, id: String) in
+            DetachedSessions.Found(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: name,
+                                                                               directory: dir, sessionID: id + "-1111-2222", agentID: id))
         }
-        let found = [s("Work - Marble", "/tmp/marble/"), s("Work - Saffron", "/tmp/saffron"), s("notes", "/tmp/saffron")]
-        let rows = [
-            AgentLane(id: "b", title: "Marble", directory: URL(fileURLWithPath: "/tmp/marble"), backendID: "w"),
-            AgentLane(id: "f", title: "Saffron", directory: URL(fileURLWithPath: "/tmp/saffron"), backendID: "w"),
-        ]
-        XCTAssertEqual(DetachedSessions.unclaimed(found, lanes: rows, backends: backends).map(\.session.name),
-                       ["Work - Saffron", "notes"], "the only session in a Claude row's folder is the row's; two are not")
+        let lone = s("Work - Marble", "/tmp/marble/", "7724e818")
+        let claudeRow = AgentLane(id: "b", title: "Marble", directory: URL(fileURLWithPath: "/tmp/marble"), backendID: "w")
         let codexRow = AgentLane(id: "x", title: "Marble", directory: URL(fileURLWithPath: "/tmp/marble"), backendID: "c")
-        XCTAssertEqual(DetachedSessions.unclaimed([found[0]], lanes: [codexRow], backends: backends).count, 1,
-                       "a Codex row in the folder holds no Claude session")
-        XCTAssertEqual(DetachedSessions.unclaimed([found[0]], lanes: [rows[0]], backends: backends, heldSessionIDs: ["b": ["ffff"]]).count, 1,
-                       "a row that knows its session id is matched by it, not by folder")
+        XCTAssertEqual(DetachedSessions.unclaimed([lone], lanes: [claudeRow], backends: backends).map(\.session.name), ["Work - Marble"],
+                       "a Claude row that knows no id holds nothing by folder, so the lone session gets a found row")
+        XCTAssertEqual(DetachedSessions.unclaimed([lone], lanes: [codexRow], backends: backends).count, 1)
+        XCTAssertEqual(DetachedSessions.unclaimed([lone], lanes: [claudeRow], backends: backends,
+                                                  heldSessionIDs: ["b": ["7724e818"]]).count, 0,
+                       "once the row knows the id, it holds the session exactly once")
+        XCTAssertEqual(DetachedSessions.unclaimed([lone], lanes: [claudeRow], backends: backends,
+                                                  heldSessionIDs: ["b": ["ffff0000"]]).count, 1,
+                       "a row that knows another id does not hold it")
+        XCTAssertEqual(DetachedSessions.unclaimed([lone, lone], lanes: [claudeRow], backends: backends).count, 1, "listed once")
+    }
+
+    func testRealShapesKeepEveryRunningSession() {
+        // A Claude wrapper row with no id beside a Codex row, and two Claude background sessions in one folder, in
+        // another folder a lone one, and one under a worktree: all running, none claimed.
+        let wrapper = CommandLaneBackend.tmuxLane(id: "w", displayName: "W", command: "w", statusAgent: "claude",
+                                                  tmuxSessions: TmuxLaneSessions(sessionName: TmuxLaneSessions.folderSessionName()))
+        let codex = CommandLaneBackend.tmuxLane(id: "c", displayName: "C", command: "c", statusAgent: "codex")
+        let backends: [String: any LaneBackend] = ["w": wrapper, "c": codex, "bg": ClaudeBackgroundLaneBackend(id: "bg")]
+        let s = { (id: String, dir: String) in
+            DetachedSessions.Found(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "n-" + id,
+                                                                               directory: dir, sessionID: id + "-aaaa", agentID: id))
+        }
+        let found = [s("aaaa1111", "/tmp/kiln"), s("bbbb2222", "/tmp/orchard"), s("cccc3333", "/tmp/orchard"), s("dddd4444", "/tmp/kiln/.worktrees/x")]
+        let rows = [AgentLane(id: "k", title: "Kiln", directory: URL(fileURLWithPath: "/tmp/kiln"), backendID: "w"),
+                    AgentLane(id: "o", title: "Orchard", directory: URL(fileURLWithPath: "/tmp/orchard"), backendID: "w"),
+                    AgentLane(id: "kc", title: "Kiln", directory: URL(fileURLWithPath: "/tmp/kiln"), backendID: "c")]
+        XCTAssertEqual(DetachedSessions.unclaimed(found, lanes: rows, backends: backends).compactMap(\.session.agentID).sorted(),
+                       ["aaaa1111", "bbbb2222", "cccc3333", "dddd4444"])
     }
 
     func testBackgroundSessionsCarryTheirIDs() {

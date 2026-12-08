@@ -65,6 +65,19 @@ public enum SessionOwners {
                 .max { ($0.at, $0.app) < ($1.at, $1.app) }
         }
 
+        /// The snapshot without the claims of apps that are not installed, such as a bundle id an app
+        /// was renamed away from. An entry by such an app is dropped, and one that only names it as the
+        /// creator loses that name, so neither can own a session or be exported as its owner.
+        public func ignoring(uninstalled isInstalled: (String) -> Bool) -> Snapshot {
+            var kept: [String: Entry] = [:]
+            for (key, var entry) in entries {
+                guard isInstalled(entry.app) else { continue }
+                if let creator = entry.createdBy, !isInstalled(creator) { entry.createdBy = nil }
+                kept[key] = entry
+            }
+            return Snapshot(entries: kept)
+        }
+
         /// The app that made the session, when an entry says.
         public func creator(for keys: Keys) -> String? {
             keys.all.compactMap { entries[$0] }.sorted { ($0.at, $0.app) > ($1.at, $1.app) }.compactMap(\.createdBy).first
