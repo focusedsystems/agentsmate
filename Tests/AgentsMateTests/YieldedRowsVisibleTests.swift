@@ -92,13 +92,19 @@ final class YieldedRowsVisibleTests: XCTestCase {
         now.addTimeInterval(AgentLaneStore.yieldDebounce + 1)
         store.refreshAttachDeferrals()
         XCTAssertFalse(session.isAttached)
-        XCTAssertTrue(session.terminalEnded)
-        XCTAssertEqual(session.openElsewhere?.appName, "Area")
-        XCTAssertFalse(session.isAlive, "isAlive keeps its meaning: this row cannot attach it")
-        XCTAssertTrue(session.isRunningAnywhere)
-        XCTAssertTrue(session.isActive)
-        XCTAssertTrue(admitsOpen(session))
+        // Yielding ends the terminal and gives the row a fresh session object, so read the row again.
+        let yielded = try XCTUnwrap(store.sessions["a"])
+        XCTAssertFalse(yielded.isAttached)
+        XCTAssertEqual(yielded.openElsewhere?.appName, "Area")
+        XCTAssertFalse(yielded.isAlive, "isAlive keeps its meaning: this row cannot attach it")
+        XCTAssertTrue(yielded.isRunningAnywhere)
+        XCTAssertTrue(yielded.isActive)
+        XCTAssertTrue(admitsOpen(yielded))
         XCTAssertEqual(exportedRow(store)?.state, .idle, "listed in the export's rows, not stopped")
+
+        store.refreshAttachDeferrals()
+        XCTAssertEqual(store.sessions["a"]?.openElsewhere?.appName, "Area", "the next pass keeps the mark")
+        XCTAssertFalse(store.sessions["a"]?.isAttached ?? true, "and does not attach the session again")
     }
 
     func testARowDeferredAtLaunchToAnAttachedWinnerIsInOpen() throws {
