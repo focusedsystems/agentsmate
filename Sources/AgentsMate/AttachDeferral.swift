@@ -103,6 +103,19 @@ struct AttachIdentity: Equatable {
     var host: String?
 
     var isEmpty: Bool { ids.isEmpty && tmuxName == nil }
+
+    /// The short id a conversation id (a UUID) begins with, which is how Claude's background list names the session. A
+    /// row that knows only one of the two forms is still the same session as a row that knows the other.
+    static func shortForm(of id: String) -> String? {
+        guard id.count == 36, id.filter({ $0 == "-" }).count == 4 else { return nil }
+        return String(id.prefix(8))
+    }
+
+    /// Every form of the ids that name this session, lowercased.
+    static func forms(of id: String) -> [String] {
+        let lowered = id.lowercased()
+        return [lowered] + (shortForm(of: lowered).map { [$0] } ?? [])
+    }
 }
 
 enum AttachDeferral {
@@ -140,7 +153,7 @@ enum AttachDeferral {
         // A row that shows its session stopped holds no terminal for anyone.
         guard row.state != .stopped, sameHost(row.host, identity.host) else { return false }
         for id in [row.sessionID, row.attachedSessionID] {
-            if let id = id?.lowercased(), !id.isEmpty, identity.ids.contains(id) { return true }
+            if let id, !id.isEmpty, AttachIdentity.forms(of: id).contains(where: { identity.ids.contains($0) }) { return true }
         }
         if row.backend == "tmux", let name = row.sessionName, !name.isEmpty, name == identity.tmuxName { return true }
         return false
@@ -162,7 +175,7 @@ extension AgentLaneStore {
         var identity = AttachIdentity()
         let running = session.record.flatMap { $0.state == .ended ? nil : $0 }
         for id in [lane.agentSessionID, ownedSession(for: lane)?.agentID, running?.agentID, running?.sessionID] {
-            if let id = id?.lowercased(), !id.isEmpty { identity.ids.insert(id) }
+            if let id, !id.isEmpty { identity.ids.formUnion(AttachIdentity.forms(of: id)) }
         }
         if session.backend.keepsRunningWhenDetached, let name = lane.sessionName ?? session.backend.sessionName(for: lane), !name.isEmpty {
             identity.tmuxName = name

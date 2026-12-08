@@ -59,12 +59,20 @@ extension AgentLaneStore {
         if session.endedSession != state { session.endedSession = state }
         var ids = defaults.stringArray(forKey: keys.endedSessions) ?? []
         // A Claude row's check lives only in memory: after a restart it attaches its own id again.
-        if state != nil, !(session.backend is ClaudeBackgroundLaneBackend) {
+        if state != nil, Self.keepsEndedSessionAcrossLaunch(session.backend) {
             if !ids.contains(session.id) { ids.append(session.id); defaults.set(ids, forKey: keys.endedSessions) }
         } else if ids.contains(session.id) {
             ids.removeAll { $0 == session.id }
             defaults.set(ids, forKey: keys.endedSessions)
         }
+    }
+
+    /// Whether a row's ended check is remembered across a relaunch. Only a Codex row's is. A Claude row, whatever runs it
+    /// (the background backend, or a tmux wrapper whose pane attached a background session), is judged afresh: its session
+    /// may have kept running while the app was closed, and a remembered check would keep the row from attaching it again.
+    static func keepsEndedSessionAcrossLaunch(_ backend: any LaneBackend) -> Bool {
+        if backend is ClaudeBackgroundLaneBackend { return false }
+        return (backend as? CommandLaneBackend)?.statusAgent != "claude"
     }
 
     func clearEndedSession(_ session: AgentLaneSession) {
