@@ -49,7 +49,6 @@ final class TmuxRowBoundSessionTests: XCTestCase {
 
         // Nothing else is waiting on the row: only the awaiting set can bring it back.
         store.reattachWaiting = [:]
-        store.launchReattachPending = []
         store.received(listing(live: true), from: "hub-mac", hosts: hosts)
 
         let launch = try XCTUnwrap(starts["Juniper"] ?? nil, "the bound session is attached through the background backend")
