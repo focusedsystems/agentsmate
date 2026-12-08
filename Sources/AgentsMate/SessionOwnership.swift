@@ -56,9 +56,7 @@ final class SessionOwnership {
     /// Called on the main actor after the file changed.
     var onChange: (() -> Void)?
     /// Whether an app with this bundle id is running. Replaced in tests.
-    var isRunning: (String) -> Bool = { id in
-        !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
-    }
+    var isRunning: (String) -> Bool = { id in AppPresenceCache.shared.isRunning(id) }
 
     /// Whether an app with this bundle id is installed, when set. Unset, an app counts as installed when it is
     /// running or the system can find it by its bundle id. Replaced in tests.
@@ -68,7 +66,7 @@ final class SessionOwnership {
     func installed(_ id: String) -> Bool {
         if id == appID { return true }
         if let isInstalled { return isInstalled(id) }
-        return isRunning(id) || NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
+        return isRunning(id) || AppPresenceCache.shared.isInstalled(id)
     }
 
     init(store: AgentLaneStore, file: URL, appID: String, isShared: (@Sendable (AgentLane) -> Bool)?, watches: Bool = true,
@@ -302,5 +300,47 @@ extension AgentLaneStore {
     /// notification goes, and nothing more is said for it here.
     func noteOwnershipLost(_ id: AgentLane.ID) {
         notifier?.clear(id)
+    }
+}
+
+/// Which apps are running and installed, by bundle id. Each answer is a LaunchServices round trip, and
+/// ownership asks once per claim for every row the sidebar exports, on the main thread; uncached, that
+/// froze every app. Answers are kept until an app launches or quits, and for at most a minute.
+final class AppPresenceCache: @unchecked Sendable {
+    static let shared = AppPresenceCache()
+    private let lock = NSLock()
+    private var running: [String: (Bool, Date)] = [:]
+    private var installed: [String: (Bool, Date)] = [:]
+    private let lifetime: TimeInterval = 60
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.clear() })
+        }
+    }
+
+    func clear() {
+        lock.lock(); running.removeAll(); installed.removeAll(); lock.unlock()
+    }
+
+    func isRunning(_ id: String) -> Bool {
+        answer(id, in: \.running) { !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }
+    }
+
+    func isInstalled(_ id: String) -> Bool {
+        answer(id, in: \.installed) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil }
+    }
+
+    private func answer(_ id: String, in table: ReferenceWritableKeyPath<AppPresenceCache, [String: (Bool, Date)]>,
+                        compute: () -> Bool) -> Bool {
+        let now = Date()
+        lock.lock()
+        if let hit = self[keyPath: table][id], now.timeIntervalSince(hit.1) < lifetime { lock.unlock(); return hit.0 }
+        lock.unlock()
+        let value = compute()
+        lock.lock(); self[keyPath: table][id] = (value, now); lock.unlock()
+        return value
     }
 }
