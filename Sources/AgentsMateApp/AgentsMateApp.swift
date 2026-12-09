@@ -42,6 +42,9 @@ private struct RootView: View {
                 DevelopmentTabView(hub: hub, tab: tab)
             }
         }
+        // Pull requests, runs, commits and work items open over the whole
+        // window, as in FleetMate.
+        .developmentLightboxes(hub)
         .toolbar(removing: .title)
         .toolbar {
             ToolbarItem(placement: .principal) {
