@@ -4,8 +4,9 @@ import AgentsMateStatus
 
 /// Open a Claude Code background session as a lane from its id, pasted or
 /// typed: the short id `claude --bg` prints and `claude agents` lists, or the
-/// conversation's full session id. The lane attaches that session by id and
-/// nothing else, so it never starts a new one.
+/// conversation's full session id. The lane attaches a running session by id,
+/// and resumes the conversation of one that has ended, so it never starts a
+/// new conversation.
 extension AgentLaneStore {
     /// What opening a session by id came to.
     public enum OpenSessionResult: Equatable, Sendable {
@@ -15,7 +16,7 @@ extension AgentLaneStore {
         case invalid
         /// No Claude background backend is registered, so nothing can attach it.
         case noBackend
-        /// No running background session has the id.
+        /// No running background session and no conversation has the id.
         case notFound(String)
     }
 
@@ -44,10 +45,35 @@ extension AgentLaneStore {
         }
         let records = (try? Data(contentsOf: backend.agentsListCache))
             .map { ClaudeAgentsList.parse($0, includeInteractive: false) } ?? []
-        guard let record = Self.record(for: id, in: records), let short = record.agentID else { return .notFound(id) }
+        guard let record = Self.record(for: id, in: records), let short = record.agentID else {
+            return resumeEnded(conversation: id, backend: backend, section: section)
+        }
         let lane = Self.lane(attaching: record, shortID: short, backendID: backend.id, section: section)
         layout.move(lane.id, to: section)
         guard add(lane, origin: .person) != nil else { return .notFound(id) }
+        return .opened(lane.id)
+    }
+
+    /// Open a lane that resumes the ended conversation `id` in the folder its
+    /// transcript records, or `.notFound` when no such conversation exists.
+    private func resumeEnded(conversation id: String, backend: ClaudeBackgroundLaneBackend,
+                             section: String?) -> OpenSessionResult {
+        guard let folder = ClaudeConversation.folder(forSession: id, projects: claudeProjectsFolder) else {
+            return .notFound(id)
+        }
+        let choice = ResumableSession(id: id.lowercased(), shortID: nil, name: URL(fileURLWithPath: folder).lastPathComponent,
+                                      directory: folder, isRunning: false, startedAt: nil)
+        var lane = AgentLane(id: UUID().uuidString, title: choice.name,
+                             directory: URL(fileURLWithPath: folder, isDirectory: true),
+                             backendID: backend.id, isClosable: true, section: section)
+        lane.sessionName = choice.name
+        lane.startsNewSession = true
+        let launch = Self.resumeLaunch(for: choice, lane: lane, host: nil, backend: backend,
+                                       config: configuration.hostSessions ?? HostSessionsConfiguration())
+        layout.move(lane.id, to: section)
+        guard let session = add(lane, focus: true, open: false, origin: .person) else { return .notFound(id) }
+        session.attachOnlyLaunch = launch
+        open(lane.id, origin: .person)
         return .opened(lane.id)
     }
 
@@ -106,7 +132,7 @@ struct OpenSessionByIDItem: View {
                 reveal()
                 store.askForSessionID(in: section)
             }
-            .help("Open a running Claude background session as a lane, from its id")
+            .help("Open a Claude session as a lane, from its id: attach it while it runs, resume it once it has ended")
         }
     }
 }

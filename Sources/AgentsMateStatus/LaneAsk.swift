@@ -292,21 +292,27 @@ public enum LaneAsk {
     /// its own Mac, for a session no app shows. Nil when the answer lacks a
     /// valid session id, folder or host, so nothing unchecked reaches a shell.
     public static func resumeCommand(for answer: Answer, isLocal: Bool) -> String? {
-        guard let session = answer.sessionID, isValidSessionID(session) else { return nil }
+        resumeCommand(agent: answer.agent, session: answer.sessionID, folder: answer.folder, host: answer.host, isLocal: isLocal)
+    }
+
+    /// The same for any session whose agent, conversation id, folder and Mac are known.
+    public static func resumeCommand(agent: String, session: String?, folder: String?, host: String,
+                                     isLocal: Bool) -> String? {
+        guard let session, isValidSessionID(session) else { return nil }
         let resume: String
-        switch answer.agent {
-        case "claude": resume = "claude --resume " + ShellWords.quote(session)
-        case "codex": resume = "codex resume " + ShellWords.quote(session)
+        switch agent {
+        case "claude": resume = "exec claude --resume " + ShellWords.quote(session)
+        case "codex": resume = "exec codex resume " + ShellWords.quote(session)
         default: return nil
         }
         var line = resume
-        if let folder = answer.folder {
+        if let folder {
             guard folder.hasPrefix("/"), !folder.contains(where: \.isNewline), !folder.contains("\0") else { return nil }
             line = "cd " + ShellWords.quote(folder) + " && " + resume
         }
-        let shell = "/bin/zsh -lc " + ShellWords.quote("exec " + line)
+        let shell = "/bin/zsh -lc " + ShellWords.quote(line)
         if isLocal { return "exec " + shell }
-        guard AgentSessionStop.isValidHost(answer.host) else { return nil }
-        return "exec /usr/bin/ssh -t -- " + ShellWords.quote(answer.host) + " " + ShellWords.quote(shell)
+        guard AgentSessionStop.isValidHost(host) else { return nil }
+        return "exec /usr/bin/ssh -t -- " + ShellWords.quote(host) + " " + ShellWords.quote(shell)
     }
 }

@@ -4547,6 +4547,8 @@ public final class AgentLaneStore: ObservableObject {
     /// What `claude agents --json --all` printed, for a test; the real one runs when nil. Release builds read it too,
     /// so it is declared in every configuration and simply stays nil outside tests.
     var claudeListForTests: (@Sendable (String) -> Data?)?
+    /// Where Claude keeps its conversations' transcripts, for Open Session by ID; a test points it elsewhere.
+    var claudeProjectsFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
     /// Rows whose open is waiting for the agent's own list.
     var claudeOpensPending: Set<AgentLane.ID> = []
 

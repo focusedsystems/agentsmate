@@ -113,7 +113,7 @@ struct LaneMenuSheets: ViewModifier {
                     case .invalid: failure = "“\(text)” is not a session id."
                     case .noBackend: failure = "This app has no Claude background agent to attach it with."
                     case .notFound(let id):
-                        failure = "No running Claude background session has the id \(id). "
+                        failure = "No Claude session or conversation has the id \(id). "
                             + "Check claude agents, or try again in a moment if it has just started."
                     }
                     // After this alert has gone, so the next one is shown.
@@ -121,7 +121,7 @@ struct LaneMenuSheets: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Paste the short id `claude --bg` printed, or the conversation's session id.")
+                Text("Paste the short id `claude --bg` printed, or the conversation's session id. A session that has ended is resumed.")
             }
             .alert("Can't Open the Session", isPresented: Binding(get: { presentation.sessionIDFailure != nil },
                                                                  set: { if !$0 { presentation.sessionIDFailure = nil } })) {

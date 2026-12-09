@@ -69,7 +69,11 @@ extension BoardModel {
     /// conversation in Terminal on the Mac it belongs to.
     func open(_ answer: LaneAsk.Answer) {
         if let card = LaneAsk.card(for: answer, in: cards) {
-            open(card)
+            if card.app == nil, terminalOpening(card).line == nil, LaneAsk.resumeCommand(for: answer, isLocal: isLocal(answer.host)) != nil {
+                openInTerminal(answer)
+            } else {
+                open(card)
+            }
             return
         }
         if let app = answer.app, answer.laneID != nil,

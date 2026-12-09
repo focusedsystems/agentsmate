@@ -147,7 +147,7 @@ final class BoardModel: ObservableObject {
     /// opens in Terminal instead.
     func open(_ card: AgentBoard.Card) {
         guard let app = card.app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) else {
-            if attachCommand(card) != nil { openInTerminal(card) } else { NSSound.beep() }
+            openInTerminal(card)
             return
         }
         request(.show, for: card, app: app)
@@ -172,9 +172,40 @@ final class BoardModel: ObservableObject {
         return "exec /usr/bin/ssh -t -- " + ShellWords.quote(card.host) + " " + ShellWords.quote(remote)
     }
 
-    /// Attach the session in a new Terminal window.
+    /// The shell line that resumes the card's conversation in its folder, on its own Mac. Nil without a
+    /// valid conversation id and folder.
+    func resumeCommand(_ card: AgentBoard.Card) -> String? {
+        guard let agent = card.agent, let folder = card.folder else { return nil }
+        let conversation = card.conversationID ?? card.sessionID.flatMap { ClaudeConversation.isValidID($0) ? $0 : nil }
+        return LaneAsk.resumeCommand(agent: agent, session: conversation, folder: folder, host: card.host,
+                                     isLocal: isLocal(card.host))
+    }
+
+    /// What opening the card in Terminal does. A tmux session outlives its row, so it is attached whatever its
+    /// state; any other session is attached only while it runs, and resumed once it has ended.
+    func terminalOpening(_ card: AgentBoard.Card) -> (opening: SessionOpening, line: String?) {
+        let attach = attachCommand(card)
+        let resume = resumeCommand(card)
+        let opening = SessionOpening.decide(isRunning: card.isRunning || card.backend == "tmux",
+                                            canAttach: attach != nil, canResume: resume != nil)
+        switch opening {
+        case .attach: return (opening, attach)
+        case .resume: return (opening, resume)
+        case .unavailable: return (opening, nil)
+        }
+    }
+
+    /// Attach the session in a new Terminal window, or resume its conversation when it has ended. When neither
+    /// can be done, say so rather than open a window that closes at once.
     func openInTerminal(_ card: AgentBoard.Card) {
-        guard let line = attachCommand(card) else { NSSound.beep(); return }
+        guard let line = terminalOpening(card).line else {
+            NSSound.beep()
+            let alert = NSAlert()
+            alert.messageText = "Can't Open “\(card.title)”"
+            alert.informativeText = "The session has ended and its conversation id or folder is not known, so it cannot be resumed."
+            alert.runModal()
+            return
+        }
         runInTerminal(line, title: card.title)
     }
 
