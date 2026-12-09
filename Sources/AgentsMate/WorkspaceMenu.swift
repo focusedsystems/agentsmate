@@ -252,24 +252,42 @@ extension AgentLaneStore {
         return canStart ? .new : .unavailable
     }
 
-    /// Choose a workspace as the person: attach its running session, continue its stopped one, or start a new one.
+    /// Choose a workspace as the person: attach its running session, continue its stopped one, or start a new one. The row
+    /// is selected the moment it is chosen, so a click always shows something, and a start that cannot happen is told
+    /// in the window's own alert, never dropped.
     @discardableResult
     public func openWorkspace(_ entry: Configuration.WorkspaceEntry, forceNew: Bool = false) -> WorkspaceRoute {
         let route = workspaceRoute(entry, forceNew: forceNew)
+        let place = Self.normalizedHost(entry.host) ?? "this Mac"
         switch route {
         case .attach(let id), .continue(let id):
+            guard sessions[id] != nil else {
+                presentStartFailure("The session in \(entry.name) is no longer in the list, so nothing was opened.")
+                break
+            }
+            if showingHome { showingHome = false }
+            if selectedID != id { selectedID = id }
             openAction(id)
         case .unavailable:
-            break
+            presentStartFailure("Nothing is running in \(entry.name) on \(place), and a new session can't be started there from here.")
         case .new where !isThisMac(entry.host):
             // Another Mac's folder: the app's wrapper starts a session there; failing that, copy a row the way
-            // Duplicate does, which starts the copy on that row's host.
+            // Duplicate does, which starts the copy on that row's host. Either tells the person itself when it fails.
             if remoteWrapperBackendID(for: entry) != nil { newSessionOnHost(entry, origin: .person) }
             else if let source = remoteSource(for: entry) { duplicate(source.id, origin: .person) }
         case .new:
             let group = groups.first { $0.section == entry.section && !$0.isPinned && !$0.isDetached }
                 ?? LaneGroup(section: entry.section, lanes: [])
-            newSessionInFolder(entry.folder, in: group, origin: .person)
+            var isDirectory: ObjCBool = false
+            if !FileManager.default.fileExists(atPath: entry.folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
+                presentStartFailure("The folder for \(entry.name) is not there, so nothing was started.")
+            } else if backend(id: newSessionPlan(in: Self.canonicalFolder(entry.folder)).backendID) == nil {
+                presentStartFailure("No agent is available to start a session in \(entry.name).")
+            } else if !canAddLane(to: group) {
+                presentStartFailure("A session can't be added to this section, so nothing was started in \(entry.name).")
+            } else {
+                newSessionInFolder(entry.folder, in: group, origin: .person)
+            }
         }
         return route
     }

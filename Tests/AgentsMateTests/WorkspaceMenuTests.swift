@@ -238,6 +238,79 @@ final class WorkspaceMenuTests: XCTestCase {
         store.detachAll()
     }
 
+
+    // MARK: Clicking a row
+    private func click(_ menu: NSMenu, _ title: String, option: Bool = false) {
+        guard let index = menu.items.firstIndex(where: { ($0.representedObject as? WorkspaceEntryBox)?.entry.name == title && !$0.isAlternate }) else {
+            return XCTFail("no row \(title) in \(menu.items.map(\.title))")
+        }
+        let item = option ? menu.items[index + 1] : menu.items[index]
+        _ = (item.target as? NSObject)?.perform(item.action!, with: item)
+    }
+
+    func testClickingAStoppedRowOpensItAndSelectsIt() {
+        let hive = folder("Hive")
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
+        addLane(store, "one", in: hive)
+        let menu = menu(store)
+        click(menu, "Hive")
+        XCTAssertEqual(store.selectedID, "one")
+        XCTAssertEqual(starts, ["one"])
+        store.detachAll()
+    }
+
+    func testClickingARunningRowSelectsItsLane() {
+        let hive = folder("Hive")
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
+        addLane(store, "old", in: hive); addLane(store, "new", in: hive)
+        run(store, "new")
+        click(menu(store), "Hive")
+        XCTAssertEqual(store.selectedID, "new")
+        store.detachAll()
+    }
+
+    func testClickingAWorkspaceWithNoRowStartsASessionAndSelectsIt() {
+        let hive = folder("Hive")
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
+        click(menu(store), "Hive")
+        let made = store.workspaceLanes(in: hive)
+        XCTAssertEqual(made.count, 1)
+        XCTAssertEqual(store.selectedID, made.first?.id)
+        store.detachAll()
+    }
+
+    func testOptionClickAlwaysStartsANewSession() {
+        let hive = folder("Hive")
+        let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
+        addLane(store, "live", in: hive); run(store, "live")
+        click(menu(store), "Hive", option: true)
+        XCTAssertEqual(store.workspaceLanes(in: hive).count, 2)
+        XCTAssertNotEqual(store.selectedID, "live")
+        store.detachAll()
+    }
+
+    func testClickingAMissingFolderSaysWhyInsteadOfDoingNothing() {
+        let gone = root.appendingPathComponent("Gone", isDirectory: true)
+        let store = makeStore(workspaces: { [gone] in [.init(id: "Gone", name: "Gone", folder: gone, section: nil)] })
+        var told: [String] = []
+        store.presentStartFailure = { told.append($0) }
+        click(menu(store), "Gone")
+        XCTAssertEqual(told.count, 1, "a start that cannot happen is told, never silent")
+        XCTAssertTrue(store.lanes.isEmpty)
+        store.detachAll()
+    }
+
+    func testClickingAnUnreachableHostSaysWhy() {
+        let hive = folder("Hive")
+        var far = entry("Hive", nil, folder: hive); far.host = "hub"
+        let store = makeStore(workspaces: { [far] in [far] })
+        var told: [String] = []
+        store.presentStartFailure = { told.append($0) }
+        click(menu(store), "Hive")
+        XCTAssertEqual(told.count, 1)
+        store.detachAll()
+    }
+
     // MARK: The palette
 
     func testThePaletteFiltersByNameAndSectionIgnoringCase() {
