@@ -102,4 +102,29 @@ final class OpenSessionByIDTests: XCTestCase {
         XCTAssertEqual(store.openSession(id: unknown, in: nil), .notFound(unknown))
         XCTAssertTrue(store.lanes.isEmpty)
     }
+
+    func testARowWithNoSessionIDResumesItsConversationOrSaysWhy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work = dir.appendingPathComponent("Amazon")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let store = store(cache: try list(dir))
+        var alerts: [String] = []
+        store.presentStartFailure = { alerts.append($0) }
+        var launches: [TerminalLaunch?] = []
+        store.sessionStartProbeForTests = { _, launch in launches.append(launch) }
+        var lane = AgentLane(id: "row", title: "Amazon", directory: work, backendID: "claude-bg", isClosable: true, section: nil)
+        lane.agentConversationID = "f0de2c3d-f9b1-4c17-a003-d050ab484282"
+        _ = store.add(lane, focus: false, open: false, origin: .person)
+        store.resumeConversationOrReport("row")
+        XCTAssertTrue(alerts.isEmpty, "\(alerts)")
+        XCTAssertTrue(launches.compactMap { $0 }.contains { $0.arguments.joined(separator: " ").contains("--resume") })
+        // A row with no conversation id says so rather than doing nothing.
+        let bare = AgentLane(id: "bare", title: "Bare", directory: work, backendID: "claude-bg", isClosable: true, section: nil)
+        _ = store.add(bare, focus: false, open: false, origin: .person)
+        store.resumeConversationOrReport("bare")
+        XCTAssertEqual(alerts.count, 1)
+        store.resumeConversationOrReport("missing")
+        XCTAssertEqual(alerts.count, 2)
+        store.detachAll()
+    }
 }
