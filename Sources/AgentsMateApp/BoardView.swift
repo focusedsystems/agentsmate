@@ -213,7 +213,7 @@ struct CardMenu: View {
             Button("Open in \(AppInfo.name(card.app))") { model.open(card) }
         }
         Button("Open in Terminal") { model.openInTerminal(card) }
-            .disabled(model.attachCommand(card) == nil)
+            .disabled(model.terminalOpening(card).line == nil)
         Button("Close (Keep Running)") { model.close(card) }
             .disabled(!model.canClose(card))
         Divider()

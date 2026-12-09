@@ -4547,6 +4547,8 @@ public final class AgentLaneStore: ObservableObject {
     /// What `claude agents --json --all` printed, for a test; the real one runs when nil. Release builds read it too,
     /// so it is declared in every configuration and simply stays nil outside tests.
     var claudeListForTests: (@Sendable (String) -> Data?)?
+    /// Where Claude keeps its conversations' transcripts, for Open Session by ID; a test points it elsewhere.
+    var claudeProjectsFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
     /// Rows whose open is waiting for the agent's own list.
     var claudeOpensPending: Set<AgentLane.ID> = []
 
@@ -5494,14 +5496,59 @@ public final class AgentLaneStore: ObservableObject {
     /// list's opinion, for a caller that has just asked the agent itself.
     public func resumeBackground(_ id: AgentLane.ID, stoppingBackground: Bool, forced: Bool = false) {
         guard canResumeBackground(id), let session = sessions[id], let backend = claudeBackend(for: session),
-              let short = claudeRowID(session) else { return }
-        if !stoppingBackground, !forced, isBackgroundLive(id) { return }
+              let short = claudeRowID(session) else {
+            resumeConversationOrReport(id)
+            return
+        }
+        if !stoppingBackground, !forced, isBackgroundLive(id) {
+            // Running after all: attach it rather than do nothing.
+            open(id, origin: .person)
+            return
+        }
         let launch = backend.resumeLaunch(for: session.lane, shortID: short, shell: AgentLaneSession.loginShell,
                                           stoppingBackground: stoppingBackground)
         session.detach()
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         // The person's own command may start a row whose pane ended; nothing automatic may.
+        session.permitsGuardedStart = true
+        open(id, origin: .person)
+        session.permitsGuardedStart = false
+        if session.isAttached, session.endedSession != nil { setEndedSession(nil, on: session) }
+    }
+
+    /// For a Claude row with no background session id to follow: continue its conversation with `claude --resume <id>` in
+    /// its folder, the conversation id being the row's own or the one its session id names, and the folder the row's or the
+    /// one the transcript records. When that cannot be done, say so: an open never returns without a pane or an alert.
+    func resumeConversationOrReport(_ id: AgentLane.ID) {
+        guard let session = sessions[id] else {
+            presentStartFailure("This row is gone, so nothing was opened.")
+            return
+        }
+        let lane = session.lane
+        let conversation = [lane.agentConversationID, lane.agentSessionID]
+            .compactMap { $0 }.first { ClaudeConversation.isValidID($0) }
+        guard lane.host == nil, SessionIdentity.agentName(of: session.backend) == "claude" else {
+            presentStartFailure("“\(lane.title)” cannot be resumed here: it does not run Claude on this Mac.")
+            return
+        }
+        guard let conversation, let backend = claudeBackend(for: session) else {
+            presentStartFailure("“\(lane.title)” has no conversation id to resume, so nothing was opened.")
+            return
+        }
+        guard let folder = lane.directory?.path ?? ClaudeConversation.folder(forSession: conversation, projects: claudeProjectsFolder) else {
+            presentStartFailure("“\(lane.title)” has no folder to resume its conversation in, so nothing was opened.")
+            return
+        }
+        let choice = ResumableSession(id: conversation.lowercased(), shortID: nil, name: lane.title, directory: folder,
+                                      isRunning: false, startedAt: nil)
+        var resumed = lane
+        resumed.directory = URL(fileURLWithPath: folder, isDirectory: true)
+        let launch = Self.resumeLaunch(for: choice, lane: resumed, host: nil, backend: backend,
+                                       config: configuration.hostSessions ?? HostSessionsConfiguration())
+        session.detach()
+        session.resumeOnStart = false
+        session.attachOnlyLaunch = launch
         session.permitsGuardedStart = true
         open(id, origin: .person)
         session.permitsGuardedStart = false
@@ -5523,8 +5570,12 @@ public final class AgentLaneStore: ObservableObject {
     /// The one open for a Claude row: attach if a worker runs, else continue the conversation in the background by the same
     /// exact id. `restart` ends the pane first, as Reattach does. Asks the agent off the main actor, once at a time.
     private func openClaudeRow(_ id: AgentLane.ID, focus: Bool, restart: Bool) {
-        guard let session = sessions[id], let backend = claudeBackend(for: session), let short = claudeRowID(session),
-              !claudeOpensPending.contains(id) else { return }
+        // An open already waiting on the agent's list will show the row or an alert itself.
+        if claudeOpensPending.contains(id) { return }
+        guard let session = sessions[id], let backend = claudeBackend(for: session), let short = claudeRowID(session) else {
+            resumeConversationOrReport(id)
+            return
+        }
         claudeOpensPending.insert(id)
         let object = ObjectIdentifier(session), claude = claudeCommand(for: session), cached = backend.liveness(of: short)
         let fetch = claudeListForTests

@@ -15,6 +15,15 @@ final class OpenSessionByIDTests: XCTestCase {
         return url
     }
 
+    private func transcript(for id: String, in folder: String?) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("projects-\(UUID().uuidString)")
+        let dir = root.appendingPathComponent("-p")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cwd = folder.map { "{\"cwd\":\"\($0)\"}\n" } ?? "{}\n"
+        try cwd.write(to: dir.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+        return root
+    }
+
     private func store(cache: URL) -> AgentLaneStore {
         var backend = ClaudeBackgroundLaneBackend(id: "claude-bg", displayName: "Claude (Background)")
         backend.agentsListCache = cache
@@ -61,5 +70,61 @@ final class OpenSessionByIDTests: XCTestCase {
         XCTAssertEqual(store.openSession(id: "zz99", in: nil), .notFound("zz99"))
         XCTAssertEqual(store.openSession(id: "???", in: nil), .invalid)
         XCTAssertTrue(store.lanes.isEmpty)
+    }
+
+    func testAnEndedSessionIsResumedInItsFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work = dir.appendingPathComponent("Amazon")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let ended = "f0de2c3d-f9b1-4c17-a003-d050ab484282"
+        let store = store(cache: try list(dir))
+        store.claudeProjectsFolder = try transcript(for: ended, in: work.path)
+        var launches: [TerminalLaunch?] = []
+        store.sessionStartProbeForTests = { _, launch in launches.append(launch) }
+        guard case .opened(let id) = store.openSession(id: ended, in: "Work") else { return XCTFail("the ended session should resume") }
+        let lane = try XCTUnwrap(store.lanes.first { $0.id == id })
+        XCTAssertEqual(lane.title, "Amazon")
+        XCTAssertEqual(lane.section, "Work")
+        XCTAssertEqual(lane.path, work.path)
+        XCTAssertTrue(lane.startsNewSession)
+        let launch = try XCTUnwrap(launches.compactMap { $0 }.first)
+        XCTAssertTrue(launch.arguments.joined(separator: " ").contains("--resume"))
+        XCTAssertTrue(launch.arguments.joined(separator: " ").contains(ended))
+        store.detachAll()
+    }
+
+    func testAConversationWithNoTranscriptIsStillNotFound() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = store(cache: try list(dir))
+        store.claudeProjectsFolder = try transcript(for: "11111111-2222-3333-4444-555555555555", in: "/tmp")
+        let unknown = "f0de2c3d-f9b1-4c17-a003-d050ab484282"
+        XCTAssertEqual(store.openSession(id: unknown, in: nil), .notFound(unknown))
+        XCTAssertTrue(store.lanes.isEmpty)
+    }
+
+    func testARowWithNoSessionIDResumesItsConversationOrSaysWhy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work = dir.appendingPathComponent("Amazon")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let store = store(cache: try list(dir))
+        var alerts: [String] = []
+        store.presentStartFailure = { alerts.append($0) }
+        var launches: [TerminalLaunch?] = []
+        store.sessionStartProbeForTests = { _, launch in launches.append(launch) }
+        var lane = AgentLane(id: "row", title: "Amazon", directory: work, backendID: "claude-bg", isClosable: true, section: nil)
+        lane.agentConversationID = "f0de2c3d-f9b1-4c17-a003-d050ab484282"
+        _ = store.add(lane, focus: false, open: false, origin: .person)
+        store.resumeConversationOrReport("row")
+        XCTAssertTrue(alerts.isEmpty, "\(alerts)")
+        XCTAssertTrue(launches.compactMap { $0 }.contains { $0.arguments.joined(separator: " ").contains("--resume") })
+        // A row with no conversation id says so rather than doing nothing.
+        let bare = AgentLane(id: "bare", title: "Bare", directory: work, backendID: "claude-bg", isClosable: true, section: nil)
+        _ = store.add(bare, focus: false, open: false, origin: .person)
+        store.resumeConversationOrReport("bare")
+        XCTAssertEqual(alerts.count, 1)
+        store.resumeConversationOrReport("missing")
+        XCTAssertEqual(alerts.count, 2)
+        store.detachAll()
     }
 }
