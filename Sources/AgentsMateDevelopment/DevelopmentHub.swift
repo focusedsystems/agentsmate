@@ -57,10 +57,11 @@ public enum AzureOrigin {
 
 /// The Development and Projects views over every repo of every app. It reads the
 /// union of the app registries, hands it to DevMate as one registry of its own,
-/// and keeps a model per host that has repos.
+/// and keeps one Development model over every host that has repos, whose lists
+/// mix the hosts with a chip for each, and a Projects model per host.
 @MainActor
 public final class DevelopmentHub: ObservableObject {
-    public let development: [DevelopmentHost: DevelopmentModel]
+    public let development: DevelopmentModel?
     public let projects: [DevelopmentHost: ProjectsModel]
     private let source: RegistryRepoSource
     private let outputDirectory: URL
@@ -72,7 +73,8 @@ public final class DevelopmentHub: ObservableObject {
     /// A link into any other falls back to the plain search.
     private(set) var azureOrganizations: Set<String> = []
 
-    public var hosts: [DevelopmentHost] { DevelopmentHost.allCases.filter { development[$0] != nil } }
+    /// The hosts with repos, for Projects' host switch.
+    public var hosts: [DevelopmentHost] { DevelopmentHost.allCases.filter { projects[$0] != nil } }
 
     public init(registryDirectory: URL = RegistryRepoSource.defaultDirectory,
                 outputDirectory: URL = RepoUnion.defaultOutputDirectory) {
@@ -85,16 +87,14 @@ public final class DevelopmentHub: ObservableObject {
         let protected = Set(catalog.settings.protectedBranches ?? ["main", "master"])
         let cache = DiskCache(namespace: RepoUnion.bundleID)
 
-        var development: [DevelopmentHost: DevelopmentModel] = [:]
+        var providers: [any DevelopmentProvider] = []
         var projects: [DevelopmentHost: ProjectsModel] = [:]
         let hosted = catalog.repos.filter { $0.kind == .repo && $0.remote != nil }
 
         let github = hosted.filter { $0.provider == .github }
         if !github.isEmpty {
             let owner = Self.mainOwner(github)
-            development[.github] = DevelopmentModel(
-                provider: GitHubDevelopmentProvider(defaultOwner: owner), source: source, protectedBranches: protected,
-                cache: cache, defaults: Self.defaults("github"))
+            providers.append(GitHubDevelopmentProvider(defaultOwner: owner))
             let containers = github.filter(\.surfaces.projects).compactMap { repo -> String? in
                 let parts = (repo.remote ?? "").split(separator: "/")
                 return parts.count == 2 && String(parts[0]) == owner ? String(parts[1]) : nil
@@ -109,10 +109,7 @@ public final class DevelopmentHub: ObservableObject {
         var azureOrganization: String?
         if !azure.isEmpty, let organization = AzureOrigin.mostCommon(azure.prefix(8).compactMap { Self.origin(of: $0.path) }) {
             azureOrganization = organization
-            development[.azure] = DevelopmentModel(
-                provider: AzureDevelopmentProvider(organization: organization), source: source,
-                protectedBranches: protected, cache: DiskCache(namespace: RepoUnion.bundleID + ".azure"),
-                defaults: Self.defaults("azure"))
+            providers.append(AzureDevelopmentProvider(organization: organization))
             projects[.azure] = ProjectsModel(
                 provider: AzureProjectsProvider(organization: organization,
                                                 projects: AzureProjectsProvider.containers(in: catalog)),
@@ -121,9 +118,25 @@ public final class DevelopmentHub: ObservableObject {
                                                      cache: DiskCache(namespace: RepoUnion.bundleID + ".azure")),
                 defaults: Self.defaults("azure"))
         }
-        self.development = development
+        let known: Set<String> = azureOrganization.map { [Self.organizationKey($0)] } ?? []
+        azureOrganizations = known
         self.projects = projects
-        azureOrganizations = azureOrganization.map { [Self.organizationKey($0)] } ?? []
+        if providers.isEmpty {
+            development = nil
+        } else {
+            // A link clicked in a description opens in DevMate's lightbox when
+            // it names a pull request, run or commit on a host this app reads.
+            let slots = DevelopmentSlots(itemAddress: { web in
+                for kind in [AgentsMateLink.Kind.pull, .pipeline, .commit] {
+                    if let address = Self.address(of: web, kind: kind, knownOrganizations: known) {
+                        return (address, address.organization == nil ? .github : .azureDevOps)
+                    }
+                }
+                return nil
+            })
+            development = DevelopmentModel(providers: providers, source: source, protectedBranches: protected,
+                                           cache: cache, slots: slots, defaults: Self.defaults("github"))
+        }
     }
 
     private static func defaults(_ host: String) -> UserDefaults {
@@ -158,12 +171,6 @@ public final class DevelopmentHub: ObservableObject {
         return best
     }
 
-    /// The model whose views `tab` shows for `host`; Repos lists every repo, so
-    /// any model serves it.
-    func model(for host: DevelopmentHost) -> DevelopmentModel? {
-        development[host] ?? hosts.first.flatMap { development[$0] }
-    }
-
     /// Reads the app registries again and rewrites the union only if it
     /// changed, so DevMate's lists see a new repo without a restart.
     public func reloadUnion() {
@@ -176,8 +183,8 @@ public final class DevelopmentHub: ObservableObject {
         if currentTab == .projects {
             projects[currentHost]?.refreshIfOlder(than: 0)
         } else {
-            model(for: currentHost)?.retryLinkIfFailed()
-            model(for: currentHost)?.refreshIfOlder(than: 0)
+            development?.retryLinkIfFailed()
+            development?.refreshIfOlder(than: 0)
         }
     }
 
@@ -187,13 +194,14 @@ public final class DevelopmentHub: ObservableObject {
     /// list.
     public func focus(_ kind: AgentsMateLink.Kind, on web: URL, defaults: UserDefaults = .standard) -> DevelopmentHost {
         let host: DevelopmentHost = web.host?.lowercased() == "github.com" ? .github : .azure
-        guard let model = development[host] else { return hosts.first ?? host }
+        guard let model = development, model.hosts.contains(host.kind) else { return hosts.first ?? host }
         defaults.set(host.rawValue, forKey: "developmentHost")
         if let address = Self.address(of: web, kind: kind, knownOrganizations: azureOrganizations) {
-            model.openLink(address)
+            model.openLink(address, host: host.kind)
         } else {
             model.clearSelection()
             model.repoFilter = nil
+            model.hostFilter = nil
             model.search = AgentsMateLink.identifier(of: web).map { kind == .pull ? "#" + $0 : $0 } ?? ""
         }
         return host

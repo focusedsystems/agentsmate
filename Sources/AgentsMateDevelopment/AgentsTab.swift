@@ -3,7 +3,9 @@ import DevMateUI
 
 /// The window's views, in the order of the toolbar control and ⌘1 to ⌘6.
 public enum AgentsTab: String, CaseIterable, Identifiable, Sendable {
-    case agents, pulls, pipelines, commits, repos, projects
+    /// Agents, then the Development views in the order every app shows them,
+    /// then Projects.
+    case agents, repos, pulls, commits, pipelines, skills, projects
 
     public var id: String { rawValue }
 
@@ -14,6 +16,7 @@ public enum AgentsTab: String, CaseIterable, Identifiable, Sendable {
         case .pipelines: "Pipelines"
         case .commits: "Commits"
         case .repos: "Repos"
+        case .skills: "Skills"
         case .projects: "Projects"
         }
     }
@@ -41,6 +44,7 @@ public enum AgentsTab: String, CaseIterable, Identifiable, Sendable {
         case .pipelines: .pipelines
         case .commits: .commits
         case .repos: .repos
+        case .skills: .skills
         case .agents, .projects: nil
         }
     }
