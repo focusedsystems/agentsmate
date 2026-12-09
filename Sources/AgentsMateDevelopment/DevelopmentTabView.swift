@@ -4,8 +4,7 @@ import SwiftUI
 
 /// One of the DevMate views over every app's repos. Repos, Pulls, Commits,
 /// Pipelines and Skills are one DevMate model over every host, whose lists mix
-/// the hosts with a chip for each, as in every other app. Projects keeps a
-/// GitHub or Azure DevOps switch in its own header row while both have repos.
+/// the hosts with a chip for each, as in every other app, and so is Projects.
 public struct DevelopmentTabView: View {
     @ObservedObject var hub: DevelopmentHub
     let tab: AgentsTab
@@ -22,24 +21,7 @@ public struct DevelopmentTabView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if hub.hosts.count > 1, tab == .projects {
-                HStack {
-                    Picker("Host", selection: Binding(get: { host }, set: { hostRaw = $0.rawValue })) {
-                        ForEach(hub.hosts) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .help("Which host's projects to list")
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                Divider()
-            }
-            content
-        }
+        content
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -62,8 +44,8 @@ public struct DevelopmentTabView: View {
     @ViewBuilder
     private var content: some View {
         if tab == .projects {
-            if let model = hub.projects[host] {
-                ProjectsView(model: model).id(host)
+            if let model = hub.projects {
+                ProjectsView(model: model)
             } else {
                 empty
             }
@@ -79,5 +61,13 @@ public struct DevelopmentTabView: View {
     private var empty: some View {
         ContentUnavailableView("No Repositories", systemImage: "tray",
                                description: Text("No app lists a repository on this host yet."))
+    }
+}
+
+public extension View {
+    /// Puts the Development and Projects lightboxes over this view, which
+    /// should be the window's root, so they cover the whole window.
+    func developmentLightboxes(_ hub: DevelopmentHub) -> some View {
+        devMateLightboxes(development: hub.development, projects: hub.projects)
     }
 }

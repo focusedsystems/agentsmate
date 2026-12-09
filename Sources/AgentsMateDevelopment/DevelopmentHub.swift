@@ -57,12 +57,12 @@ public enum AzureOrigin {
 
 /// The Development and Projects views over every repo of every app. It reads the
 /// union of the app registries, hands it to DevMate as one registry of its own,
-/// and keeps one Development model over every host that has repos, whose lists
-/// mix the hosts with a chip for each, and a Projects model per host.
+/// and keeps one Development model and one Projects model over every host that
+/// has repos, whose lists mix the hosts with a chip for each.
 @MainActor
 public final class DevelopmentHub: ObservableObject {
     public let development: DevelopmentModel?
-    public let projects: [DevelopmentHost: ProjectsModel]
+    public let projects: ProjectsModel?
     private let source: RegistryRepoSource
     private let outputDirectory: URL
     private let registryDirectory: URL
@@ -73,8 +73,10 @@ public final class DevelopmentHub: ObservableObject {
     /// A link into any other falls back to the plain search.
     private(set) var azureOrganizations: Set<String> = []
 
-    /// The hosts with repos, for Projects' host switch.
-    public var hosts: [DevelopmentHost] { DevelopmentHost.allCases.filter { projects[$0] != nil } }
+    /// The hosts with repos.
+    public var hosts: [DevelopmentHost] {
+        DevelopmentHost.allCases.filter { development?.hosts.contains($0.kind) == true }
+    }
 
     public init(registryDirectory: URL = RegistryRepoSource.defaultDirectory,
                 outputDirectory: URL = RepoUnion.defaultOutputDirectory) {
@@ -88,7 +90,7 @@ public final class DevelopmentHub: ObservableObject {
         let cache = DiskCache(namespace: RepoUnion.bundleID)
 
         var providers: [any DevelopmentProvider] = []
-        var projects: [DevelopmentHost: ProjectsModel] = [:]
+        var projectHosts: [ProjectsHostSource] = []
         let hosted = catalog.repos.filter { $0.kind == .repo && $0.remote != nil }
 
         let github = hosted.filter { $0.provider == .github }
@@ -99,28 +101,31 @@ public final class DevelopmentHub: ObservableObject {
                 let parts = (repo.remote ?? "").split(separator: "/")
                 return parts.count == 2 && String(parts[0]) == owner ? String(parts[1]) : nil
             }
-            projects[.github] = ProjectsModel(
-                provider: GitHubProjectsProvider(gh: GitHubCLI(owner: owner)),
-                configuration: ProjectsConfiguration(containers: containers, defaultsPrefix: "projects.github.",
-                                                     cache: cache, lanePolicy: LanePromptPolicy(owner: owner)),
-                defaults: Self.defaults("github"))
+            projectHosts.append(ProjectsHostSource(name: DevelopmentHost.github.rawValue, kind: .github,
+                                                   provider: GitHubProjectsProvider(gh: GitHubCLI(owner: owner)),
+                                                   containers: containers, lanePolicy: LanePromptPolicy(owner: owner)))
         }
         let azure = hosted.filter { $0.provider == .azureDevOps }
         var azureOrganization: String?
         if !azure.isEmpty, let organization = AzureOrigin.mostCommon(azure.prefix(8).compactMap { Self.origin(of: $0.path) }) {
             azureOrganization = organization
             providers.append(AzureDevelopmentProvider(organization: organization))
-            projects[.azure] = ProjectsModel(
-                provider: AzureProjectsProvider(organization: organization,
-                                                projects: AzureProjectsProvider.containers(in: catalog)),
-                configuration: ProjectsConfiguration(containers: AzureProjectsProvider.containers(in: catalog),
-                                                     defaultsPrefix: "projects.azure.",
-                                                     cache: DiskCache(namespace: RepoUnion.bundleID + ".azure")),
-                defaults: Self.defaults("azure"))
+            let containers = AzureProjectsProvider.containers(in: catalog)
+            projectHosts.append(ProjectsHostSource(name: DevelopmentHost.azure.rawValue, kind: .azureDevOps,
+                                                   provider: AzureProjectsProvider(organization: organization,
+                                                                                   projects: containers),
+                                                   containers: containers))
         }
         let known: Set<String> = azureOrganization.map { [Self.organizationKey($0)] } ?? []
         azureOrganizations = known
-        self.projects = projects
+        // Every host's items in one Projects view, with a chip for each, as
+        // in Pulls, Commits and Pipelines.
+        projects = projectHosts.isEmpty ? nil : ProjectsModel(
+            provider: CompositeProjectsProvider(hosts: projectHosts),
+            configuration: ProjectsConfiguration(containers: projectHosts.flatMap(\.containers),
+                                                 defaultsPrefix: "projects.mixed.",
+                                                 cache: DiskCache(namespace: RepoUnion.bundleID + ".projects")),
+            defaults: Self.defaults("github"))
         if providers.isEmpty {
             development = nil
         } else {
@@ -181,7 +186,7 @@ public final class DevelopmentHub: ObservableObject {
     public func refresh() {
         reloadUnion()
         if currentTab == .projects {
-            projects[currentHost]?.refreshIfOlder(than: 0)
+            projects?.refreshIfOlder(than: 0)
         } else {
             development?.retryLinkIfFailed()
             development?.refreshIfOlder(than: 0)
