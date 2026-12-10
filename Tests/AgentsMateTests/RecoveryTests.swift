@@ -351,20 +351,23 @@ final class DetachedStoreTests: XCTestCase {
         store.sync(lanes: [AgentLane(id: "a", title: "A", directory: URL(fileURLWithPath: "/tmp/a"), backendID: "fake")])
         XCTAssertTrue(store.isDetached(row.id), "syncing the app's lanes keeps Detached rows")
 
-        // A row added for the session's folder claims it; closing the row
-        // without stopping keeps the session running and hidden.
+        // A row added for the session's folder only claims it while it is open; closing the row hides only the session
+        // the row itself attached, so a session that merely sits in the folder is listed again.
         store.add(AgentLane(id: "b", title: "B", directory: URL(fileURLWithPath: "/tmp/b"), backendID: "fake", isClosable: true),
                   open: false)
         XCTAssertTrue(store.detachedIDs.isEmpty)
         store.close("b")
-        XCTAssertTrue(store.detachedIDs.isEmpty, "a closed row's session stays hidden")
+        XCTAssertEqual(store.detachedIDs.count, 1, "a session that only sat in the closed row's folder is not hidden")
+        XCTAssertTrue(store.hiddenSessions.isEmpty)
 
         // The old option no longer makes closing stop the session.
         store.configuration.closeStopsLane = true
-        store.add(AgentLane(id: "c", title: "C", directory: URL(fileURLWithPath: "/tmp/b"), backendID: "fake", isClosable: true),
-                  open: false)
+        var own = AgentLane(id: "c", title: "Lane-B", directory: URL(fileURLWithPath: "/tmp/b"), backendID: "fake", isClosable: true)
+        own.sessionName = "lane-b"
+        store.add(own, open: false)
         store.close("c")
-        XCTAssertTrue(store.detachedIDs.isEmpty, "close never ends the session, and the session stays hidden")
+        XCTAssertEqual(store.hiddenSessions.count, 1, "close never ends the session; the row's own session is hidden")
+        XCTAssertTrue(store.detachedIDs.isEmpty, "the row's own session stays hidden")
 
         // Opening it again lists it.
         var again = AgentLane(id: "d", title: "D", backendID: "fake")
