@@ -3152,10 +3152,11 @@ public final class AgentLaneStore: ObservableObject {
         // A saved row holds the exact short id of the session it was last attached to. Where the app has no bindings
         // to say so again, that id is still exact: attached when listed running here and no other row owns it.
         if !detachedIDs.contains(session.id), session.backend is ClaudeBackgroundLaneBackend, session.lane.host == nil,
-           let saved = session.lane.agentSessionID, HostSessions.isValidAgentID(saved),
-           !resolvedOwners.contains(where: { $0.key != session.id && $0.value.host == nil && $0.value.agentID == saved }),
-           isLive(.init(host: nil, agentID: saved)) {
-            return HostSessions.launch(.claude(id: saved, host: nil), lane: session.lane, shell: AgentLaneSession.loginShell,
+           let saved = session.lane.agentSessionID, HostSessions.isValidAgentID(saved) {
+            let place = claudeSessionHost(for: session.lane)
+            guard !resolvedOwners.contains(where: { $0.key != session.id && $0.value.host == place && $0.value.agentID == saved }),
+                  isLive(.init(host: place, agentID: saved)) else { return nil }
+            return HostSessions.launch(.claude(id: saved, host: place), lane: session.lane, shell: AgentLaneSession.loginShell,
                                        config: configuration.hostSessions ?? HostSessionsConfiguration())
         }
         guard detachedIDs.contains(session.id), let own = DetachedSessions.ownSession(ofLaneID: session.id), own.host == nil,
@@ -3687,7 +3688,37 @@ public final class AgentLaneStore: ObservableObject {
                 return known.contains(host) ? host : nil
             }
         }
+        // In the shared list a null host is the hub. A Claude background lane
+        // started on the hub reaches a client with no host, and read as this
+        // Mac's own it looked for its session here, never found it, and showed
+        // as not attached or not at all. It stays this Mac's when this Mac's own
+        // sessions or ledger hold it, as a lane started here does.
+        if backend is ClaudeBackgroundLaneBackend, lane.host == nil, let hub = hosts.hub?.name, hub != hosts.selfName,
+           known.contains(hub), claudeLaneRunsOnHub(lane, backend: backend, hub: hub) {
+            return hub
+        }
         return hosts.selfName
+    }
+
+    /// Whether a host-less Claude background lane's session is the hub's rather than this Mac's: its saved session is
+    /// listed running on the hub and not here, or, with none saved or listed, only the hub's ledger names it.
+    private func claudeLaneRunsOnHub(_ lane: AgentLane, backend: any LaneBackend, hub: String) -> Bool {
+        if let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved) {
+            func running(_ records: [LaneStatus]?) -> Bool {
+                records?.contains { $0.agentID == saved && $0.state != .ended } ?? false
+            }
+            if running(localListing?.claude) || running(statusFeed?.records) { return false }
+            if running(hostListings[hub]?.claude) { return true }
+        }
+        let name = DetachedSessions.laneName(lane, backend: backend)
+        if ledger.claim(laneID: lane.id, name: name) != nil { return false }
+        return hostLedgers[hub]?.claim(laneID: lane.id, name: name) != nil
+    }
+
+    /// The Mac a host-less Claude background lane's session runs on: nil for this Mac, else the hub's name.
+    private func claudeSessionHost(for lane: AgentLane) -> String? {
+        guard let hosts = listingHosts, let found = sessionHost(for: lane), found != hosts.selfName else { return nil }
+        return found
     }
 
     /// Attach the lane launch is waiting on, once its host has answered and

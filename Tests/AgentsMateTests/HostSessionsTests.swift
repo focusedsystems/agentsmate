@@ -269,6 +269,28 @@ final class HostSessionsStoreTests: XCTestCase {
             tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "repo" }, host: "elsewhere")))
         XCTAssertNil(fixed.sessionHost(for: fixed.lanes[0]), "a backend's own host must be in the registry")
     }
+
+    func testAHostlessClaudeBackgroundLaneStartedOnTheHubRunsOnTheHub() {
+        func bgStore(saved: String) -> AgentLaneStore {
+            let backend = ClaudeBackgroundLaneBackend(name: { @Sendable _ in "repo" })
+            let defaults = UserDefaults(suiteName: "agentsmate-hosts-\(UUID().uuidString)")!
+            var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                      hostSessions: inert)
+            config.findsDetachedSessions = false
+            let store = AgentLaneStore(configuration: config, backends: [backend], statusFeed: nil, defaults: defaults)
+            var lane = AgentLane(id: "r", title: "Repo", directory: URL(fileURLWithPath: "/w/repo"), backendID: backend.id)
+            lane.agentSessionID = saved
+            store.add(lane, open: false)
+            return store
+        }
+        let hubLane = bgStore(saved: "3744482e")
+        hubLane.received(.init(claude: [LaneStatus(agent: "claude", state: .running, lane: "repo", directory: "/w/repo", sessionID: "3744482e-full", event: "claude agents", agentID: "3744482e")]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(hubLane.sessionHost(for: hubLane.lanes[0]), "hub-mac",
+                       "a shared lane with no host whose session runs on the hub is the hub's")
+        let ownLane = bgStore(saved: "aaaa1111")
+        ownLane.received(.init(claude: [LaneStatus(agent: "claude", state: .running, lane: "repo", directory: "/w/repo", sessionID: "3744482e-full", event: "claude agents", agentID: "3744482e")]), from: "hub-mac", hosts: hosts)
+        XCTAssertEqual(ownLane.sessionHost(for: ownLane.lanes[0]), "laptop", "a session the hub does not list stays here")
+    }
 }
 
 
