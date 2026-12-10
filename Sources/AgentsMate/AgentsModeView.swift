@@ -212,7 +212,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         // never changes its count, so look again once loading ends, and
         // whenever the lanes listed change.
         .onChange(of: lanesLoading) { settleFilters(newest: nil) }
-        .onChange(of: store.listedLanes.count) { settleFilters(newest: nil) }
+        .onChange(of: store.sidebarLanes.count) { settleFilters(newest: nil) }
         .onChange(of: searchText) {
             store.displayedSidebarSearch = searchText
             // Typing a search searches every lane, so the status chips go off.
@@ -220,7 +220,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         }
         .onAppear { settleFilters(newest: nil) }
         .overlay {
-            if visibleLanes.isEmpty, !store.listedLanes.isEmpty {
+            if visibleLanes.isEmpty, !store.sidebarLanes.isEmpty {
                 let query = searchText.trimmingCharacters(in: .whitespaces)
                 VStack(spacing: 6) {
                     Text(query.isEmpty ? "No Matching \(labels.listTitle)" : "Nothing matches “\(query)”")
@@ -233,7 +233,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         }
     }
 
-    private var sessions: [AgentLaneSession] { store.listedLanes.compactMap { store.sessions[$0.id] } }
+    private var sessions: [AgentLaneSession] { store.sidebarLanes.compactMap { store.sessions[$0.id] } }
 
     /// Open or close the other sessions of the selected lane; ignored, so the
     /// key goes on to the list, when it has none or is already so.
@@ -464,7 +464,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         let sectionHits = query.isEmpty ? [] : lanesInSections(matching: query, groups: store.groups,
                                                                section: store.layout.section(of:))
         let selected = store.selectedID
-        return store.listedLanes.filter { lane in
+        return store.sidebarLanes.filter { lane in
             guard let session = store.session(for: lane) else { return false }
             if !query.isEmpty, !sectionHits.contains(lane.id), !matches(session, query: query) { return false }
             var state = filterState(session, pinned: store.layout.pinned)

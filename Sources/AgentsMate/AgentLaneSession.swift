@@ -193,8 +193,14 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     @Published public private(set) var openElsewhere: OpenElsewhere?
 
     func update(openElsewhere other: OpenElsewhere?) {
-        if other != openElsewhere { openElsewhere = other }
+        guard other != openElsewhere else { return }
+        let held = openElsewhere != nil
+        openElsewhere = other
+        if held != (other != nil) { onOpenElsewhereChange?(self) }
     }
+
+    /// Another app started or stopped holding this row's session: the row leaves or rejoins the sidebar.
+    var onOpenElsewhereChange: ((AgentLaneSession) -> Void)?
 
     /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
     /// here does not count, since launch attaches every running session it can and a row left over is either one that

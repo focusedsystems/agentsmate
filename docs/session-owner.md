@@ -41,3 +41,9 @@ The notification path reads the file again just before posting, so a handoff the
 ## Checking it
 
 Each row of `displayed.json` carries `owner_app`, the answer above as this app sees it. No two apps should show themselves as the owner of the same session.
+
+## Rows another app holds
+
+A separate rule from notifying decides which app attaches a running session when several list it (`Configuration.attachPeers` and `attachPriority`). An app that leaves the session to another app does not show the row in its sidebar: no "Open in" row, no place in the status counts or the Dock badge, and no ⌘1–9 number, so the pinned rows after it move up. It stays a lane. Nothing is closed or stopped, its pin and its place in the shared list are kept, and it shows again as soon as no other app holds the session. A row whose terminal is attached in this app is always shown. All Agents still shows the row, with the app that holds it.
+
+The owner above, which only decides who notifies, never hides a row. It moves to whichever app the person last worked in, so hiding by it would take a row out of its own app after one click elsewhere, with no way to click it back.
