@@ -7,7 +7,32 @@ import SwiftUI
 ///
 /// Escape clears the field and gives up the cursor, and the clear button does
 /// the same; the owner hears about either through `onClear`.
-public struct AgentsSearchField: NSViewRepresentable {
+public struct AgentsSearchField: View {
+    private let field: SystemSearchField
+
+    /// `isFocused` follows the cursor both ways; `focusRequest` puts the cursor
+    /// in the field whenever it changes. `scope` becomes the item in the
+    /// magnifier's menu.
+    public init(text: Binding<String>, prompt: String, isFocused: Binding<Bool>? = nil, focusRequest: Int = 0,
+                fontScale: Double = 1, controlSize: NSControl.ControlSize = .regular,
+                scope: AgentsToolbarSearchScope? = nil, identifier: String? = nil,
+                onSubmit: @escaping () -> Void = {}, onClear: (() -> Void)? = nil,
+                onFocusChange: @escaping (Bool) -> Void = { _ in }, onMoveDown: (() -> Void)? = nil, onMoveUp: (() -> Void)? = nil) {
+        field = SystemSearchField(text: text, prompt: prompt, isFocused: isFocused, focusRequest: focusRequest,
+                                  fontScale: fontScale, controlSize: controlSize, scope: scope, identifier: identifier,
+                                  onSubmit: onSubmit, onClear: onClear, onFocusChange: onFocusChange,
+                                  onMoveDown: onMoveDown, onMoveUp: onMoveUp)
+    }
+
+    // SwiftUI hands its own control size to a wrapped control on some layout
+    // passes. Left at the default it disagreed with the size asked for here,
+    // so the field flipped between small and regular on every redraw.
+    public var body: some View {
+        field.controlSize(field.swiftUIControlSize)
+    }
+}
+
+struct SystemSearchField: NSViewRepresentable {
     private let text: Binding<String>
     private let prompt: String
     private let isFocused: Binding<Bool>?
@@ -22,14 +47,11 @@ public struct AgentsSearchField: NSViewRepresentable {
     private let onMoveDown: (() -> Void)?
     private let onMoveUp: (() -> Void)?
 
-    /// `isFocused` follows the cursor both ways; `focusRequest` puts the cursor
-    /// in the field whenever it changes. `scope` becomes the item in the
-    /// magnifier's menu.
-    public init(text: Binding<String>, prompt: String, isFocused: Binding<Bool>? = nil, focusRequest: Int = 0,
-                fontScale: Double = 1, controlSize: NSControl.ControlSize = .regular,
-                scope: AgentsToolbarSearchScope? = nil, identifier: String? = nil,
-                onSubmit: @escaping () -> Void = {}, onClear: (() -> Void)? = nil,
-                onFocusChange: @escaping (Bool) -> Void = { _ in }, onMoveDown: (() -> Void)? = nil, onMoveUp: (() -> Void)? = nil) {
+    init(text: Binding<String>, prompt: String, isFocused: Binding<Bool>?, focusRequest: Int,
+         fontScale: Double, controlSize: NSControl.ControlSize,
+         scope: AgentsToolbarSearchScope?, identifier: String?,
+         onSubmit: @escaping () -> Void, onClear: (() -> Void)?,
+         onFocusChange: @escaping (Bool) -> Void, onMoveDown: (() -> Void)?, onMoveUp: (() -> Void)?) {
         self.text = text
         self.prompt = prompt
         self.isFocused = isFocused
@@ -45,9 +67,19 @@ public struct AgentsSearchField: NSViewRepresentable {
         self.onMoveUp = onMoveUp
     }
 
-    public func makeCoordinator() -> Coordinator { Coordinator() }
+    var swiftUIControlSize: ControlSize {
+        switch controlSize {
+        case .mini: .mini
+        case .small: .small
+        case .large: .large
+        case .extraLarge: .extraLarge
+        default: .regular
+        }
+    }
 
-    public func makeNSView(context: Context) -> NSSearchField {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.delegate = context.coordinator
         field.target = context.coordinator
@@ -61,12 +93,13 @@ public struct AgentsSearchField: NSViewRepresentable {
         return field
     }
 
-    public func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: NSSearchField, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
         field.placeholderString = prompt
-        field.controlSize = controlSize
-        field.font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize) * fontScale)
+        if field.controlSize != controlSize { field.controlSize = controlSize }
+        let pointSize = NSFont.systemFontSize(for: controlSize) * CGFloat(fontScale)
+        if field.font?.pointSize != pointSize { field.font = .systemFont(ofSize: pointSize) }
         if let identifier { field.setAccessibilityIdentifier(identifier) }
         field.setAccessibilityLabel(prompt)
         if field.stringValue != text.wrappedValue, !coordinator.isComposing(field) {
@@ -90,8 +123,8 @@ public struct AgentsSearchField: NSViewRepresentable {
     }
 
     @MainActor
-    public final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var parent: AgentsSearchField?
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: SystemSearchField?
         var lastText = ""
         var lastFocusRequest = 0
         private weak var scopeItem: NSMenuItem?
