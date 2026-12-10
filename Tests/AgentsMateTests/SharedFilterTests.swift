@@ -105,6 +105,18 @@ final class SharedFilterStoreTests: XCTestCase {
         wait(for: [done], timeout: 10)
     }
 
+    /// The hub reads the list from its own disk, so it keeps syncing every 30 seconds while another Mac is the one in
+    /// use, and a chip turned on or off there shows on the hub within that. Another Mac asks over ssh and waits longer.
+    func testTheHubKeepsTheActiveCadenceWhileInactiveAndAnotherMacDoesNot() {
+        let (store, _) = makeStore(hub: FilterHub(), me: "hub-mac")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("lanes-\(UUID().uuidString).json")
+        let onHub = SharedLaneSync(store: store, transport: LocalSharedLaneTransport(file: file), cacheFile: nil)
+        XCTAssertEqual(onHub.inactiveInterval, SharedLaneSync.activeInterval)
+        let elsewhere = SharedLaneSync(store: store, transport: SSHSharedLaneTransport(hub: "hub-mac", appID: "example.app"),
+                                       cacheFile: nil)
+        XCTAssertEqual(elsewhere.inactiveInterval, SharedLaneSync.idleInterval)
+    }
+
     func testOneMacChangesAFilterAndTheOtherTakesIt() {
         let hub = FilterHub()
         let (desktop, desktopDefaults) = makeStore(hub: hub, me: "hub-mac")

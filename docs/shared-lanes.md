@@ -118,7 +118,7 @@ that does not know it ignores it:
 The names are `open`, `running`, `waiting`, `idle`, `unread` and `pinned`.
 Each switch is merged on its own and the latest change wins; on the same
 second the switch that is on wins. A Mac stamps a switch with the time it
-notices the change, which is at the next sync, so within 30 seconds. A Mac
+notices the change, which is at the sync that runs a second after it. A Mac
 that has not synced yet has no time for its switches, so it takes the list's
 and never replaces them. Only the switches sync: not the search text, the
 selection, Home, window size or which sections are folded. Taking a filter
@@ -242,7 +242,11 @@ A sync runs at each of these times:
 
 - at launch, after the Last Session restore
 - when the app becomes active
-- every 30 seconds while the app is active
+- every 30 seconds while the app is active, and every five minutes while it
+  is not; on the hub, which reads the list from its own disk, every 30 seconds
+  either way, so it takes a change made on another Mac while the person works
+  there
+- one second after a status chip is turned on or off
 - one second after a lane is added, closed, renamed, duplicated, moved or
   pinned, or a section changes
 
