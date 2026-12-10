@@ -932,7 +932,7 @@ public final class AgentLaneStore: ObservableObject {
     func updateBadge() {
         // From the lanes themselves, not the cached list, which may not have
         // caught up with a change that has just been made.
-        let count = listedLanes.filter { lane in
+        let count = sidebarLanes.filter { lane in
             guard let session = sessions[lane.id], session.needsAttention else { return false }
             return ownsSession(session)
         }.count
@@ -1100,6 +1100,34 @@ public final class AgentLaneStore: ObservableObject {
 
     /// The lanes the list shows: every lane but the accessory lanes.
     public var listedLanes: [AgentLane] { lanes.filter { $0.accessory == nil } }
+
+    /// The lanes the sidebar draws: the listed lanes but those another app
+    /// holds. A row whose session another app on this Mac attaches (it would
+    /// only say "Open in" that app) is left out of the sidebar, its status
+    /// counts, the ⌘1–9 keys and the Dock badge. It stays a lane: nothing is
+    /// closed or stopped, the shared list keeps it in its place, and it shows
+    /// again as soon as no other app holds it.
+    public var sidebarLanes: [AgentLane] {
+        heldElsewhereIDs.isEmpty ? listedLanes : listedLanes.filter { !heldElsewhereIDs.contains($0.id) }
+    }
+
+    /// Whether another app on this Mac holds the row's session and this app does not attach it.
+    public func isHeldElsewhere(_ id: AgentLane.ID) -> Bool { heldElsewhereIDs.contains(id) }
+
+    /// The rows another app holds, kept as each row's mark or terminal changes, so reading the list stays cheap.
+    private(set) var heldElsewhereIDs: Set<AgentLane.ID> = []
+
+    /// Note whether `session` is held by another app now; true when that changed.
+    @discardableResult
+    func noteHeldElsewhere(_ session: AgentLaneSession) -> Bool {
+        let held = session.openElsewhere != nil && !session.isAttached && sessions[session.id] === session
+        guard held != heldElsewhereIDs.contains(session.id) else { return false }
+        if held { heldElsewhereIDs.insert(session.id) } else { heldElsewhereIDs.remove(session.id) }
+        objectWillChange.send()
+        updateBadge()
+        displayedExporter?.changed()
+        return true
+    }
     /// The lanes reached from a filter-bar button, in the order given.
     public var accessoryLanes: [AgentLane] { lanes.filter { $0.accessory != nil } }
 
@@ -1115,6 +1143,7 @@ public final class AgentLaneStore: ObservableObject {
     /// A fixed lane the person reopened as another agent keeps that agent.
     public func sync(lanes appLanes: [AgentLane]) {
         syncedRowIDs = Set(appLanes.map(\.id))
+        appBackendIDs = Dictionary(appLanes.map { ($0.id, $0.backendID) }, uniquingKeysWith: { a, _ in a })
         let overrides = backendOverrides
         let fixed = appLanes.map { lane -> AgentLane in
             guard let backendID = overrides[lane.id], backends[backendID] != nil else { return lane }
@@ -1583,7 +1612,7 @@ public final class AgentLaneStore: ObservableObject {
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id],
                     sessionName: lane.sessionName, agentSessionID: lane.agentSessionID,
                     titleUpdated: nameTimes[lane.id], order: order, updated: .distantPast))
-            } else if isStyled(lane.id) || styledOverlays.contains(lane.id) {
+            } else if isStyled(lane.id) || styledOverlays.contains(lane.id) || sharedAgent(of: lane.id) != nil {
                 // A row this Mac styled and has since cleared still gets an
                 // entry, a bare one, so the clearing reaches the other Macs.
                 styledOverlays.insert(lane.id)
@@ -1593,7 +1622,7 @@ public final class AgentLaneStore: ObservableObject {
                     section: layout.assignments[lane.id].flatMap { $0.isEmpty ? nil : $0 },
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id], overlay: true,
-                    titleUpdated: nameTimes[lane.id], order: order, updated: .distantPast))
+                    titleUpdated: nameTimes[lane.id], agent: sharedAgent(of: lane.id), order: order, updated: .distantPast))
             }
         }
         return entries
@@ -1728,6 +1757,7 @@ public final class AgentLaneStore: ObservableObject {
                 applyStyle(entry, now: nil)
             }
         }
+        followSharedAgents(list, captured: captured)
         applySharedOrder(list, captured: captured)
         collapseDuplicateLanes()
         // A row the list added is looked at now, not when the next listing happens to arrive.
@@ -4652,6 +4682,68 @@ public final class AgentLaneStore: ObservableObject {
         set { defaults.set(newValue, forKey: keys.backendOverrides) }
     }
 
+    /// The backend each row the app lists itself has from the app, before any reopen.
+    private var appBackendIDs: [AgentLane.ID: String] = [:]
+
+    /// Whether this Mac reaches the lanes through a hub that is another Mac.
+    private var isClientOfHub: Bool {
+        guard let hosts = agentHosts, let hub = hosts.hub?.name else { return false }
+        return hub != hosts.selfName
+    }
+
+    /// The agent a row the app lists itself was reopened as, as this Mac
+    /// writes it into the shared list. A client writes none until it has
+    /// once taken the list's: a choice it made before the list carried
+    /// them never replaces the hub's.
+    private func sharedAgent(of id: AgentLane.ID) -> String? {
+        guard syncedRowIDs.contains(id), !detachedIDs.contains(id),
+              !isClientOfHub || defaults.bool(forKey: keys.sharedAgentsTaken) else { return nil }
+        return backendOverrides[id]
+    }
+
+    /// Run each row the app lists itself on the agent the shared list holds
+    /// for it, so every Mac runs it on the same one. A row reopened here
+    /// since the sync began keeps its new agent, which the next sync writes.
+    /// The hub's list already holds the hub's own choices, so on the hub
+    /// nothing changes unless another Mac reopened the row.
+    private func followSharedAgents(_ list: SharedLaneList, captured: [SharedLaneList.Lane]) {
+        let selfName = agentHosts?.selfName
+        var listed: [String: String] = [:]
+        for entry in list.lanes where entry.overlay == true { listed[entry.id] = entry.agent }
+        var wrote: [String: String] = [:]
+        for entry in SharedFoundIDs.localEntries(captured, selfName: selfName) where entry.overlay == true {
+            wrote[entry.id] = entry.agent
+        }
+        for lane in lanes where syncedRowIDs.contains(lane.id) && !lane.isClosable && !detachedIDs.contains(lane.id) {
+            guard wrote[lane.id] == sharedAgent(of: lane.id) else { continue }
+            let theirs = listed[lane.id]
+            guard theirs != backendOverrides[lane.id] else { continue }
+            followAgent(lane.id, theirs)
+        }
+        if isClientOfHub { defaults.set(true, forKey: keys.sharedAgentsTaken) }
+    }
+
+    /// Run the row `id` on `agent`, or on the app's own agent for nil. A row
+    /// that was running here attaches again to what its new agent already
+    /// runs, as at launch; nothing new is started for it.
+    private func followAgent(_ id: AgentLane.ID, _ agent: String?) {
+        guard let target = agent ?? appBackendIDs[id], let backend = backends[target] else { return }
+        var overrides = backendOverrides
+        overrides[id] = agent
+        backendOverrides = overrides
+        guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].backendID != target,
+              let session = sessions[id] else { return }
+        let wasRunning = session.isAttached || session.isStarted
+        clearEndedSession(session)
+        session.detach()
+        lanes[index].backendID = target
+        session.update(lane: lanes[index])
+        session.update(backend: backend)
+        rowSessionChanged(id)
+        apply(statusFeed?.records ?? [])
+        if wasRunning { launchReattachPending.insert(id) }
+    }
+
     /// Reopen a lane running another agent: the row keeps its place, name and
     /// folder, and attaches with `backendID` from now on. The session it was
     /// attached to keeps running, so its conversation can be reopened later.
@@ -4787,7 +4879,9 @@ public final class AgentLaneStore: ObservableObject {
                 self.reattachAwaiting.remove(session.id)
             }
             self.scheduleRestoreWrite()
+            self.noteHeldElsewhere(session)
         }
+        session.onOpenElsewhereChange = { [weak self] session in self?.noteHeldElsewhere(session) }
         applyIconOverride(to: session)
         if summariesEnabled { session.summary = summaries?.summary(for: id) }
         session.pullRequests = pullRequestLedger?.pullRequests(for: id) ?? []
@@ -4795,6 +4889,7 @@ public final class AgentLaneStore: ObservableObject {
             session.liveHint = LiveSnapshotSeed.hint(for: lane, backend: backend, host: liveHost(for: lane), in: snapshot)
         }
         sessions[lane.id] = session
+        noteHeldElsewhere(session)
         session.isSelected = id == selectedID || id == splitID
         session.isShown = isShowing && !isHomeShown && session.isSelected
     }
@@ -4932,6 +5027,7 @@ public final class AgentLaneStore: ObservableObject {
         var collapsed: Set<AgentLane.ID>
         var placesDetached: Bool
         var activity: [Date?]
+        var heldElsewhere: Set<AgentLane.ID>
     }
 
     private var cachedListSnapshot: (key: ListSnapshotKey, value: ListSnapshot)?
@@ -4943,7 +5039,8 @@ public final class AgentLaneStore: ObservableObject {
         let key = ListSnapshotKey(lanes: lanes, layout: layout, repositoryOrder: defaultRepositoryOrder,
                                   detached: detachedIDs, owners: detachedOwners, collapsed: collapsedSiblingRows,
                                   placesDetached: configuration.placesDetachedSessions,
-                                  activity: layout.sort == .manual ? [] : lanes.map { sessions[$0.id]?.lastActivity })
+                                  activity: layout.sort == .manual ? [] : lanes.map { sessions[$0.id]?.lastActivity },
+                                  heldElsewhere: heldElsewhereIDs)
         if let cached = cachedListSnapshot, cached.key == key { return cached.value }
         let value = buildListSnapshot()
         cachedListSnapshot = (key, value)
@@ -4957,7 +5054,9 @@ public final class AgentLaneStore: ObservableObject {
         let groups = computeGroups(ordered)
         let detached = detachedIDs
         // A found session listed under a pinned row is not pinned itself.
-        let numbered = Array((groups.first(where: \.isPinned)?.lanes ?? []).filter { !detached.contains($0.id) }.prefix(9))
+        // A row another app holds is not drawn, so it has no number and the rows after it move up.
+        let numbered = Array((groups.first(where: \.isPinned)?.lanes ?? [])
+            .filter { !detached.contains($0.id) && !heldElsewhereIDs.contains($0.id) }.prefix(9))
         return ListSnapshot(orderedLanes: ordered, groups: groups, numberedLanes: numbered,
                             shortcutNumbers: Dictionary(numbered.enumerated().map { ($1.id, $0 + 1) },
                                                         uniquingKeysWith: { first, _ in first }),
@@ -6305,6 +6404,8 @@ public struct AgentsModeKeys: Sendable {
     public var dockMaximized: String { prefix + "dockMaximized" }
     public var dockListWidth: String { prefix + "dockListWidth" }
     public var backendOverrides: String { prefix + "backendOverrides" }
+    /// Set once a client has run the app's rows on the agents the shared list holds.
+    public var sharedAgentsTaken: String { prefix + "sharedAgentsTaken" }
     /// The person's switch for one-line lane summaries.
     public var summarizeSessions: String { prefix + "summarizeSessions" }
     /// The person's switch for renaming the agent's session with its lane.

@@ -3,9 +3,10 @@ import XCTest
 import AgentsMateStatus
 @testable import AgentsMate
 
-/// A row whose session runs stays in the Open filter when its own terminal ended (it yielded to a higher-priority app)
-/// or never started (that app holds the session), and exports a running state. A session that ended drops out. The other
-/// apps are a stand-in (``AttachPeers``) and every name is made up.
+/// A row whose session runs keeps a running state when its own terminal ended (it yielded to a higher-priority app)
+/// or never started (that app holds the session). Such a row belongs to that other app, so it is left out of the sidebar
+/// and the export's rows, and stays on All Agents. A session that ended drops out. The other apps are a stand-in
+/// (``AttachPeers``) and every name is made up.
 @MainActor
 final class YieldedRowsVisibleTests: XCTestCase {
     private var cleanup: [() -> Void] = []
@@ -100,7 +101,9 @@ final class YieldedRowsVisibleTests: XCTestCase {
         XCTAssertTrue(yielded.isRunningAnywhere)
         XCTAssertTrue(yielded.isActive)
         XCTAssertTrue(admitsOpen(yielded))
-        XCTAssertEqual(exportedRow(store)?.state, .idle, "listed in the export's rows, not stopped")
+        XCTAssertNil(exportedRow(store), "another app holds it, so it is not in the sidebar or the export's rows")
+        XCTAssertFalse(store.sidebarLanes.contains { $0.id == "a" })
+        XCTAssertTrue(store.lanes.contains { $0.id == "a" }, "it stays a lane")
 
         store.refreshAttachDeferrals()
         XCTAssertEqual(store.sessions["a"]?.openElsewhere?.appName, "Area", "the next pass keeps the mark")
@@ -118,8 +121,8 @@ final class YieldedRowsVisibleTests: XCTestCase {
         XCTAssertEqual(session.openElsewhere?.appName, "Area")
         XCTAssertTrue(session.isActive)
         XCTAssertTrue(admitsOpen(session))
-        XCTAssertNotNil(exportedRow(store), "listed in the export's rows")
-        XCTAssertNotEqual(exportedRow(store)?.state, .stopped)
+        XCTAssertNil(exportedRow(store), "another app holds it, so it is not in the sidebar or the export's rows")
+        XCTAssertFalse(store.sidebarLanes.contains { $0.id == "a" })
     }
 
     func testARowWhoseSessionEndedIsNotInOpen() throws {

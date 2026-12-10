@@ -85,6 +85,8 @@ Each lane field works as follows:
 - `overlay` is true for a row the app lists itself (one its own registry
   defines, or a session found running): the entry only carries its name, icon,
   colour, pin or section, and never makes a row on another Mac.
+- `agent`, on a listed entry only, is the backend id the person reopened the
+  row as. It is left out when the row runs on the app's own agent.
 - `restore` (on the list, not a lane) is false when the list only mirrors rows
   between Macs. A tool that restarts sessions after a reboot must skip it
   whole. `SharedLaneSettings.restores` sets it, and once any copy says false
@@ -182,11 +184,21 @@ an order change is applied around it: the rows the person opened take the new
 order in the places they already held, and a listed row keeps its place. Its
 `order` is still written, so the file reads as before.
 
-The agent a Mac runs a listed row with is that Mac's own. `backendID` is
-still written on a listed entry, because readers require it, but two listed
-entries that differ only in `backendID` are the same, and a Mac that changes a
-listed row's style keeps the `backendID` the list already holds. A row the
-person opened still carries its agent as part of its content.
+`backendID` is still written on a listed entry, because readers require it,
+but two listed entries that differ only in `backendID` are the same, and a Mac
+that changes a listed row's style keeps the `backendID` the list already
+holds. A row the person opened still carries its agent as part of its content.
+
+A listed row the person reopened as another agent (Reopen As) carries that
+agent in `agent`, and every Mac runs the row on it, so the Macs never differ
+in it. A listed row with no `agent` runs on the agent the app gives it. A
+reopen on any Mac is a change of the row and reaches the others like a
+rename. The hub's own choices were already its own, so the first sync of a
+build that knows the field writes them and the hub runs every row as before.
+A client never writes a choice it made before that: until it has once taken
+the list's agents it writes none, and then it runs each listed row on the
+list's agent, or on the app's own where the list has none. A reopen made
+while a sync runs is kept and written by the next one.
 
 A lane's `updated` changes only when this Mac changed the lane: its name,
 icon, colour, section, pin, host or folder, or where it sits in the list. A lane unchanged here takes the hub's copy, so a

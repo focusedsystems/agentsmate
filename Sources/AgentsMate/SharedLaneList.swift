@@ -47,6 +47,11 @@ public struct SharedLaneList: Equatable, Sendable {
         /// defines, or a session found running) that this entry only names,
         /// pins, colours or files. It never makes a row on another Mac.
         public var overlay: Bool?
+        /// The agent the person reopened a row the app lists itself as
+        /// (a backend id), on whichever Mac they did it. Nil runs the row on
+        /// the agent the app gives it. Every Mac runs the row on this one,
+        /// so the Macs never differ in it.
+        public var agent: String?
         public var order: Int
         public var updated: Date
 
@@ -55,8 +60,10 @@ public struct SharedLaneList: Equatable, Sendable {
                     host: String? = nil, section: String? = nil, pinned: Bool? = nil,
                     icon: String? = nil, tint: String? = nil, sessionName: String? = nil,
                     agentSessionID: String? = nil, overlay: Bool? = nil, titleUpdated: Date? = nil,
+                    agent: String? = nil,
                     order: Int = 0, updated: Date = SharedLaneList.now()) {
             self.titleUpdated = titleUpdated
+            self.agent = agent
             self.icon = icon
             self.tint = tint
             self.sessionName = sessionName
@@ -77,11 +84,11 @@ public struct SharedLaneList: Equatable, Sendable {
         }
 
         /// Whether two copies say the same thing, apart from where the lane
-        /// sits in the list and when it was last changed. The agent each Mac
-        /// runs a row with is that Mac's own, for a row the person opened as
-        /// much as for one the app lists itself (`backendID` is still
+        /// sits in the list and when it was last changed. `backendID` is
+        /// the agent a row started on and never a change to it (it is still
         /// written, for readers that require it), so two copies that differ
-        /// only in it are the same and it is never a change to the row.
+        /// only in it are the same. The agent a row the app lists itself was
+        /// reopened as is ``agent``, and a change of it is a change.
         public func sameContent(as other: Lane) -> Bool {
             var a = self, b = other
             a.order = 0; b.order = 0
@@ -404,8 +411,8 @@ public struct SharedLaneList: Equatable, Sendable {
         let stamped = local.map { lane -> Lane in
             var lane = lane
             let theirs = remote.lane(lane.id)
-            // The agent a Mac runs a listed row with is its own: the entry
-            // keeps the one the list already has, so it never replaces it.
+            // A listed row's `backendID` is the one the list already has; the
+            // agent it was reopened as travels in `agent`, merged as content.
             if lane.overlay == true, let theirs, theirs.overlay == true { lane.backendID = theirs.backendID }
             // So is the agent of a row the person opened: a Mac keeps the one
             // the list holds and only a row new to the list takes its own.
@@ -714,7 +721,7 @@ extension SharedLaneList.Closed {
 extension SharedLaneList.Lane: Codable {
     private enum CodingKeys: String, CodingKey {
         case id, title, directory, backendID, command, variantFlag, variant, host, section, pinned, order, updated
-        case icon, tint, sessionName, agentSessionID, overlay, titleUpdated
+        case icon, tint, sessionName, agentSessionID, overlay, titleUpdated, agent
     }
 
     public init(from decoder: Decoder) throws {
@@ -734,6 +741,7 @@ extension SharedLaneList.Lane: Codable {
         sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
         agentSessionID = try c.decodeIfPresent(String.self, forKey: .agentSessionID)
         overlay = try c.decodeIfPresent(Bool.self, forKey: .overlay)
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
         titleUpdated = (try? c.decodeIfPresent(String.self, forKey: .titleUpdated)).flatMap { $0 }.flatMap { try? SharedLaneDate.decode($0) }
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
         updated = try c.decodeIfPresent(String.self, forKey: .updated).map(SharedLaneDate.decode) ?? .distantPast
@@ -758,6 +766,7 @@ extension SharedLaneList.Lane: Codable {
         try c.encode(sessionName, forKey: .sessionName)
         try c.encode(agentSessionID, forKey: .agentSessionID)
         try c.encode(overlay, forKey: .overlay)
+        if let agent { try c.encode(agent, forKey: .agent) }
         if let titleUpdated { try c.encode(SharedLaneDate.encode(titleUpdated), forKey: .titleUpdated) }
         try c.encode(order, forKey: .order)
         try c.encode(SharedLaneDate.encode(updated), forKey: .updated)
