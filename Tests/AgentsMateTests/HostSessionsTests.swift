@@ -113,6 +113,17 @@ final class HostSessionsTargetTests: XCTestCase {
                      "neither the tmux name nor a same-named session stands in for the bound one")
     }
 
+    func testACodexLaneIgnoresAClaudeBindingOnItsOwnHostToo() {
+        let codex = CommandLaneBackend.tmuxLane(id: "cx", displayName: "Cx", command: "cx-wrapper", statusAgent: "codex",
+                                                tmuxSessions: TmuxLaneSessions(sessionName: { @Sendable _ in "repo" }))
+        let listing = HostSessionListing(claude: [record("7724e818", name: "left by Claude")], tmux: ["repo"],
+                                         bindings: ["Marble": "7724e818"])
+        XCTAssertEqual(HostSessions.target(for: lane, backend: codex, listing: listing, config: config, remoteHost: nil),
+                       .tmux(name: "repo", host: nil), "the hub attaches its own tmux session, never the Claude one")
+        XCTAssertNil(HostSessions.target(for: lane, backend: codex, listing: .init(claude: listing.claude, bindings: listing.bindings),
+                                         config: config, remoteHost: nil), "and nothing when its tmux session is not running")
+    }
+
     func testATmuxLaneAttachesOnlyItsWholeName() {
         XCTAssertEqual(HostSessions.target(for: lane, backend: tmuxLane, listing: .init(tmux: ["repo-2", "repo"]),
                                            config: config, remoteHost: nil), .tmux(name: "repo", host: nil))
