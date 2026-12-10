@@ -43,6 +43,18 @@ enum SharedFoundIDs {
         return make(p, host: "")
     }
 
+    /// The shared id a close in the list names: a legacy found row's id is the hub's session, as a legacy entry is.
+    static func closedID(_ id: String, hub: String?) -> String {
+        guard let hub, !hub.isEmpty, let p = parts(id), p.host.isEmpty else { return id }
+        return make(p, host: hub)
+    }
+
+    /// The legacy form of a shared id that names the hub's session, or nil for any other id.
+    static func legacyID(_ id: String, hub: String) -> String? {
+        guard !hub.isEmpty, let p = parts(id), p.host == Substring(hub) else { return nil }
+        return make(p, host: "")
+    }
+
     /// The list's entries as this Mac holds them: the ids of found rows turned
     /// into this Mac's own. A legacy entry stands for the hub's session, and
     /// is skipped when an entry with the shared id exists or was closed. Only

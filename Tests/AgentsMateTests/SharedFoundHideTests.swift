@@ -196,4 +196,29 @@ final class SharedFoundHideTests: XCTestCase {
         let reopened = SharedLaneList.reconcile(local: [], base: remote, remote: remote, closing: [], now: now, reopening: [found])
         XCTAssertTrue(reopened.closed.isEmpty)
     }
+
+    func testAHideTheHubRecordedUnderTheOldIDHidesTheRowOnTheOtherMacToo() throws {
+        let hub = HideHub()
+        let legacy = "agentsmate.detached:t:tmux\u{1}\u{1}lane-two"
+        try hub.seed(SharedLaneList(lanes: [], closed: [.init(id: legacy, at: SharedLaneList.now())]))
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        sync(desktop)
+        sync(laptop)
+        XCTAssertTrue(desktop.detachedIDs.isEmpty, "the hub reads the old id as its own row, as before")
+        XCTAssertTrue(laptop.detachedIDs.isEmpty, "the other Mac reads it as the hub's session and hides the row too")
+        nothingStarted(laptop)
+
+        // Opening a row on the session again on the other Mac forgets the hide under either id.
+        var again = AgentLane(id: "saved-two", title: "Two", directory: URL(fileURLWithPath: "/w/two"), backendID: "t")
+        again.sessionName = "lane-two"
+        again.host = "hub-mac"
+        laptop.unhide(again)
+        sync(laptop)
+        XCTAssertEqual(hub.list?.closed.count, 0, "the list forgets the hide")
+        sync(desktop)
+        XCTAssertEqual(desktop.detachedIDs.count, 1, "the row is back on the hub")
+    }
 }
