@@ -158,15 +158,62 @@ final class SharedFoundHideTests: XCTestCase {
         XCTAssertTrue(laptop.hiddenSessions.isEmpty)
     }
 
-    func testHidesAlreadyKeptOnAMacAreLeftAsTheyAreAndNothingIsWrittenForThem() throws {
+    func testHidesKeptOnAMacForSessionsNotListedAreLeftAsTheyAreAndNothingIsWrittenForThem() throws {
         let hub = HideHub()
         let (desktop, defaults) = makeStore(hub: hub, me: "hub-mac")
         let hidden = ["id:aaaa1111", "key:something"]
         defaults.set(hidden, forKey: desktop.keys.hiddenSessions)
         listSession(desktop, me: "hub-mac")
         sync(desktop)
+        sync(desktop)
         XCTAssertEqual(defaults.stringArray(forKey: desktop.keys.hiddenSessions), hidden)
-        XCTAssertTrue(hub.list?.closed.isEmpty ?? true, "no migration writes old hides into the list")
+        XCTAssertTrue(hub.list?.closed.isEmpty ?? true, "a hide whose session is not listed is not written into the list")
+    }
+
+    func testAHideKeptOnlyOnTheHubIsWrittenToTheListAndHidesTheRowOnTheOtherMacToo() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: "lane-two")
+        desktop.setHiddenForTests(["key:" + session.key], times: [:])
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        XCTAssertTrue(desktop.detachedIDs.isEmpty, "hidden on the hub, as before")
+        let onLaptop = try XCTUnwrap(laptop.detachedIDs.first)
+
+        sync(desktop)
+        sync(desktop)
+        XCTAssertEqual(hub.list?.closed.map(\.id), [onLaptop], "the hub's own hide goes into the list, under the shared id")
+        sync(laptop)
+        XCTAssertTrue(laptop.detachedIDs.isEmpty, "and the other Mac hides the row too")
+        nothingStarted(desktop)
+        nothingStarted(laptop)
+    }
+
+    func testOpeningTheRowOnTheOtherMacDropsTheHubsOwnHideSoItIsNotWrittenBack() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        let session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: "lane-two")
+        desktop.setHiddenForTests(["key:" + session.key], times: [:])
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        sync(desktop)
+        sync(desktop)
+        sync(laptop)
+        XCTAssertTrue(laptop.detachedIDs.isEmpty)
+
+        var again = AgentLane(id: "saved-two", title: "Two", directory: URL(fileURLWithPath: "/w/two"), backendID: "t")
+        again.sessionName = "lane-two"
+        again.host = "hub-mac"
+        laptop.unhide(again)
+        sync(laptop)
+        XCTAssertEqual(hub.list?.closed.count, 0)
+        sync(desktop)
+        sync(desktop)
+        XCTAssertTrue(desktop.hiddenSessions.isEmpty, "the hub forgets its own hide of the session")
+        XCTAssertEqual(hub.list?.closed.count, 0, "and does not write it back")
+        XCTAssertEqual(desktop.detachedIDs.count, 1, "the row is back on the hub")
     }
 
     func testAClosedSavedLaneOrOtherIDNeverHidesAFoundRow() throws {

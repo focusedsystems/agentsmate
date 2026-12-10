@@ -87,6 +87,13 @@ Each lane field works as follows:
   colour, pin or section, and never makes a row on another Mac.
 - `agent`, on a listed entry only, is the backend id the person reopened the
   row as. It is left out when the row runs on the app's own agent.
+- `madeTitle`, on a listed entry only, is the title the lane was made with,
+  such as `Codex · Munki` for a lane started on an agent in a folder. It is
+  left out when the title is the one every Mac derives from the session name
+  or the folder. Every Mac shows it while the person has not named the row,
+  and the workspace file keeps it too, so it survives a restart. It is not a
+  name: `title` still shows over it, and it is never replaced by the folder's
+  name.
 - `restore` (on the list, not a lane) is false when the list only mirrors rows
   between Macs. A tool that restarts sessions after a reboot must skip it
   whole. `SharedLaneSettings.restores` sets it, and once any copy says false
@@ -275,14 +282,29 @@ backends decide what counts as theirs, as on the hub.
   never stops, detaches or ends a session, a row attached on a Mac stays there until
   closed, and a saved lane or a generated row is never touched. A Mac reads the
   hide from the list each time and does not save it, so it is undone by the list
-  letting go of it. The hides a Mac already kept for itself stay as they are, and
-  nothing writes them into the list. The close of a found row is remembered for 90
-  days, not the week other closes are, so a Mac that was away still hides it.
+  letting go of it. A hide a Mac kept only for itself (one from a build before hides
+  were shared, or the hide of the session a closed lane held) is written into the
+  list as a close once the Mac has read the list and finds that session listed, so
+  every Mac hides the row. A kept hide of a session that is not listed is left as it
+  is. When another Mac shows the session again and the list drops the close, the
+  Mac's own hide of it goes too, so it is not written back. The close of a found row
+  is remembered for 90 days, not the week other closes are, so a Mac that was away
+  still hides it; a close that leaves the list only because it grew old does not
+  undo a hide, and is written again.
 - Showing the session again (opening a lane on it) undoes the hide as it always did on
   that Mac, and also tells the list, which drops the close; every Mac then lists the
   row again. This works from either Mac.
 - When the hub cannot be reached, rows already listed stay and nothing new is
   added.
+- A client's own sessions are not listed on the hub. The hub asks only the hosts
+  that run lanes, the hub and `lane` hosts (`HostSessions.askedHosts`); a `client`
+  only opens apps and attaches, and is not asked what it runs. A session started
+  on a client therefore shows only on that client. Run it on the hub or a `lane`
+  host for every Mac to list it.
+- A Codex row with an ended mark (see `closesLaneWhenSessionEnds`) whose session
+  runs on another host loses the mark when that host lists the row's tmux session
+  as running. The Mac that set it cannot see that host's tmux, so the mark only
+  said its own terminal ended. The hub's own rows are judged as before.
 - The listing asks for each tmux session's folder (its active pane's current
   folder, as a Mac's own tmux listing reads it) and the host's home folder, in
   the same call. A line of the tmux section is `<name>` or `<name><TAB><folder>`,

@@ -1275,7 +1275,8 @@ public final class AgentLaneStore: ObservableObject {
                                       agentConversationID: lane.agentConversationID,
                                       selected: marksSelection && lane.id == selectedID ? true : nil,
                                       id: lane.id, host: lane.host,
-                                      command: wrapper?.command, variantFlag: wrapper?.variantFlag)
+                                      command: wrapper?.command, variantFlag: wrapper?.variantFlag,
+                                      madeTitle: Self.madeTitle(of: lane, path: sessions[lane.id]?.currentDirectory ?? lane.directory?.path))
         }
         let used = Set(lanes.compactMap(\.section))
         return LaneWorkspace(name: name, sections: layout.orderedSections(for: orderedLanes).filter { used.contains($0) || layout.sections.contains($0) },
@@ -1340,7 +1341,7 @@ public final class AgentLaneStore: ObservableObject {
         // Another row already attaches this session: it is the same lane.
         if sharesSession(with: saved, in: path) { return nil }
         var lane = AgentLane(id: saved.id ?? UUID().uuidString,
-                             title: saved.sessionName ?? (path as NSString?)?.lastPathComponent ?? "Lane",
+                             title: saved.madeTitle ?? Self.derivedTitle(sessionName: saved.sessionName, path: path),
                              directory: path.map { URL(fileURLWithPath: $0, isDirectory: true) },
                              backendID: saved.backendID, isClosable: true, section: saved.section)
         lane.variant = saved.variant
@@ -1611,7 +1612,9 @@ public final class AgentLaneStore: ObservableObject {
                     pinned: layout.pinned.contains(lane.id) ? true : nil,
                     icon: layout.icons[lane.id], tint: layout.tints[lane.id],
                     sessionName: lane.sessionName, agentSessionID: lane.agentSessionID,
-                    titleUpdated: nameTimes[lane.id], order: order, updated: .distantPast))
+                    titleUpdated: nameTimes[lane.id],
+                    madeTitle: Self.madeTitle(of: lane, path: lane.directory?.path),
+                    order: order, updated: .distantPast))
             } else if isStyled(lane.id) || styledOverlays.contains(lane.id) || sharedAgent(of: lane.id) != nil {
                 // A row this Mac styled and has since cleared still gets an
                 // entry, a bare one, so the clearing reaches the other Macs.
@@ -1714,8 +1717,10 @@ public final class AgentLaneStore: ObservableObject {
             let local = local(close.id)
             closedTimes[local] = max(closedTimes[local] ?? .distantPast, close.at)
         }
+        let wereClosedAt = sharedHiddenAt
         sharedHiddenAt = closedTimes
         if hiddenElsewhere != sharedHiddenFound {
+            forgetHidesReopenedElsewhere(sharedHiddenFound.subtracting(hiddenElsewhere), closedAt: wereClosedAt)
             sharedHiddenFound = hiddenElsewhere
             // Rows not attached here go, or come back; one attached here stays until it is closed.
             reconcileDetached()
@@ -1750,7 +1755,7 @@ public final class AgentLaneStore: ObservableObject {
                 if addSaved(LaneWorkspace.Lane(title: entry.title, directory: entry.directory, backendID: entry.backendID,
                                                section: entry.section, pinned: entry.pinned, variant: entry.variant,
                                                sessionName: entry.sessionName, agentSessionID: entry.agentSessionID,
-                                               id: entry.id, host: entry.host),
+                                               id: entry.id, host: entry.host, madeTitle: entry.madeTitle),
                             resume: known, origin: .system, scoped: false, unavailable: reason) != nil, !known {
                     unavailableEntries[entry.id] = entry
                 }
@@ -1762,6 +1767,30 @@ public final class AgentLaneStore: ObservableObject {
         collapseDuplicateLanes()
         // A row the list added is looked at now, not when the next listing happens to arrive.
         reattachOpenLanes()
+        shareLocalHides(listRead: true)
+    }
+
+    /// The title a lane gets from its session name or folder when it was not made with one of its own.
+    static func derivedTitle(sessionName: String?, path: String?) -> String {
+        sessionName ?? (path as NSString?)?.lastPathComponent ?? "Lane"
+    }
+
+    /// The title a lane was made with, written to the workspace and the shared list so it survives a restart and every
+    /// Mac shows it: nil when it is the derived one, which needs no saving.
+    static func madeTitle(of lane: AgentLane, path: String?) -> String? {
+        let path = path.map { ($0 as NSString).expandingTildeInPath }
+        return lane.title == derivedTitle(sessionName: lane.sessionName, path: path) ? nil : lane.title
+    }
+
+    /// Show the title another Mac made a row with (or the derived one, when it has none). The row is not renamed:
+    /// a name the person gave it still shows over this.
+    func takeMadeTitle(_ entry: SharedLaneList.Lane) {
+        guard let index = lanes.firstIndex(where: { $0.id == entry.id }) else { return }
+        let title = entry.madeTitle ?? Self.derivedTitle(sessionName: lanes[index].sessionName,
+                                                         path: lanes[index].directory?.path)
+        guard lanes[index].title != title else { return }
+        lanes[index].title = title
+        sessions[entry.id]?.update(lane: lanes[index])
     }
 
     /// Take the name another Mac gave a row, with the time it was given. What
@@ -1784,6 +1813,7 @@ public final class AgentLaneStore: ObservableObject {
     /// where they differ from `now` (the row as it stands, nil for none).
     private func applyStyle(_ entry: SharedLaneList.Lane, now: SharedLaneList.Lane?) {
         if entry.title != now?.title, entry.title != nil || now != nil { takeName(entry) }
+        if let now, entry.madeTitle != now.madeTitle { takeMadeTitle(entry) }
         if entry.section != now?.section, now != nil { layout.move(entry.id, to: entry.section) }
         if (entry.pinned == true) != (now?.pinned == true) { layout.setPinned(entry.id, entry.pinned == true) }
         if entry.icon != now?.icon || entry.tint != now?.tint {
@@ -2225,6 +2255,7 @@ public final class AgentLaneStore: ObservableObject {
         enterPass()
         defer { leavePass() }
         resurfaceHidden()
+        shareLocalHides()
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
         // A session found on the hub is in scope as the hub's or as this Mac's own, as its backend's rule is asked.
         let inScope = configuration.sessionScope.map { scope in
@@ -2673,6 +2704,39 @@ public final class AgentLaneStore: ObservableObject {
             again = true
         }
         return again
+    }
+
+    /// Found rows another Mac opened again: their close left the list, so this Mac's own hide of the session goes too,
+    /// or it would be written back. A close that left only because it grew old is not an opening, and stays.
+    private func forgetHidesReopenedElsewhere(_ reopened: Set<String>, closedAt: [String: Date]) {
+        guard !reopened.isEmpty, !hiddenSessions.isEmpty else { return }
+        let aging = SharedLaneList.now().addingTimeInterval(-(SharedLaneList.foundTombstoneLifetime - 24 * 60 * 60))
+        var gone = Set<String>()
+        for item in discovered where reopened.contains(DetachedSessions.laneID(item)) {
+            if let at = closedAt[DetachedSessions.laneID(item)], at < aging { continue }
+            gone.insert("key:" + item.session.key)
+            if let id = item.session.agentID { gone.insert(Self.hiddenID(host: item.session.host, id: id)) }
+        }
+        guard !gone.isEmpty else { return }
+        storeHidden(hiddenSessions.filter { !gone.contains($0) })
+    }
+
+    /// A found session hidden only on this Mac (by a build from before hides were shared, or by closing the row that
+    /// held it) is closed in the shared list as well, so every Mac hides its row. Only once the list has been read, so
+    /// a close it already holds is not written again, and never for one this Mac is reopening.
+    private func shareLocalHides(listRead: Bool = false) {
+        guard !hiddenSessions.isEmpty, let sync = sharedLanes, listRead || sync.appliedOnce else { return }
+        let selfName = agentHosts?.selfName
+        var wrote = false
+        for item in discovered where isHidden(item.session) {
+            let foundID = DetachedSessions.laneID(item)
+            let shared = SharedFoundIDs.shared(foundID, selfName: selfName)
+            guard !sharedHiddenFound.contains(foundID), sync.pendingClosed[shared] == nil,
+                  !sync.pendingReopened.contains(shared) else { continue }
+            sync.closed(shared)
+            wrote = true
+        }
+        if wrote { sync.localChanged() }
     }
 
     private func resurfaceAndReconcile() {
@@ -3659,6 +3723,7 @@ public final class AgentLaneStore: ObservableObject {
             if host != listingHosts?.selfName, let ledger = listing.ledger { hostLedgers[host] = ledger }
             unknownHosts.remove(host)
             if listing.bindingsKnown { knownBindings[host] = listing.bindings; bindingsFailing.remove(host) } else { bindingsFailing.insert(host) }
+            clearEndedSessions(listedRunningBy: host, listing: listing)
         } else {
             hostListings[host] = nil
             unknownHosts.insert(host)

@@ -81,6 +81,21 @@ extension AgentLaneStore {
         endWatches.removeValue(forKey: session.id)
     }
 
+    /// A row whose session runs on another host keeps no ended mark while that host lists the row's tmux session as
+    /// running. This Mac cannot see that host's tmux, so a mark it set (or kept from an earlier launch) says only that
+    /// its own terminal ended, and the row would stay ended on this Mac while every other Mac shows it running.
+    func clearEndedSessions(listedRunningBy host: String, listing: HostSessionListing) {
+        let hosts = listingHosts ?? agentHosts
+        guard let hosts, host != hosts.selfName, !listing.tmux.isEmpty else { return }
+        for (id, session) in sessions where session.endedSession != nil {
+            guard let lane = lanes.first(where: { $0.id == id }), (lane.host ?? hosts.hub?.name) == host,
+                  let command = session.backend as? CommandLaneBackend, command.keepsRunningWhenDetached,
+                  command.tmuxSessions?.host == nil, let name = command.sessionName(for: lane),
+                  listing.tmux.contains(where: { OpenLaneBytes.equal($0, name) }) else { continue }
+            clearEndedSession(session)
+        }
+    }
+
     func forgetEndedSession(_ id: AgentLane.ID) {
         endWatches.removeValue(forKey: id)
         guard var ids = defaults.stringArray(forKey: keys.endedSessions), ids.contains(id) else { return }

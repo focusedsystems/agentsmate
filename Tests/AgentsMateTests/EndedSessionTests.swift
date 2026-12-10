@@ -789,6 +789,37 @@ final class EndedSessionStoreTests: XCTestCase {
         r.store.open("a", origin: .person)
         XCTAssertEqual(r.starts.count, 1, "an ordinary row starts as it always did")
     }
+
+    private func registry(me: String) -> AgentHosts {
+        AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"), .init(name: "laptop", role: .client, platform: "mac")],
+                   selfName: me)
+    }
+
+    /// The hub's listing is what says whether a row that runs there is running: an ended mark the laptop set from its own
+    /// terminal goes once the hub lists the row's tmux session, and the row is ordinary again.
+    func testTheHubListingTheSessionAsRunningClearsTheEndedMarkOnTheLaptop() async {
+        let r = rig(Rig())
+        r.store.setEndedSession(.unconfirmed, on: r.session!)
+        r.store.received(HostSessionListing(claude: [], tmux: ["cx-other"]), from: "hub-mac", hosts: registry(me: "laptop"))
+        XCTAssertEqual(r.session?.endedSession, .unconfirmed, "a listing without the row's session changes nothing")
+        r.store.received(HostSessionListing(claude: [], tmux: ["cx-alpha"]), from: "hub-mac", hosts: registry(me: "laptop"))
+        XCTAssertNil(r.session?.endedSession)
+        XCTAssertEqual(r.defaults.stringArray(forKey: r.store.keys.endedSessions) ?? [], [], "and it is not kept for the next launch")
+    }
+
+    func testTheHubsOwnListingLeavesItsOwnEndedMarkAlone() async {
+        let r = rig(Rig())
+        r.store.setEndedSession(.unconfirmed, on: r.session!)
+        r.store.received(HostSessionListing(claude: [], tmux: ["cx-alpha"]), from: "hub-mac", hosts: registry(me: "hub-mac"))
+        XCTAssertEqual(r.session?.endedSession, .unconfirmed, "the hub judges its own sessions as it always did")
+    }
+
+    func testARowOnAnotherHostIsClearedOnlyByThatHostsListing() async {
+        let r = rig(Rig(laneHost: "mini-1"))
+        r.store.setEndedSession(.unconfirmed, on: r.session!)
+        r.store.received(HostSessionListing(claude: [], tmux: ["cx-alpha"]), from: "hub-mac", hosts: registry(me: "laptop"))
+        XCTAssertEqual(r.session?.endedSession, .unconfirmed, "the hub's session of that name is not this row's")
+    }
 }
 
 @MainActor

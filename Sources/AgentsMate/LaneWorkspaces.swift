@@ -29,11 +29,15 @@ public struct LaneWorkspace: Codable, Equatable, Sendable, Identifiable {
         /// passes the folder, so the lane can be started without the app.
         public var command: String?
         public var variantFlag: String?
+        /// The title the lane was made with, when it is not the one derived
+        /// from its session name or folder; see ``SharedLaneList/Lane/madeTitle``.
+        public var madeTitle: String?
 
         public init(title: String? = nil, directory: String? = nil, backendID: String,
                     section: String? = nil, pinned: Bool? = nil, variant: String? = nil,
                     sessionName: String? = nil, agentSessionID: String? = nil, agentConversationID: String? = nil, selected: Bool? = nil, id: String? = nil,
-                    host: String? = nil, command: String? = nil, variantFlag: String? = nil) {
+                    host: String? = nil, command: String? = nil, variantFlag: String? = nil, madeTitle: String? = nil) {
+            self.madeTitle = madeTitle
             self.agentSessionID = agentSessionID
             self.agentConversationID = agentConversationID
             self.id = id
