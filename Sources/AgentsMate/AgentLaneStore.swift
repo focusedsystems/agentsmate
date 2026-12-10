@@ -663,6 +663,8 @@ public final class AgentLaneStore: ObservableObject {
         for backend in backends { self.backends[backend.id] = backend }
         self.selectedID = defaults.string(forKey: keys.selectedLane)
         self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
+        self.hiddenAt = (defaults.dictionary(forKey: keys.hiddenAt) as? [String: Double] ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
         self.expandedSiblings = Set(defaults.stringArray(forKey: keys.expandedSiblings) ?? [])
         self.mergedSessions = defaults.dictionary(forKey: keys.mergedSessions) as? [String: String] ?? [:]
         self.showingHome = configuration.showsHome && defaults.bool(forKey: keys.showingHome)
@@ -680,7 +682,10 @@ public final class AgentLaneStore: ObservableObject {
             self.layout = saved
         }
         feedSubscription = statusFeed?.$records.sink { [weak self] records in
-            MainActor.assumeIsolated { self?.apply(records) }
+            MainActor.assumeIsolated {
+                self?.apply(records)
+                self?.resurfaceAndReconcile()
+            }
         }
         presenceSubscription = statusFeed?.$presence.sink { [weak self] presence in
             MainActor.assumeIsolated { self?.apply(presence: presence) }
@@ -1671,6 +1676,12 @@ public final class AgentLaneStore: ObservableObject {
         let reopening = sharedLanes?.pendingReopened ?? []
         let hiddenElsewhere = Set(closedList.filter { SharedFoundIDs.isFound($0.id) && !reopening.contains($0.id) }
             .map { SharedFoundIDs.local($0.id, selfName: selfName) })
+        var closedTimes: [String: Date] = [:]
+        for close in closedList where SharedFoundIDs.isFound(close.id) {
+            let local = SharedFoundIDs.local(close.id, selfName: selfName)
+            closedTimes[local] = max(closedTimes[local] ?? .distantPast, close.at)
+        }
+        sharedHiddenAt = closedTimes
         if hiddenElsewhere != sharedHiddenFound {
             sharedHiddenFound = hiddenElsewhere
             // Rows not attached here go, or come back; one attached here stays until it is closed.
@@ -1993,6 +2004,13 @@ public final class AgentLaneStore: ObservableObject {
     /// Sessions the person closed that keep running, hidden until they open
     /// one again: `id:<short id>` or `key:<found key>`, oldest first.
     private(set) var hiddenSessions: [String] = []
+    /// When each hidden entry was hidden. An entry with no time was hidden long ago.
+    private(set) var hiddenAt: [String: Date] = [:]
+    /// When another Mac, or this one, closed each found row the shared list holds, by the id this Mac holds it under.
+    private(set) var sharedHiddenAt: [String: Date] = [:]
+    /// Whether a hidden session's polled status last said it needs the person, by found key. A poll carries the time
+    /// it was read, not the time the state began, so only a change seen here counts.
+    private var polledNeedsYou: [String: Bool] = [:]
     /// The found rows another Mac (or this one) hid through the shared list, by the ids this Mac holds them
     /// under. Read from the list at each sync and never saved here: when the list stops holding the hide, the
     /// row is listed again. It hides rows only; a session, a saved lane and a generated row are never touched.
@@ -2172,6 +2190,7 @@ public final class AgentLaneStore: ObservableObject {
         guard configuration.findsDetachedSessions else { return }
         enterPass()
         defer { leavePass() }
+        resurfaceHidden()
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
         let inScope = configuration.sessionScope.map { scope in
             discovered.filter { scope($0.session.directory, $0.session.host) }
@@ -2533,13 +2552,100 @@ public final class AgentLaneStore: ObservableObject {
         "id:" + (host.map { $0 + "\u{1}" } ?? "") + id
     }
 
-    private func hide(_ entries: [String]) {
+    private func hide(_ entries: [String], at time: Date = Date()) {
         var list = hiddenSessions
-        for entry in entries where !list.contains(entry) { list.append(entry) }
+        for entry in entries {
+            if !list.contains(entry) { list.append(entry) }
+            hiddenAt[entry] = time
+        }
         if list.count > Self.hiddenLimit { list.removeFirst(list.count - Self.hiddenLimit) }
+        storeHidden(list)
+    }
+
+    /// For tests: set the hidden list and its times, as an older build's defaults would hold them.
+    func setHiddenForTests(_ list: [String], times: [String: Date]) {
+        hiddenAt = times
+        storeHidden(list)
+    }
+
+    /// Keep the hidden list, and the times of the entries still on it.
+    private func storeHidden(_ list: [String]) {
+        let listed = Set(list)
+        hiddenAt = hiddenAt.filter { listed.contains($0.key) }
+        defaults.set(hiddenAt.mapValues { $0.timeIntervalSince1970 }, forKey: keys.hiddenAt)
         guard list != hiddenSessions else { return }
         hiddenSessions = list
         defaults.set(list, forKey: keys.hiddenSessions)
+    }
+
+    /// When a session was last hidden: the newest of its entries' times, or long ago for an entry with none, and
+    /// the time of the shared list's close of its found row.
+    private func hiddenTime(of item: DetachedSessions.Found) -> Date {
+        var entries = ["key:" + item.session.key]
+        if let id = item.session.agentID { entries.append(Self.hiddenID(host: item.session.host, id: id)) }
+        var time = Date.distantPast
+        for entry in entries where hiddenSessions.contains(entry) { time = max(time, hiddenAt[entry] ?? .distantPast) }
+        if let closed = sharedHiddenAt[DetachedSessions.laneID(item)], sharedHiddenFound.contains(DetachedSessions.laneID(item)) {
+            time = max(time, closed)
+        }
+        return time
+    }
+
+    /// A hidden or closed session whose status turned to needing the person after it was hidden is listed again as
+    /// a found row, once, and is off the hidden list. A session that already needed the person when it was hidden
+    /// stays hidden until a newer need. Sessions are matched by their exact id (or a tmux session's exact name),
+    /// never by a title.
+    @discardableResult
+    private func resurfaceHidden() -> Bool {
+        guard !hiddenSessions.isEmpty || !sharedHiddenFound.isEmpty else { return false }
+        var again = false
+        for item in discovered {
+            let foundID = DetachedSessions.laneID(item)
+            let sharedHidden = sharedHiddenFound.contains(foundID)
+            guard sharedHidden || isHidden(item.session) else { continue }
+            let session = item.session
+            let records = session.host.map { hostStatus[$0]?.records ?? [] } ?? (statusFeed?.records ?? [])
+            let mine = records.filter { record in
+                if let agent = session.agentID, record.agentID == agent { return true }
+                if let id = session.sessionID, record.sessionID == id { return true }
+                return session.kind == TmuxLaneSessions.kind && record.lane == session.name
+            }
+            let hook = mine.filter { !$0.isPolled }.max { $0.updatedAt < $1.updatedAt }
+            let record = hook ?? mine.max { $0.updatedAt < $1.updatedAt }
+            guard let record else { continue }
+            let needsYou = record.state == .waitingForInput || record.state == .permissionRequested
+            let since = hiddenTime(of: item)
+            var turned = false
+            if record.isPolled {
+                let before = polledNeedsYou[session.key]
+                polledNeedsYou[session.key] = needsYou
+                turned = needsYou && before == false && Date() > since
+            } else {
+                turned = needsYou && record.updatedAt > since
+            }
+            guard turned else { continue }
+            polledNeedsYou[session.key] = nil
+            showAgain(item)
+            again = true
+        }
+        return again
+    }
+
+    private func resurfaceAndReconcile() {
+        if resurfaceHidden() { reconcileDetached() }
+    }
+
+    /// Take a session off the hidden list and the shared list's closes, so its found row is listed.
+    private func showAgain(_ item: DetachedSessions.Found) {
+        let foundID = DetachedSessions.laneID(item)
+        var gone: Set<String> = ["key:" + item.session.key]
+        if let id = item.session.agentID { gone.insert(Self.hiddenID(host: item.session.host, id: id)) }
+        storeHidden(hiddenSessions.filter { !gone.contains($0) })
+        if sharedHiddenFound.remove(foundID) != nil || sharedHiddenAt[foundID] != nil {
+            sharedHiddenAt[foundID] = nil
+            sharedLanes?.reopened(SharedFoundIDs.shared(foundID, selfName: agentHosts?.selfName))
+            sharedLanes?.localChanged()
+        }
     }
 
     /// The person opened a row on this session: it is no longer hidden, here or, for a found row hidden through
@@ -2570,8 +2676,7 @@ public final class AgentLaneStore: ObservableObject {
             return !(lane.sessionName == last && sameHost)
         }
         guard kept != hiddenSessions else { return }
-        hiddenSessions = kept
-        defaults.set(kept, forKey: keys.hiddenSessions)
+        storeHidden(kept)
     }
 
     /// Hide the sessions a row closed here attaches, so they do not come
@@ -2582,7 +2687,10 @@ public final class AgentLaneStore: ObservableObject {
         if let id = lane.agentSessionID, HostSessions.isValidAgentID(id) { entries.append(Self.hiddenID(host: lane.host, id: id)) }
         entries += attachedSessionEntries(of: lane, backend: backend)
         if let backend {
-            for item in discovered where item.backendID == lane.backendID && DetachedSessions.claims(lane, backend: backend, item.session) {
+            // Only the session the row itself attached or was bound to, by id or by its own name and host: a session
+            // that merely sits in the row's folder is not the row's, and stays listed.
+            for item in discovered where item.backendID == lane.backendID
+                && DetachedSessions.claims(lane, backend: backend, item.session, byFolder: false) {
                 entries.append("key:" + item.session.key)
                 if let id = item.session.agentID { entries.append(Self.hiddenID(host: item.session.host, id: id)) }
             }
@@ -3413,6 +3521,7 @@ public final class AgentLaneStore: ObservableObject {
             unknownHosts.insert(host)
         }
         apply(statusFeed?.records ?? [])
+        resurfaceAndReconcile()
     }
 
     /// The Mac a lane's status comes from, when it is not this one and is
@@ -6141,6 +6250,8 @@ public struct AgentsModeKeys: Sendable {
     /// the rows of saved lanes, by short id or found key. They stay hidden
     /// until the person opens one again.
     public var hiddenSessions: String { prefix + "hiddenSessions" }
+    /// When each hidden entry was hidden, by entry, in seconds since 1970.
+    public var hiddenAt: String { prefix + "hiddenAt" }
     /// The session each saved lane was merged into, by lane id.
     public var mergedSessions: String { prefix + "mergedSessions" }
     /// The lanes whose tmux session ended or was not confirmed running when their terminal ended, for an app that asked to

@@ -111,6 +111,29 @@ final class SharedFoundHideTests: XCTestCase {
         nothingStarted(laptop)
     }
 
+    func testAClosedFoundRowComesBackOnlyWhenTheSessionNeedsYouAfterTheClose() throws {
+        let hub = HideHub()
+        let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
+        let (laptop, _) = makeStore(hub: hub, me: "laptop")
+        listSession(desktop, me: "hub-mac")
+        listSession(laptop, me: "laptop")
+        desktop.close(try XCTUnwrap(desktop.detachedIDs.first), origin: .person)
+        sync(desktop)
+        sync(laptop)
+        XCTAssertTrue(laptop.detachedIDs.isEmpty)
+
+        func need(at time: Date) {
+            let record = LaneStatus(agent: "claude", state: .waitingForInput, lane: "lane-two", event: "Notification", updatedAt: time)
+            laptop.receivedStatus(HostSessionListing(records: [record]), from: "hub-mac")
+        }
+        need(at: Date().addingTimeInterval(-3600))
+        XCTAssertTrue(laptop.detachedIDs.isEmpty, "a need from before the close does not bring it back")
+        need(at: Date().addingTimeInterval(3600))
+        XCTAssertEqual(laptop.detachedIDs.count, 1, "a newer need does")
+        sync(laptop)
+        XCTAssertEqual(hub.list?.closed.count, 0, "and the list forgets the close")
+    }
+
     func testUndoingOnTheOtherMacClearsItEverywhere() throws {
         let hub = HideHub()
         let (desktop, _) = makeStore(hub: hub, me: "hub-mac")
