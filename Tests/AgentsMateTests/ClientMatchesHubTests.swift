@@ -175,4 +175,24 @@ final class ClientMatchesHubTests: XCTestCase {
         XCTAssertFalse(store.detachedIDs.contains(found),
                        "the found row on the same session goes, as it does on the hub: one terminal on one session")
     }
+
+    // MARK: A host-less lane holds what the hub reports for it
+
+    func testAHostLessCodexLaneHoldsTheClaudeSessionItNamesWhenTheHubReportsIt() {
+        let codex = CommandLaneBackend.tmuxLane(id: "cx", displayName: "Cx", command: "cx-wrapper", statusAgent: "codex")
+        var lane = AgentLane(id: "review", title: "Review", directory: URL(fileURLWithPath: "/w/docs"), backendID: "cx")
+        lane.agentSessionID = "9a8b7c6d"
+        let fromHub = DetachedSessions.Found(backendID: "claude-bg", session: DiscoveredSession(
+            kind: ClaudeBackgroundLaneBackend.kind, name: "docs-1234", directory: "/w/docs", host: "hub",
+            sessionID: "9a8b7c6d-1111-2222", agentID: "9a8b7c6d"))
+        let backends: [String: any LaneBackend] = ["cx": codex, "claude-bg": ClaudeBackgroundLaneBackend(id: "claude-bg")]
+        XCTAssertTrue(DetachedSessions.unclaimed([fromHub], lanes: [lane], backends: backends, exactHosts: ["hub"]).isEmpty,
+                      "the lane runs on the hub, so it holds the session there as the hub's own lane does")
+        var elsewhere = lane
+        elsewhere.host = "node"
+        XCTAssertEqual(DetachedSessions.unclaimed([fromHub], lanes: [elsewhere], backends: backends, exactHosts: ["hub"]).count, 1,
+                       "a lane that runs on another host holds nothing on the hub")
+        XCTAssertEqual(DetachedSessions.unclaimed([fromHub], lanes: [lane], backends: backends).count, 1,
+                       "without the hub's listing the rule is as before")
+    }
 }

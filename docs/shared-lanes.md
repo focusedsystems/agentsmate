@@ -305,6 +305,9 @@ backends decide what counts as theirs, as on the hub.
 - A found row on the hub goes once a row the person opened attaches the same tmux session,
   as it does on the hub. On another Mac that row may have no host, which in the list is
   the hub, so it is compared by where its session runs, not its saved host.
+- A session the hub reports is never made a found row on another Mac while a lane with no
+  host holds it: one whose saved session id or session name is that session's, as the
+  hub's own lane holds it there. Such a lane runs on the hub, whatever agent it runs.
 - On another Mac, a binding from the bindings command decides only a lane whose agent is
   Claude. A lane reopened as Codex keeps the binding its Claude session left on the hub;
   it is attached, and read as running, by its own tmux name instead.

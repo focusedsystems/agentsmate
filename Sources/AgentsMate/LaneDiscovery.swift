@@ -486,7 +486,11 @@ enum DetachedSessions {
                     let exact = session.host.map(exactHosts.contains) ?? false
                     return claims(lane, backend: backend, session, byFolder: !crowded && !exact)
                 }
-                guard laneHost(backend) == session.host else { return false }
+                // A lane with no host of its own runs on the hub, so on another Mac it holds a session the hub
+                // reports (one on a host in `exactHosts`) as the hub's own lane holds it there.
+                let onHub = laneHost(backend) == nil && lane.host.map { $0 == session.host } ?? true
+                    && session.host.map(exactHosts.contains) == true
+                guard laneHost(backend) == session.host || onHub else { return false }
                 if let same = sameAgent(lane, session) { return same }
                 return laneName(lane, backend: backend) == session.name
             }
