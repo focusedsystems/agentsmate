@@ -7,7 +7,7 @@ import AgentsMateStatus
 @MainActor
 final class UnhideSessionsTests: XCTestCase {
     /// Each session has its own conversation id, as real ones do.
-    private func sessionID(_ short: String) -> String { "11111111-1111-4111-8111-" + String(repeating: short.suffix(1), count: 12) }
+    private func sessionID(_ short: String) -> String { "11111111-1111-4111-8111-" + String(repeating: String(short.suffix(1)), count: 12) }
     private var folder: URL!
 
     override func setUp() {
