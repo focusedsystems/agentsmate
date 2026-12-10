@@ -149,7 +149,9 @@ Mac name, so what is saved there (names, pins, hidden entries) is never
 rewritten and still applies. Each Mac translates between its own id and the
 shared one as it writes and reads the list. An entry written under the old
 id is read as the hub's session, only when no entry under the shared id exists
-or was closed, and is never changed in the list.
+or was closed, and is never changed in the list. A close written under the old
+id is read as the hub's session too, so every Mac hides that row as the hub
+does; showing the row again from another Mac drops the close under either id.
 
 ## Merging
 
@@ -279,9 +281,21 @@ backends decide what counts as theirs, as on the hub.
   Mac's home. The folder is only used to decide whether the session is the
   app's; a row for a session on the hub never takes a folder here, and a session
   is still matched to a saved lane only by its exact id or tmux name.
-- A backend's rule is asked about a hub session as this Mac's own, with no host, for tmux
-  sessions as for Claude ones, so a rule or scope that keeps only this Mac's folders still
-  accepts it. The row keeps the hub as its host.
+- A backend's rule and the app's scope are asked about a hub session with the hub as its
+  host, and again as this Mac's own, with no host; the session counts when either says
+  yes. A scope whose folders the registry places on the hub accepts the first, and one
+  whose folders name no Mac accepts the second. This holds for tmux sessions as for
+  Claude ones, and the row keeps the hub as its host.
+- A lane whose session is found to run on the hub only after the hub answers (a shared
+  Claude background lane with no host) is attached then, at the same answer: a row that
+  was left waiting on another host is looked at again once its session resolves to the
+  host that just answered.
+- A found row on the hub goes once a row the person opened attaches the same tmux session,
+  as it does on the hub. On another Mac that row may have no host, which in the list is
+  the hub, so it is compared by where its session runs, not its saved host.
+- On another Mac, a binding from the bindings command decides only a lane whose agent is
+  Claude. A lane reopened as Codex keeps the binding its Claude session left on the hub;
+  it is attached, and read as running, by its own tmux name instead.
 - An app that shares its lanes and finds sessions but sets no `hostSessions` is still
   given the hub's listing, with the default settings (no bindings command). That adds
   no remote status and no attaching of lanes on another Mac.

@@ -1674,11 +1674,15 @@ public final class AgentLaneStore: ObservableObject {
         let captured = SharedFoundIDs.localEntries(captured, selfName: selfName)
         // A hide undone here that the list has not yet been told of is not applied again from an older copy.
         let reopening = sharedLanes?.pendingReopened ?? []
+        // A close written under a found row's id from before the Mac's name was part of it stands for the hub's
+        // session, as such an entry does. The hub reads it as its own row either way, so only another Mac changes.
+        let hub = agentHosts?.hub?.name
+        func local(_ id: String) -> String { SharedFoundIDs.local(SharedFoundIDs.closedID(id, hub: hub), selfName: selfName) }
         let hiddenElsewhere = Set(closedList.filter { SharedFoundIDs.isFound($0.id) && !reopening.contains($0.id) }
-            .map { SharedFoundIDs.local($0.id, selfName: selfName) })
+            .map { local($0.id) })
         var closedTimes: [String: Date] = [:]
         for close in closedList where SharedFoundIDs.isFound(close.id) {
-            let local = SharedFoundIDs.local(close.id, selfName: selfName)
+            let local = local(close.id)
             closedTimes[local] = max(closedTimes[local] ?? .distantPast, close.at)
         }
         sharedHiddenAt = closedTimes
@@ -2192,8 +2196,14 @@ public final class AgentLaneStore: ObservableObject {
         defer { leavePass() }
         resurfaceHidden()
         let rows = lanes.filter { !detachedIDs.contains($0.id) }
+        // A session found on the hub is in scope as the hub's or as this Mac's own, as its backend's rule is asked.
         let inScope = configuration.sessionScope.map { scope in
-            discovered.filter { scope($0.session.directory, $0.session.host) }
+            discovered.filter { found in
+                guard hubFound.contains(found), let hub = found.session.host else {
+                    return scope(found.session.directory, found.session.host)
+                }
+                return Self.countsAsHubSession(found.session, hub: hub) { scope($0.directory, $0.host) }
+            }
         } ?? discovered
         // A found row for a session a row owns folds into that row, even when
         // it is open here: the row it folds into shows the same session.
@@ -2259,9 +2269,13 @@ public final class AgentLaneStore: ObservableObject {
         guard let found = lanes.first(where: { $0.id == id }), let name = attachedTmuxName(of: found) else { return false }
         // A found row's host is its session's own; the row's `host` is only set for sessions found on the hub.
         let host = discovered.first { DetachedSessions.laneID($0) == id }?.session.host ?? found.host
+        // On a client a session found on the hub is the same one a row with no host attaches there, since in the
+        // shared list no host is the hub: the row's place is where its session runs, not its saved host.
+        let onHub = hubFoundRowIDs.contains(id) ? host : nil
         return lanes.contains { other in
             other.id != id && !detachedIDs.contains(other.id) && sessions[other.id]?.isAttached == true
-                && other.host == host && attachedTmuxName(of: other) == name
+                && (other.host == host || (onHub != nil && sessionHost(for: other) == onHub))
+                && attachedTmuxName(of: other) == name
         }
     }
 
@@ -2643,8 +2657,18 @@ public final class AgentLaneStore: ObservableObject {
         storeHidden(hiddenSessions.filter { !gone.contains($0) })
         if sharedHiddenFound.remove(foundID) != nil || sharedHiddenAt[foundID] != nil {
             sharedHiddenAt[foundID] = nil
-            sharedLanes?.reopened(SharedFoundIDs.shared(foundID, selfName: agentHosts?.selfName))
+            reopenSharedFound(foundID)
             sharedLanes?.localChanged()
+        }
+    }
+
+    /// Tell the list a found row's hide is undone. On a client, a row on the hub may also be closed under its id from
+    /// before the Mac's name was part of it, which the list is told to forget as well.
+    private func reopenSharedFound(_ foundID: String) {
+        let shared = SharedFoundIDs.shared(foundID, selfName: agentHosts?.selfName)
+        sharedLanes?.reopened(shared)
+        if let hub = agentHosts?.hub?.name, hub != agentHosts?.selfName, let legacy = SharedFoundIDs.legacyID(shared, hub: hub) {
+            sharedLanes?.reopened(legacy)
         }
     }
 
@@ -2664,7 +2688,7 @@ public final class AgentLaneStore: ObservableObject {
             let byName = lane.sessionName == item.session.name && lane.host == item.session.host
             guard byID || byName else { continue }
             sharedHiddenFound.remove(foundID)
-            sharedLanes?.reopened(SharedFoundIDs.shared(foundID, selfName: agentHosts?.selfName))
+            reopenSharedFound(foundID)
             sharedLanes?.localChanged()
         }
         let kept = hiddenSessions.filter { entry in
@@ -3091,7 +3115,10 @@ public final class AgentLaneStore: ObservableObject {
     /// person or left the sidebar is dropped instead.
     private func requeueWaitingRows(on host: String) {
         guard configuration.reattachesOpenLanesAtLaunch, !OpenLaneSync.sharedRestoreEnabled else { return }
-        for (id, waitHost) in reattachWaiting where waitHost == host {
+        // A row is also put back when its session now resolves to this host: a host-less Claude background lane on a
+        // client is read as this Mac's until the hub lists its session, so it may have been left waiting on this Mac.
+        for (id, waitHost) in reattachWaiting
+        where waitHost == host || lanes.first(where: { $0.id == id }).flatMap(sessionHost(for:)) == host {
             guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
                   !session.isStarted, !session.isAttached, session.endedSession == nil, !session.terminalEnded else {
                 reattachWaiting.removeValue(forKey: id)
@@ -3216,28 +3243,42 @@ public final class AgentLaneStore: ObservableObject {
             record.directory = here(record.directory)
             return record
         }
+        // A backend's rule is asked about the session as the hub's first, then as this Mac's own (its folder read
+        // under this Mac's home, no host): an app whose folders are registered on the hub counts them only for
+        // sessions reported from there, and an app whose folders name no Mac counts them only as this Mac's.
         var out: [DetachedSessions.Found] = []
         for backend in availableBackends {
             if let claude = backend as? ClaudeBackgroundLaneBackend, claude.discoversSessions {
+                let relevant = claude.isRelevant.map { rule in { @Sendable (session: DiscoveredSession) in
+                    Self.countsAsHubSession(session, hub: hub, by: rule)
+                } }
                 for var session in ClaudeBackgroundLaneBackend.sessions(from: live, isLaneSession: claude.isLaneSession,
-                                                                        isRelevant: claude.isRelevant) {
+                                                                        isRelevant: relevant) {
                     session.host = hub
                     out.append(.init(backendID: claude.id, session: session))
                 }
             } else if let tmux = (backend as? CommandLaneBackend)?.tmuxSessions, tmux.host == nil, tmux.discovers {
                 for name in listing.tmux where TmuxLaneSessions.isValidSessionName(name) {
-                    // The rule is asked about the session as this Mac's own (its folder read under this Mac's
-                    // home, no host), as a Claude session is: an app's scope keeps only the folders of the Mac
-                    // it runs on, and would turn down any session reported from another host.
                     var session = DiscoveredSession(kind: TmuxLaneSessions.kind, name: name,
                                                     directory: here(listing.tmuxFolders[name]))
-                    guard tmux.isLaneSession(session) else { continue }
+                    guard Self.countsAsHubSession(session, hub: hub, by: tmux.isLaneSession) else { continue }
                     session.host = hub
                     out.append(.init(backendID: backend.id, session: session))
                 }
             }
         }
         return out
+    }
+
+    /// Whether a rule (a backend's, or the app's scope) counts a session found on the hub: asked with the hub as its
+    /// host, else as this Mac's own, with no host. The session's folder is already read under this Mac's home.
+    nonisolated static func countsAsHubSession(_ session: DiscoveredSession, hub: String,
+                                               by rule: (DiscoveredSession) -> Bool) -> Bool {
+        var onHub = session
+        onHub.host = hub
+        var here = session
+        here.host = nil
+        return rule(onHub) || rule(here)
     }
 
     /// The Mac a found row's session runs on, for a row that shows a session on the hub.
