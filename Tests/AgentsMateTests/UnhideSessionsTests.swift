@@ -6,7 +6,8 @@ import AgentsMateStatus
 /// listed again. Stand-ins only: no ssh, tmux or Claude runs, and the status readings are fed in by hand.
 @MainActor
 final class UnhideSessionsTests: XCTestCase {
-    private let sessionID = "11111111-1111-4111-8111-111111111111"
+    /// Each session has its own conversation id, as real ones do.
+    private func sessionID(_ short: String) -> String { "11111111-1111-4111-8111-" + String(repeating: short.suffix(1), count: 12) }
     private var folder: URL!
 
     override func setUp() {
@@ -32,7 +33,7 @@ final class UnhideSessionsTests: XCTestCase {
     }
 
     private func background(_ name: String, short: String, directory: String = "/hub/docs") -> LaneStatus {
-        LaneStatus(agent: "claude", state: .running, lane: name, directory: directory, sessionID: sessionID,
+        LaneStatus(agent: "claude", state: .running, lane: name, directory: directory, sessionID: sessionID(short),
                    event: ClaudeAgentsList.event, agentID: short)
     }
 
@@ -42,7 +43,7 @@ final class UnhideSessionsTests: XCTestCase {
 
     /// What the hub's hooks wrote for one session: the state, and when.
     private func hook(short: String, _ state: LaneState, at time: Date) -> LaneStatus {
-        LaneStatus(agent: "claude", state: state, lane: nil, directory: "/hub/docs", sessionID: sessionID,
+        LaneStatus(agent: "claude", state: state, lane: nil, directory: "/hub/docs", sessionID: sessionID(short),
                    event: "Notification", updatedAt: time, agentID: short)
     }
 
