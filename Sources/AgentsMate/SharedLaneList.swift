@@ -52,6 +52,11 @@ public struct SharedLaneList: Equatable, Sendable {
         /// the agent the app gives it. Every Mac runs the row on this one,
         /// so the Macs never differ in it.
         public var agent: String?
+        /// The title the lane was given when it was made (such as the agent
+        /// and folder), shown while the person has not named it. Nil when it
+        /// is the one any Mac derives from the session name or folder. It
+        /// never changes after the lane is made, so every Mac shows the same.
+        public var madeTitle: String?
         public var order: Int
         public var updated: Date
 
@@ -60,10 +65,11 @@ public struct SharedLaneList: Equatable, Sendable {
                     host: String? = nil, section: String? = nil, pinned: Bool? = nil,
                     icon: String? = nil, tint: String? = nil, sessionName: String? = nil,
                     agentSessionID: String? = nil, overlay: Bool? = nil, titleUpdated: Date? = nil,
-                    agent: String? = nil,
+                    agent: String? = nil, madeTitle: String? = nil,
                     order: Int = 0, updated: Date = SharedLaneList.now()) {
             self.titleUpdated = titleUpdated
             self.agent = agent
+            self.madeTitle = madeTitle
             self.icon = icon
             self.tint = tint
             self.sessionName = sessionName
@@ -721,7 +727,7 @@ extension SharedLaneList.Closed {
 extension SharedLaneList.Lane: Codable {
     private enum CodingKeys: String, CodingKey {
         case id, title, directory, backendID, command, variantFlag, variant, host, section, pinned, order, updated
-        case icon, tint, sessionName, agentSessionID, overlay, titleUpdated, agent
+        case icon, tint, sessionName, agentSessionID, overlay, titleUpdated, agent, madeTitle
     }
 
     public init(from decoder: Decoder) throws {
@@ -742,6 +748,7 @@ extension SharedLaneList.Lane: Codable {
         agentSessionID = try c.decodeIfPresent(String.self, forKey: .agentSessionID)
         overlay = try c.decodeIfPresent(Bool.self, forKey: .overlay)
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
+        madeTitle = try c.decodeIfPresent(String.self, forKey: .madeTitle)
         titleUpdated = (try? c.decodeIfPresent(String.self, forKey: .titleUpdated)).flatMap { $0 }.flatMap { try? SharedLaneDate.decode($0) }
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
         updated = try c.decodeIfPresent(String.self, forKey: .updated).map(SharedLaneDate.decode) ?? .distantPast
@@ -767,6 +774,7 @@ extension SharedLaneList.Lane: Codable {
         try c.encode(agentSessionID, forKey: .agentSessionID)
         try c.encode(overlay, forKey: .overlay)
         if let agent { try c.encode(agent, forKey: .agent) }
+        if let madeTitle { try c.encode(madeTitle, forKey: .madeTitle) }
         if let titleUpdated { try c.encode(SharedLaneDate.encode(titleUpdated), forKey: .titleUpdated) }
         try c.encode(order, forKey: .order)
         try c.encode(SharedLaneDate.encode(updated), forKey: .updated)

@@ -372,6 +372,64 @@ final class SharedLaneStoreTests: XCTestCase {
         }
     }
 
+    /// The title a lane was made with (the agent and the folder) is kept over a restart, and is not swapped for the
+    /// folder's name.
+    func testTheTitleALaneWasMadeWithSurvivesARestart() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ws-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = makeStore(workspaceFile: file)
+        let folder = URL(fileURLWithPath: "/tmp/shared-made-title", isDirectory: true)
+        let made = try XCTUnwrap(store.openNewLane(in: folder, backendID: "w", focus: false, open: false,
+                                                   followsAgentChoice: false, origin: .person))
+        XCTAssertEqual(made.lane.title, "W · shared-made-title")
+        store.saveWorkspace(named: "Day")
+        var file2 = try LaneWorkspaceFile.load(file)
+        XCTAssertEqual(file2.workspaces.first?.lanes.first { $0.id == made.id }?.madeTitle, "W · shared-made-title")
+        file2.restore = file2.workspaces.first
+        try file2.save(file)
+
+        let restored = makeStore(workspaceFile: file)
+        XCTAssertTrue(restored.restoreAtLaunch())
+        XCTAssertEqual(restored.lanes.first { $0.id == made.id }?.title, "W · shared-made-title")
+        XCTAssertNil(restored.layout.names[made.id], "it is the lane's title, not a name the person gave it")
+    }
+
+    func testEveryMacShowsTheTitleALaneWasMadeWith() throws {
+        let hub = MemoryTransport()
+        let desktop = makeStore(sharing: hub)
+        let folder = URL(fileURLWithPath: "/tmp/shared-made-title", isDirectory: true)
+        let made = try XCTUnwrap(desktop.openNewLane(in: folder, backendID: "w", focus: false, open: false,
+                                                     followsAgentChoice: false, origin: .person))
+        desktop.add(AgentLane(id: "plain", title: "shared-work-plain", directory: URL(fileURLWithPath: "/tmp/shared-work-plain"),
+                              backendID: "w", isClosable: true), open: false)
+        sync(desktop)
+        XCTAssertEqual(hub.list?.lane(made.id)?.madeTitle, "W · shared-made-title")
+        XCTAssertNil(hub.list?.lane("plain")?.madeTitle, "a title any Mac derives the same way is not written")
+        XCTAssertNil(hub.list?.lane(made.id)?.title, "and it is no name: a rename still wins over it")
+
+        let laptop = makeStore(sharing: hub, me: "laptop")
+        sync(laptop)
+        XCTAssertEqual(laptop.lanes.first { $0.id == made.id }?.title, "W · shared-made-title")
+        XCTAssertEqual(laptop.sessions[made.id]?.title, desktop.sessions[made.id]?.title)
+        let writes = hub.writes
+        sync(laptop)
+        XCTAssertEqual(hub.writes, writes, "taking it writes nothing back")
+    }
+
+    func testAMacThatDerivedTheTitleTakesTheOneTheLaneWasMadeWith() throws {
+        let hub = MemoryTransport()
+        let laptop = makeStore(sharing: hub, me: "laptop")
+        laptop.add(folderLane("x"), open: false)
+        sync(laptop)
+        // The Mac that made the lane writes the title it was made with, as a newer build does.
+        var list = try XCTUnwrap(hub.list)
+        list.lanes[0].madeTitle = "W · shared-work-x"
+        list.lanes[0].updated = SharedLaneList.now().addingTimeInterval(1)
+        try hub.write(list.encoded())
+        sync(laptop)
+        XCTAssertEqual(laptop.lanes.first?.title, "W · shared-work-x")
+    }
+
     func testOldFilesWithoutIDsStillRestore() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ws-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
