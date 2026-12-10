@@ -4756,6 +4756,11 @@ public final class AgentLaneStore: ObservableObject {
             clearEndedSession(session)
             session.detach()
             lanes[index].backendID = backendID
+            // Another agent than Claude holds no Claude session, so the row's saved one goes with the switch.
+            if !DetachedSessions.runsClaude(backend), backend.keepsRunningWhenDetached {
+                lanes[index].agentSessionID = nil
+                lanes[index].agentConversationID = nil
+            }
             session.update(lane: lanes[index])
             session.update(backend: backend)
             rowSessionChanged(id)
@@ -5667,6 +5672,16 @@ public final class AgentLaneStore: ObservableObject {
                 let now = listed.first(where: { $0.agentID == own })?.sessionID
                 rowSessionChanged(lanes[index].id, Self.sameConversation(oldConversation, now) ? .sameConversation : .another)
             }
+        }
+        // A row whose agent is not Claude holds no Claude session: an id it kept from before it was reopened as
+        // another agent is dropped, so nothing attaches that session into it and the shared list stops carrying it.
+        for index in lanes.indices where lanes[index].agentSessionID != nil || lanes[index].agentConversationID != nil {
+            guard !detachedIDs.contains(lanes[index].id), let backend = backends[lanes[index].backendID],
+                  !DetachedSessions.runsClaude(backend), backend.keepsRunningWhenDetached else { continue }
+            lanes[index].agentSessionID = nil
+            lanes[index].agentConversationID = nil
+            sessions[lanes[index].id]?.update(lane: lanes[index])
+            sharedLanes?.localChanged()
         }
         var holding = Set(lanes.compactMap(\.agentSessionID))
         // A row that resumed its session follows it to the id its resume printed, the same conversation under a new id.

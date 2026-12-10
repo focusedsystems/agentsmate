@@ -308,9 +308,11 @@ backends decide what counts as theirs, as on the hub.
 - A session the hub reports is never made a found row on another Mac while a lane with no
   host holds it: one whose saved session id or session name is that session's, as the
   hub's own lane holds it there. Such a lane runs on the hub, whatever agent it runs.
-- On another Mac, a binding from the bindings command decides only a lane whose agent is
-  Claude. A lane reopened as Codex keeps the binding its Claude session left on the hub;
-  it is attached, and read as running, by its own tmux name instead.
+- A binding from the bindings command decides only a lane whose agent is Claude, on the hub
+  as on every other Mac. A lane reopened as Codex keeps the binding its Claude session left;
+  it is attached, and read as running, by its own tmux name instead, and nothing is attached
+  when that tmux session is not running. Such a lane also drops the Claude session id it
+  saved (`agentSessionID`), so the shared list stops carrying it.
 - An app that shares its lanes and finds sessions but sets no `hostSessions` is still
   given the hub's listing, with the default settings (no bindings command). That adds
   no remote status and no attaching of lanes on another Mac.

@@ -195,4 +195,38 @@ final class ClientMatchesHubTests: XCTestCase {
         XCTAssertEqual(DetachedSessions.unclaimed([fromHub], lanes: [lane], backends: backends).count, 1,
                        "without the hub's listing the rule is as before")
     }
+
+    // MARK: A Codex lane holds no Claude session, on the hub too
+
+    func testACodexLaneDropsTheClaudeSessionIDItKeptAndTheListStopsCarryingIt() {
+        let store = makeStore(me: "hub-mac", bindings: true)
+        var lane = AgentLane(id: "review", title: "Review", directory: URL(fileURLWithPath: "/w/docs"), backendID: "codex",
+                             isClosable: true)
+        lane.agentSessionID = "9a8b7c6d"
+        store.add(lane, open: false)
+        store.recordBackgroundSessionIDs([])
+        XCTAssertNil(store.lanes.first { $0.id == "review" }?.agentSessionID)
+        XCTAssertNil(store.sharedLaneEntries().first { $0.id == "review" }?.agentSessionID)
+    }
+
+    func testReopeningAClaudeLaneAsCodexLetsItsClaudeSessionGo() {
+        let store = makeStore(me: "hub-mac")
+        var lane = AgentLane(id: "notes", title: "Notes", directory: URL(fileURLWithPath: "/w/docs"), backendID: "claude-bg",
+                             isClosable: true)
+        lane.agentSessionID = "9a8b7c6d"
+        store.add(lane, open: false)
+        store.reopen("notes", as: "codex")
+        XCTAssertNil(store.lanes.first { $0.id == "notes" }?.agentSessionID)
+    }
+
+    func testTheHubAttachesACodexLaneThatKeepsAClaudeBindingByItsTmuxName() throws {
+        let store = makeStore(me: "hub-mac", bindings: true)
+        let lane = AgentLane(id: "print", title: "Print API", directory: URL(fileURLWithPath: "/w/data"), backendID: "codex",
+                             isClosable: true)
+        store.add(lane, open: false)
+        store.received(HostSessionListing(claude: [background("Print API", short: "31bbf37b", directory: "/w/data", state: .running)],
+                                          tmux: ["cx-data"], bindings: ["print": "31bbf37b"]),
+                       from: "hub-mac", hosts: hosts(me: "hub-mac"))
+        XCTAssertFalse(attaches.contains { $0.line.contains("31bbf37b") }, "the hub never attaches the Claude session into it")
+    }
 }

@@ -455,9 +455,9 @@ enum HostSessions {
         // which: matching it by name instead could attach another session.
         guard backend.keepsRunningWhenDetached, listing.bindingsKnown else { return nil }
         let live = listing.claude.filter { $0.state != .ended && $0.agentID.map(isValidAgentID) == true }
-        // A binding names a Claude session. On another Mac it never decides a lane whose agent is not Claude (a lane
-        // reopened as Codex keeps the binding its Claude session left), so that lane is attached by its tmux name.
-        let bindingApplies = remoteHost == nil || DetachedSessions.runsClaude(backend)
+        // A binding names a Claude session. It never decides a lane whose agent is not Claude (a lane reopened as Codex
+        // keeps the binding its Claude session left), on the hub or anywhere, so that lane is attached by its tmux name.
+        let bindingApplies = DetachedSessions.runsClaude(backend)
         if bindingApplies, let bound = listing.bindings[config.bindingKey(lane)] {
             let found = live.filter { $0.agentID == bound }
             if found.count == 1, let id = found[0].agentID { return .claude(id: id, host: remoteHost) }
