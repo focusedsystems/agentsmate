@@ -1107,12 +1107,26 @@ public final class AgentLaneStore: ObservableObject {
     /// counts, the ⌘1–9 keys and the Dock badge. It stays a lane: nothing is
     /// closed or stopped, the shared list keeps it in its place, and it shows
     /// again as soon as no other app holds it.
-    public var sidebarLanes: [AgentLane] { listedLanes.filter { !isHeldElsewhere($0.id) } }
+    public var sidebarLanes: [AgentLane] {
+        heldElsewhereIDs.isEmpty ? listedLanes : listedLanes.filter { !heldElsewhereIDs.contains($0.id) }
+    }
 
     /// Whether another app on this Mac holds the row's session and this app does not attach it.
-    public func isHeldElsewhere(_ id: AgentLane.ID) -> Bool {
-        guard let session = sessions[id] else { return false }
-        return session.openElsewhere != nil && !session.isAttached
+    public func isHeldElsewhere(_ id: AgentLane.ID) -> Bool { heldElsewhereIDs.contains(id) }
+
+    /// The rows another app holds, kept as each row's mark or terminal changes, so reading the list stays cheap.
+    private(set) var heldElsewhereIDs: Set<AgentLane.ID> = []
+
+    /// Note whether `session` is held by another app now; true when that changed.
+    @discardableResult
+    func noteHeldElsewhere(_ session: AgentLaneSession) -> Bool {
+        let held = session.openElsewhere != nil && !session.isAttached && sessions[session.id] === session
+        guard held != heldElsewhereIDs.contains(session.id) else { return false }
+        if held { heldElsewhereIDs.insert(session.id) } else { heldElsewhereIDs.remove(session.id) }
+        objectWillChange.send()
+        updateBadge()
+        displayedExporter?.changed()
+        return true
     }
     /// The lanes reached from a filter-bar button, in the order given.
     public var accessoryLanes: [AgentLane] { lanes.filter { $0.accessory != nil } }
@@ -4865,13 +4879,9 @@ public final class AgentLaneStore: ObservableObject {
                 self.reattachAwaiting.remove(session.id)
             }
             self.scheduleRestoreWrite()
+            self.noteHeldElsewhere(session)
         }
-        session.onOpenElsewhereChange = { [weak self] _ in
-            guard let self else { return }
-            self.objectWillChange.send()
-            self.updateBadge()
-            self.displayedExporter?.changed()
-        }
+        session.onOpenElsewhereChange = { [weak self] session in self?.noteHeldElsewhere(session) }
         applyIconOverride(to: session)
         if summariesEnabled { session.summary = summaries?.summary(for: id) }
         session.pullRequests = pullRequestLedger?.pullRequests(for: id) ?? []
@@ -4879,6 +4889,7 @@ public final class AgentLaneStore: ObservableObject {
             session.liveHint = LiveSnapshotSeed.hint(for: lane, backend: backend, host: liveHost(for: lane), in: snapshot)
         }
         sessions[lane.id] = session
+        noteHeldElsewhere(session)
         session.isSelected = id == selectedID || id == splitID
         session.isShown = isShowing && !isHomeShown && session.isSelected
     }
@@ -5029,7 +5040,7 @@ public final class AgentLaneStore: ObservableObject {
                                   detached: detachedIDs, owners: detachedOwners, collapsed: collapsedSiblingRows,
                                   placesDetached: configuration.placesDetachedSessions,
                                   activity: layout.sort == .manual ? [] : lanes.map { sessions[$0.id]?.lastActivity },
-                                  heldElsewhere: Set(lanes.lazy.map(\.id).filter(isHeldElsewhere)))
+                                  heldElsewhere: heldElsewhereIDs)
         if let cached = cachedListSnapshot, cached.key == key { return cached.value }
         let value = buildListSnapshot()
         cachedListSnapshot = (key, value)
@@ -5045,7 +5056,7 @@ public final class AgentLaneStore: ObservableObject {
         // A found session listed under a pinned row is not pinned itself.
         // A row another app holds is not drawn, so it has no number and the rows after it move up.
         let numbered = Array((groups.first(where: \.isPinned)?.lanes ?? [])
-            .filter { !detached.contains($0.id) && !isHeldElsewhere($0.id) }.prefix(9))
+            .filter { !detached.contains($0.id) && !heldElsewhereIDs.contains($0.id) }.prefix(9))
         return ListSnapshot(orderedLanes: ordered, groups: groups, numberedLanes: numbered,
                             shortcutNumbers: Dictionary(numbered.enumerated().map { ($1.id, $0 + 1) },
                                                         uniquingKeysWith: { first, _ in first }),
