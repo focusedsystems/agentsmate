@@ -29,6 +29,8 @@ final class SharedLaneSync {
     /// What this Mac's lanes were at the last sync, to skip syncs that
     /// would change nothing.
     private var lastLocal: [SharedLaneList.Lane]?
+    /// What this Mac's status filter switches were at the last sync, so a chip turned on or off syncs too.
+    private var lastFilters: [String: Bool]?
     private(set) var started = false
     private(set) var appliedOnce = false
     private var running = false
@@ -79,10 +81,24 @@ final class SharedLaneSync {
         })
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.startActiveTimer(interval: Self.idleInterval) }
+            MainActor.assumeIsolated { self?.startActiveTimer(interval: self?.inactiveInterval ?? Self.idleInterval) }
         })
-        startActiveTimer(interval: NSApp?.isActive == true ? Self.activeInterval : Self.idleInterval)
+        // A status chip turned on or off here goes to the hub a second later, as a lane change does.
+        observers.append(center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let store = self.store, let last = self.lastFilters, last != store.sharedFilterValues() else { return }
+                self.localChanged()
+            }
+        })
+        startActiveTimer(interval: NSApp?.isActive == true ? Self.activeInterval : inactiveInterval)
         sync()
+    }
+
+    /// How often to sync while the app is not active. The hub reads the list from its own disk, so it keeps the active
+    /// cadence and takes another Mac's changes (a chip, a close, a hide) within 30 seconds even while the person works
+    /// on that other Mac. Another Mac asks over ssh, so it waits longer, and syncs as soon as it becomes active.
+    var inactiveInterval: TimeInterval {
+        transport is LocalSharedLaneTransport ? Self.activeInterval : Self.idleInterval
     }
 
     /// Posted by the system when the person unlocks the screen.
@@ -147,7 +163,8 @@ final class SharedLaneSync {
 
     private func syncIfChanged() {
         guard let store else { return }
-        if pendingClosed.isEmpty, pendingReopened.isEmpty, store.pendingSharedSelection == nil, let lastLocal, lastLocal == store.sharedLaneEntries() { return }
+        if pendingClosed.isEmpty, pendingReopened.isEmpty, store.pendingSharedSelection == nil, let lastLocal, lastLocal == store.sharedLaneEntries(),
+           lastFilters == store.sharedFilterValues() { return }
         sync()
     }
 
@@ -229,6 +246,7 @@ final class SharedLaneSync {
             }
         }
         lastLocal = store?.sharedLaneEntries()
+        lastFilters = store?.sharedFilterValues()
         if rerun {
             rerun = false
             sync()
