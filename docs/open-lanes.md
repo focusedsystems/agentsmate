@@ -169,6 +169,7 @@ A lane's key names the Mac its session runs on, and that is taken from one place
 | the same, with a host the lane names | yes | that host, only when it is the hub or a client in the registry; a lane host or worker is not shared |
 | any other wrapper, or a wrapper behind `env`, `caffeinate` and the like | no | the route is not placed |
 | Claude background lane that runs `claude` here (no host, or this Mac's own name) | yes | this Mac |
+| Claude background lane with no host, read on a client, whose saved session the hub lists running and this Mac does not (or only the hub's ledger names) | yes | the hub, since a null host in the shared list is the hub |
 | Claude background lane that cannot be placed (another host with no session id, a refusal line) | no | not placed |
 | plain shell, and any lane with no session id or name | no | no session |
 
