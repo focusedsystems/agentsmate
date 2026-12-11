@@ -2301,17 +2301,24 @@ public final class AgentLaneStore: ObservableObject {
         }
         let holders = rows.filter { !holdsNoBackgroundSession($0) }
         let held = heldSessionIDs.filter { id, _ in holders.contains { $0.id == id } }
-        let wanted = DetachedSessions.unclaimed(inScope, lanes: holders, backends: backends, heldSessionIDs: held,
+        let unheld = DetachedSessions.unclaimed(inScope, lanes: holders, backends: backends, heldSessionIDs: held,
                                                 ownedSessionIDs: ownedSessionIDs,
                                                 exactHosts: Set(hubFound.compactMap(\.session.host)))
             .filter { !isHidden($0.session) && !sharedHiddenFound.contains(DetachedSessions.laneID($0)) }
+        // A session one of another app's own lanes names is that app's: this app lists no found row for it, attached
+        // here or not, so it never shows in two apps' sidebars. The other app's filters do not matter.
+        let othersLanes = configuration.attachPeers.map { $0.peers().flatMap(\.lanes) } ?? []
+        let heldByOtherApp = Set(discovered.filter { Self.namedByAnotherAppsLane($0.session, lanes: othersLanes) }
+            .map(DetachedSessions.laneID))
+        let wanted = unheld.filter { !heldByOtherApp.contains(DetachedSessions.laneID($0)) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         // An attached row stays when its session is no longer listed, but a hide another Mac recorded is the person's
         // choice, and applies to a row this Mac attached by itself as well.
         // A found row whose tmux session a row of the person's attaches as well is dropped, whatever its terminal does:
         // one app never holds two terminals on one session. The session keeps running, in the row that stays.
         for id in detachedIDs where !wantedIDs.contains(id)
-            && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id) || duplicatesAttachedRow(id)) {
+            && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id) || duplicatesAttachedRow(id)
+                || heldByOtherApp.contains(id)) {
             removeDetachedRow(id)
         }
         let shared = DetachedSessions.sharedNames(wanted)
@@ -2338,6 +2345,25 @@ public final class AgentLaneStore: ObservableObject {
         placeDetached()
         apply(statusFeed?.records ?? [])
         if let presence = statusFeed?.presence { apply(presence: presence) }
+    }
+
+    /// Whether one of another app's own lanes names this session: the same agent session id (either form), or the same
+    /// tmux session name for a tmux session, on the same host. Never a folder or a title.
+    static func namedByAnotherAppsLane(_ session: DiscoveredSession, lanes: [DisplayedExport.Row]) -> Bool {
+        guard !lanes.isEmpty else { return false }
+        var ids = Set<String>()
+        for id in [session.agentID, session.sessionID] {
+            if let id, !id.isEmpty { ids.formUnion(AttachIdentity.forms(of: id)) }
+        }
+        let tmuxName = session.kind == TmuxLaneSessions.kind ? session.name : nil
+        return lanes.contains { row in
+            guard sameHost(row.host, session.host) else { return false }
+            for id in [row.sessionID, row.attachedSessionID] {
+                if let id, !id.isEmpty, !ids.isDisjoint(with: AttachIdentity.forms(of: id)) { return true }
+            }
+            if let tmuxName, let name = row.sessionName, name == tmuxName { return true }
+            return false
+        }
     }
 
     /// The tmux session name a row attaches, when its backend or the row itself gives one.

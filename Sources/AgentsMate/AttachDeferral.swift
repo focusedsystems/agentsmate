@@ -34,12 +34,17 @@ public struct AttachPeers: Sendable {
         public var name: String
         public var priority: Int
         public var rows: [DisplayedExport.Row]
+        /// The peer's own lanes, whether its filters show them or not: every row in All Agents that is not a found
+        /// session. A session one of them names is that app's, and no other app lists it as a found row.
+        public var lanes: [DisplayedExport.Row]
 
-        public init(bundleID: String, name: String, priority: Int, rows: [DisplayedExport.Row]) {
+        public init(bundleID: String, name: String, priority: Int, rows: [DisplayedExport.Row],
+                    lanes: [DisplayedExport.Row] = []) {
             self.bundleID = bundleID
             self.name = name
             self.priority = priority
             self.rows = rows
+            self.lanes = lanes
         }
     }
 
@@ -92,7 +97,8 @@ public struct AttachPeers: Sendable {
     func peers() -> [Peer] {
         runningApps().compactMap { id, name in
             guard id != ownBundleID, let export = export(id) else { return nil }
-            return Peer(bundleID: id, name: name, priority: export.app.attachPriority ?? 0, rows: export.rows)
+            return Peer(bundleID: id, name: name, priority: export.app.attachPriority ?? 0, rows: export.rows,
+                        lanes: export.allAgents.filter { !$0.laneID.hasPrefix(DetachedSessions.laneIDPrefix) })
         }
     }
 }
