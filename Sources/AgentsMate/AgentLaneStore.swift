@@ -409,9 +409,29 @@ public final class AgentLaneStore: ObservableObject {
         didSet {
             if selectedID != oldValue { scheduleRestoreWrite() }
             defaults.set(selectedID, forKey: keys.selectedLane)
+            // Going to one row, by a click, a key, ⌘1–⌘9 or a command, ends a multiple selection.
+            if selectedID != oldValue, !multiSelection.isEmpty { multiSelection = [] }
             updateShown()
             if selectedID != oldValue { rowMetadataSelectionChanged() }
         }
+    }
+    /// The rows selected together with ⌘-click, ⇧-click, ⌘A or ⇧↑/⇧↓, when more than one is: the sidebar's commands act
+    /// on all of them, and the detail pane says how many are selected instead of showing a terminal. Empty while one row
+    /// (``selectedID``) is selected. Not saved: like a Finder selection, it lasts until the next click.
+    @Published public internal(set) var multiSelection: Set<AgentLane.ID> = [] {
+        didSet { if multiSelection != oldValue { updateShown() } }
+    }
+    /// The note the sidebar shows after a Stop, with Undo: never a dialog. Nil when none is showing.
+    @Published public internal(set) var sidebarNote: LaneSidebarNote?
+    /// The window's undo manager, given by the sidebar from its environment, so ⌘Z undoes a Stop.
+    weak var undoManager: UndoManager?
+    /// The stops still waiting for `claude stop` to answer, so an Undo resumes a session only once it has ended.
+    var stopsInFlight: [AgentLane.ID: Task<Void, Never>] = [:]
+    /// The stops the window's undo manager can undo, kept here because an undo manager does not keep its targets.
+    var undoTargets: [StoppedLanes] = []
+    /// Ends a Claude background session by its exact id: `claude stop`, then a read of its list. Replaceable for tests.
+    var stopRunner: @Sendable (_ id: String, _ claude: String) async -> AgentSessionStop.Outcome = { id, claude in
+        await AgentSessionStop.run(.claudeBackground(id: id), host: nil, claude: claude)
     }
     /// The lane shown beside the selected one, when split.
     @Published public var splitID: AgentLane.ID? {
@@ -426,6 +446,7 @@ public final class AgentLaneStore: ObservableObject {
         didSet {
             guard showingHome != oldValue else { return }
             defaults.set(showingHome, forKey: keys.showingHome)
+            if showingHome { multiSelection = [] }
             updateShown()
         }
     }
@@ -4961,7 +4982,7 @@ public final class AgentLaneStore: ObservableObject {
         sessions[lane.id] = session
         noteHeldElsewhere(session)
         session.isSelected = id == selectedID || id == splitID
-        session.isShown = isShowing && !isHomeShown && session.isSelected
+        session.isShown = isShowing && !isHomeShown && multiSelection.count < 2 && session.isSelected
     }
 
     /// Show a lane, attaching it the first time or after it ended. Opening a
@@ -5365,10 +5386,17 @@ public final class AgentLaneStore: ObservableObject {
             session.detach()
             let claude = claudeCommand(for: session), title = session.title
             let backend = claudeBackend(for: session)
-            Task.detached {
-                let outcome = await AgentSessionStop.run(.claudeBackground(id: exact), host: nil, claude: claude)
-                if outcome.stopped { backend?.forgetInList(exact) } else { await LaneStopReport.failed(title, outcome.message) }
+            let run = stopRunner
+            let stopping = Task.detached { [weak self] in
+                let outcome = await run(exact, claude)
+                if outcome.stopped { backend?.forgetInList(exact) }
+                await MainActor.run {
+                    self?.stopsInFlight.removeValue(forKey: id)
+                    // Said in the sidebar's note, never in a dialog that stops everything else.
+                    if !outcome.stopped { self?.reportStopNotConfirmed(title, outcome.message) }
+                }
             }
+            stopsInFlight[id] = stopping
             if detachedIDs.contains(id) {
                 discovered.removeAll { DetachedSessions.laneID($0) == id }
                 removeDetachedRow(id)
@@ -6443,7 +6471,8 @@ public final class AgentLaneStore: ObservableObject {
     private func updateShown() {
         for (id, session) in sessions {
             session.isSelected = id == selectedID || id == splitID
-            session.isShown = isShowing && !isHomeShown && session.isSelected
+            // With several rows selected the detail pane shows how many, not a terminal.
+            session.isShown = isShowing && !isHomeShown && multiSelection.count < 2 && session.isSelected
             if session.isShown { notifier?.clear(id) }
         }
     }

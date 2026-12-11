@@ -148,7 +148,7 @@ final class LaneMenuTests: XCTestCase {
     func testNamesAreTheHouseNames() {
         var s = LaneMenuState()
         s.laneTitle = "Docs"
-        XCTAssertEqual(LaneMenuCommand.stop.title(for: s), "Stop Agent…")
+        XCTAssertEqual(LaneMenuCommand.stop.title(for: s), "Stop Agent")
         XCTAssertEqual(LaneMenuCommand.close.title(for: s), "Close (Keep Running)")
         XCTAssertEqual(LaneMenuCommand.open.title(for: s), "Open Docs")
         XCTAssertEqual(LaneMenuCommand.message.title(for: s), "Message Agent…")
@@ -232,17 +232,16 @@ final class LaneMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testStopEndsTheSessionAndAsksFirst() {
+    func testStopEndsTheSessionAtOnceAndOffersUndo() {
         let spy = SpyBackend()
         let store = store(spy)
         store.sync(lanes: [AgentLane(id: "a", title: "A", backendID: "spy", isClosable: true)])
         let session = try! XCTUnwrap(store.sessions["a"])
-        // The menu only asks; nothing is stopped until the person confirms.
+        // Stopping keeps the conversation, so nothing asks: it stops, and the sidebar's note has Undo.
         store.perform(.stop, on: session, openWindow: nil)
-        XCTAssertEqual(store.menus.pendingStop, .init(id: "a", title: "A"))
-        XCTAssertEqual(spy.stops.count, 0)
-        store.stop("a")
         XCTAssertEqual(spy.stops.count, 1)
+        XCTAssertEqual(store.sidebarNote?.text, "Stopped A")
+        XCTAssertEqual(store.sidebarNote?.canUndo, true)
         store.detachAll()
     }
 

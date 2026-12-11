@@ -251,8 +251,23 @@ public final class OpenLaneCoordinator {
     }
 
     private func changed() {
+        if batchDepth > 0 { changedInBatch = true; return }
         save()
         sync()
+    }
+
+    private var batchDepth = 0
+    private var changedInBatch = false
+
+    /// Record everything `changes` does as one change: one save and one sync round when it ends, not one per row.
+    /// What the person does to several rows at once (Close or Stop on a multiple selection) goes through here.
+    public func batch(_ changes: () -> Void) {
+        batchDepth += 1
+        changes()
+        batchDepth -= 1
+        guard batchDepth == 0, changedInBatch else { return }
+        changedInBatch = false
+        changed()
     }
 
     // MARK: Losing authority

@@ -9,7 +9,7 @@ import AgentsMateStatus
 enum EndedAgentWayOut: Equatable {
     /// A Claude background row: Resume continues the row's own conversation, by its exact session id, in this pane.
     case resume
-    /// A Claude tmux row: Reattach would attach the same dead pane again, so the way out is Stop Agent…, which ends
+    /// A Claude tmux row: Reattach would attach the same dead pane again, so the way out is Stop Agent, which ends
     /// that tmux session after asking; Reattach then runs the lane's wrapper again.
     case stop
     /// No command can safely do it from here; the bar says what to do.
@@ -42,7 +42,7 @@ extension AgentLaneStore {
     static func endedAgentText(_ way: EndedAgentWayOut, title: String) -> String {
         switch way {
         case .resume: "\(title)'s Claude session has ended. Resume continues the same conversation in this pane."
-        case .stop: "Claude has ended in \(title)'s terminal. Stop Agent… ends this terminal's session; Reattach then starts the lane again."
+        case .stop: "Claude has ended in \(title)'s terminal. Stop Agent ends this terminal's session; Reattach then starts the lane again."
         case .message: "Claude has ended in \(title)'s terminal. Close this row and start a new session for the folder from the + menu."
         }
     }
