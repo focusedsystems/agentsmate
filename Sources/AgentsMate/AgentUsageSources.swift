@@ -31,8 +31,9 @@ public enum AgentUsageSources {
         let local = CodexSessionUsageSource()
         let hosts = remoteHosts(nil, fallbackHosts: fallbackHosts, selfNames: selfNames)
         let remotes = hosts.map { name in
-            CodexRemoteUsageSource(command: ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", name,
-                                             CodexRemoteUsageSource.script])
+            let ssh = ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", name]
+            return CodexRemoteUsageSource(command: ssh + [CodexRemoteUsageSource.script],
+                                          accountCommand: ssh + [CodexRemoteUsageSource.accountScript])
         }
         return remotes.isEmpty ? local : FallbackUsageSource(primary: local, fallbacks: remotes)
     }
@@ -114,10 +115,26 @@ public final class CodexRemoteUsageSource: AgentUsageSource, @unchecked Sendable
     public var unknownAgent: String? { "Codex" }
     public let command: [String]
     public let interval: TimeInterval
+    /// An `ssh` running ``accountScript``: Codex's own account read there,
+    /// for a Mac whose session files are old because Codex no longer writes
+    /// them. Run at most once per `accountInterval`; nil skips it.
+    public let accountCommand: [String]?
+    public let accountInterval: TimeInterval
     let runner: @Sendable ([String], TimeInterval) -> String
     private let lock = NSLock()
     private var texts: [String] = []
     private var nextRun = Date.distantPast
+    private var nextAccountRun = Date.distantPast
+    private var account: (text: String, at: Date)?
+
+    /// Asks `codex app-server` there for `account/rateLimits/read` and prints
+    /// the reply line; prints nothing when Codex is missing or does not answer.
+    public static let accountScript = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; "
+        + "command -v codex >/dev/null 2>&1 || exit 0; "
+        + "{ printf '%s\\n' "
+        + "'{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agentsmate\",\"version\":\"1\"}}}' "
+        + "'{\"method\":\"initialized\"}' '{\"id\":2,\"method\":\"account/rateLimits/read\"}'; sleep 6; } "
+        + "| codex app-server 2>/dev/null | grep -m1 '\"id\":2'"
 
     /// Prints the last 256 KB of each of the three newest session files,
     /// newest first, each followed by ``separator``.
@@ -125,15 +142,20 @@ public final class CodexRemoteUsageSource: AgentUsageSource, @unchecked Sendable
     public static let script = "cd ~/.codex/sessions 2>/dev/null || exit 0; ls -t */*/*/*.jsonl 2>/dev/null | head -3 | "
         + "while read -r f; do tail -c 262144 \"$f\"; echo; echo '\(separator)'; done"
 
-    public convenience init(command: [String], interval: TimeInterval = 60) {
-        self.init(command: command, interval: interval, runner: { argv, timeout in
+    public convenience init(command: [String], interval: TimeInterval = 60,
+                            accountCommand: [String]? = nil, accountInterval: TimeInterval = 600) {
+        self.init(command: command, interval: interval, accountCommand: accountCommand, accountInterval: accountInterval,
+                  runner: { argv, timeout in
             LaneRowMetadataReader.run(argv[0], Array(argv.dropFirst()), timeout: timeout)
         })
     }
 
-    init(command: [String], interval: TimeInterval, runner: @escaping @Sendable ([String], TimeInterval) -> String) {
+    init(command: [String], interval: TimeInterval, accountCommand: [String]? = nil, accountInterval: TimeInterval = 600,
+         runner: @escaping @Sendable ([String], TimeInterval) -> String) {
         self.command = command
         self.interval = interval
+        self.accountCommand = accountCommand
+        self.accountInterval = accountInterval
         self.runner = runner
     }
 
@@ -151,10 +173,30 @@ public final class CodexRemoteUsageSource: AgentUsageSource, @unchecked Sendable
             if !parts.isEmpty { texts = parts }
             lock.unlock()
         }
+        refreshAccount(now: now)
         lock.lock()
         let current = texts
+        let last = account
         lock.unlock()
-        return CodexSessionUsageSource.usage(fromNewestFirst: current, now: now)
+        let fromSessions = CodexSessionUsageSource.usage(fromNewestFirst: current, now: now)
+        let fromAccount = last.flatMap { CodexLimitsReader.parseUsage($0.text, readAt: $0.at) }?.current(at: now)
+        return CodexSessionUsageSource.preferred(sessions: fromSessions, account: fromAccount, now: now)
+    }
+
+    /// Runs the account read when due. A failed or silent `ssh` leaves the
+    /// last answer as it was and says nothing.
+    private func refreshAccount(now: Date) {
+        guard let accountCommand, let executable = accountCommand.first, executable.hasPrefix("/") else { return }
+        lock.lock()
+        let due = now >= nextAccountRun
+        if due { nextAccountRun = now.addingTimeInterval(accountInterval) }
+        lock.unlock()
+        guard due else { return }
+        let output = runner(accountCommand, 20)
+        guard CodexLimitsReader.parseUsage(output) != nil else { return }
+        lock.lock()
+        account = (output, now)
+        lock.unlock()
     }
 
     static func split(_ output: String) -> [String] {

@@ -111,6 +111,25 @@ final class FreshestUsageTests: XCTestCase {
         XCTAssertEqual(usage.windows.first?.percent, 42)
         XCTAssertEqual(usage.readAt, CodexSessionUsageSource.recordDate("2026-11-26T17:00:00.000Z"))
     }
+
+    func testTheRemoteAccountReadFillsInAndAFailedSshStaysQuiet() {
+        final class Calls: @unchecked Sendable { var accounts = 0 }
+        let calls = Calls()
+        let reply = #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1797262197},"secondary":null,"rateLimitReachedType":"workspace_member_credits_depleted"}}}"#
+        let source = CodexRemoteUsageSource(command: ["/usr/bin/ssh", "host", "sessions"], interval: 60,
+                                            accountCommand: ["/usr/bin/ssh", "host", "account"], accountInterval: 600) { argv, _ in
+            if argv.last == "account" { calls.accounts += 1; return reply }
+            return ""
+        }
+        let usage = source.read()
+        XCTAssertEqual(usage?.windows.first?.percent, 100)
+        XCTAssertEqual(usage?.note, "Credits Depleted")
+        _ = source.read()
+        XCTAssertEqual(calls.accounts, 1, "one account read per interval")
+        let offline = CodexRemoteUsageSource(command: ["/usr/bin/ssh", "host", "sessions"], interval: 60,
+                                             accountCommand: ["/usr/bin/ssh", "host", "account"]) { _, _ in "" }
+        XCTAssertNil(offline.read())
+    }
 }
 
 final class UsagePaceLineTests: XCTestCase {
