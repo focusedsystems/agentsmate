@@ -961,12 +961,12 @@ public struct SSHSharedLaneTransport: SharedLaneTransport {
         let reading = DispatchGroup()
         reading.enter()
         DispatchQueue.global(qos: .utility).async {
-            output = BoundedProcessOutput.drain(stdout.fileHandleForReading, limit: 16 << 20) { BoundedProcessOutput.end(process) }
+            output = BoundedProcessOutput.drain(stdout.fileHandleForReading, limit: 16 << 20, process: process) { BoundedProcessOutput.end(process) }
             reading.leave()
         }
         reading.enter()
         DispatchQueue.global(qos: .utility).async {
-            errors = BoundedProcessOutput.drain(stderr.fileHandleForReading, limit: 64 << 10) { BoundedProcessOutput.end(process) }
+            errors = BoundedProcessOutput.drain(stderr.fileHandleForReading, limit: 64 << 10, process: process) { BoundedProcessOutput.end(process) }
             reading.leave()
         }
         if done.wait(timeout: .now() + timeout) == .timedOut {

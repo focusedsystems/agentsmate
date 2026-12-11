@@ -196,12 +196,19 @@ final class WorkspaceMenuTests: XCTestCase {
 
     // MARK: Routing
 
-    func testARunningSessionIsAttachedTheMostRecentOneWhenSeveralRun() {
+    func testARunningWorkspaceStartsAnotherLaneInsteadOfReusingTheRunningOne() {
         let hive = folder("Hive")
         let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
         addLane(store, "old", in: hive); addLane(store, "new", in: hive); addLane(store, "stopped", in: hive)
         run(store, "old", at: Date().addingTimeInterval(-600)); run(store, "new", at: Date())
-        XCTAssertEqual(store.workspaceRoute(entry("Hive", nil, folder: hive)), .attach("new"))
+        XCTAssertEqual(store.workspaceRoute(entry("Hive", nil, folder: hive)), .new)
+        let before = Set(store.lanes.map(\.id))
+        XCTAssertEqual(store.openWorkspace(entry("Hive", nil, folder: hive)), .new)
+        let added = Set(store.lanes.map(\.id)).subtracting(before)
+        XCTAssertEqual(added.count, 1, "a lane of its own in the same folder")
+        store.collapseDuplicateLanes()
+        XCTAssertTrue(before.union(added).isSubset(of: Set(store.lanes.map(\.id))),
+                      "a different session in the same folder is no duplicate")
         store.detachAll()
     }
 
@@ -259,13 +266,15 @@ final class WorkspaceMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testClickingARunningRowSelectsItsLane() {
+    func testClickingARunningWorkspaceSelectsANewLaneNotTheRunningOne() {
         let hive = folder("Hive")
         let store = makeStore(workspaces: { [self] in [entry("Hive", nil, folder: hive)] })
         addLane(store, "old", in: hive); addLane(store, "new", in: hive)
         run(store, "new")
         click(menu(store), "Hive")
-        XCTAssertEqual(store.selectedID, "new")
+        XCTAssertNotNil(store.selectedID)
+        XCTAssertFalse(["old", "new"].contains(store.selectedID ?? ""), "the click opens a lane of its own")
+        XCTAssertEqual(store.lanes.count, 3)
         store.detachAll()
     }
 
@@ -372,7 +381,7 @@ final class WorkspaceMenuTests: XCTestCase {
         XCTAssertEqual(store.workspaceState(local), .stopped)
         XCTAssertEqual(store.workspaceState(far), .running(2))
         XCTAssertEqual(store.workspaceRoute(local), .continue("local"))
-        if case .attach = store.workspaceRoute(far) {} else { XCTFail("the hub entry attaches its running session") }
+        if case .continue = store.workspaceRoute(far) { XCTFail("the hub entry's running sessions are counted there") }
         store.detachAll()
     }
 
@@ -411,7 +420,8 @@ final class WorkspaceMenuTests: XCTestCase {
         addLane(store, "far", in: hive, host: "hub")
         XCTAssertEqual(store.workspaceRoute(far), .continue("far"))
         run(store, "far")
-        XCTAssertEqual(store.workspaceRoute(far), .attach("far"))
+        // Running there, it gets another lane there when one can be started from here, and is attached otherwise.
+        XCTAssertEqual(store.workspaceRoute(far), store.canStartNewSession(in: far) ? .new : .attach("far"))
         store.detachAll()
     }
 
@@ -484,6 +494,20 @@ final class WorkspaceMenuTests: XCTestCase {
         let alternate = menu(store).items.first { $0.isAlternate }
         XCTAssertEqual(alternate?.isEnabled, false)
         XCTAssertNotNil(alternate?.toolTip)
+        store.detachAll()
+    }
+
+    func testDuplicatingAHubRowFromAClientStartsASecondLaneOnTheHub() throws {
+        let hive = folder("Hive")
+        let store = makeStore(extra: [wrapper(), ClaudeBackgroundLaneBackend(id: "bg", displayName: "Claude (Background)")])
+        addLane(store, "far", in: hive, host: "hub", backend: "bg")
+        XCTAssertTrue(store.canDuplicate("far"), "a hub row can be copied from here")
+        let copy = try XCTUnwrap(store.duplicate("far", origin: .person))
+        XCTAssertNotEqual(copy.id, "far")
+        XCTAssertEqual(copy.lane.host, "hub", "the copy runs on the hub, beside its source")
+        XCTAssertEqual(copy.lane.backendID, "app.claude", "started there by the wrapper, which this Mac can reach")
+        store.collapseDuplicateLanes()
+        XCTAssertEqual(Set(store.lanes.map(\.id)), ["far", copy.id], "two live lanes, not a duplicate")
         store.detachAll()
     }
 }

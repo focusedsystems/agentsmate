@@ -45,10 +45,18 @@ extension AgentLaneStore {
         }
         let records = (try? Data(contentsOf: backend.agentsListCache))
             .map { ClaudeAgentsList.parse($0, includeInteractive: false) } ?? []
-        guard let record = Self.record(for: id, in: records), let short = record.agentID else {
+        var host: String?
+        var found = Self.record(for: id, in: records)
+        if found == nil, let elsewhere = hostRecord(for: id) {
+            host = elsewhere.host
+            found = elsewhere.record
+        }
+        guard let record = found, let short = record.agentID else {
             return resumeEnded(conversation: id, backend: backend, section: section)
         }
-        let lane = Self.lane(attaching: record, shortID: short, backendID: backend.id, section: section)
+        var lane = Self.lane(attaching: record, shortID: short, backendID: backend.id, section: section)
+        // A session another Mac runs, the hub most often, is attached there over ssh, as a listed row on it is.
+        lane.host = host
         layout.move(lane.id, to: section)
         guard add(lane, origin: .person) != nil else { return .notFound(id) }
         return .opened(lane.id)
@@ -75,6 +83,19 @@ extension AgentLaneStore {
         session.attachOnlyLaunch = launch
         open(lane.id, origin: .person)
         return .opened(lane.id)
+    }
+
+    /// A running session with `id` on another Mac, from what that Mac last said it runs: the hub first, then the rest
+    /// in name order. Nil when no other Mac has listed it.
+    func hostRecord(for id: String) -> (host: String, record: LaneStatus)? {
+        let selfName = listingHosts?.selfName
+        let hub = listingHosts?.hub?.name
+        let names = hostListings.keys.filter { $0 != selfName && !$0.isEmpty }
+            .sorted { ($0 == hub ? 0 : 1, $0) < ($1 == hub ? 0 : 1, $1) }
+        for name in names {
+            if let record = hostListings[name].flatMap({ Self.record(for: id, in: $0.claude) }) { return (name, record) }
+        }
+        return nil
     }
 
     /// The row that holds `id`, as its short id or its conversation's.

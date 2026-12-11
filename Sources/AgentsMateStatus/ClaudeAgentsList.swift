@@ -125,7 +125,11 @@ public enum ClaudeAgentsList {
         guard (try? process.run()) != nil else { return nil }
         let deadline = DispatchTime.now() + timeout
         DispatchQueue.global(qos: .background).asyncAfter(deadline: deadline) { if process.isRunning { process.terminate() } }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // Not to end of file alone: a terminal started while this ran can hold the pipe open for hours.
+        let data = BoundedProcessOutput.drain(pipe.fileHandleForReading, limit: 32 << 20, process: process,
+                                              deadline: Date().addingTimeInterval(timeout + 3)) {
+            if process.isRunning { process.terminate() }
+        }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         return data

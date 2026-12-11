@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftTerm
+import AgentsMateStatus
 
 /// What an ``AgentProcessTerminalView`` tells its owner.
 public protocol AgentProcessTerminalViewDelegate: AnyObject {
@@ -64,6 +65,8 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
 
     public func startProcess(executable: String = "/bin/bash", args: [String] = [], environment: [String]? = nil,
                              execName: String? = nil, currentDirectory: String? = nil) {
+        // A helper's pipe open right now must not be inherited by a terminal that runs for hours.
+        InheritedDescriptors.closeOnExec()
         process.startProcess(executable: executable, args: args, environment: environment,
                              execName: execName, currentDirectory: currentDirectory)
     }

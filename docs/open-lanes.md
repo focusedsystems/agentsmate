@@ -234,3 +234,23 @@ Stop in the dashboard ends a session from another process, which has no replica 
 - Typing is never interrupted: no view closes, no selection moves, while keys are being typed.
 - Sleep and wake: nothing attaches while the Mac sleeps, and after the wake only a lane newly opened elsewhere connects.
 - A lane with no recorded identity (opened before its session existed, or from before the field) shows click-to-connect and nothing is attached.
+
+## Several lanes in one workspace
+
+Choosing a workspace in the New menu that already runs a session starts another lane in it, a session of its own with
+the next free variant, the same as Option-choosing it. It never jumps to or reuses the running row; that row is still
+in the sidebar. Only when nothing can start a session there from this Mac does the choice attach the running one. A
+stopped workspace is continued as before. Duplicate on a row that runs on another Mac, the hub seen from a client,
+copies it there through the app's wrapper, so the copy is a second live lane beside its source. Neither one is
+collapsed as a duplicate, because each has its own session.
+
+Open Session by ID looks in this Mac's own `claude agents` list first, then in what the other Macs last listed, the
+hub first, and attaches a session found there over ssh, as a listed row on that Mac is.
+
+## Helpers and terminals
+
+Every terminal is started with each of the app's open descriptors marked close-on-exec, so a pipe a helper is reading
+at that moment (a host listing, a tmux listing, `claude agents`) is never inherited by `claude attach`, `ssh -t` or
+`tmux attach`. Reading a helper's output also stops a moment after the helper exits, or at its deadline, rather than
+waiting for an end of file. Before both, a terminal started during a sweep held the pipe open for hours, the sweep never
+finished, the hosts were never asked again, and rows stopped attaching.

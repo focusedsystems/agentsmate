@@ -63,6 +63,25 @@ final class OpenSessionByIDTests: XCTestCase {
         store.detachAll()
     }
 
+    func testAnIdOnlyTheHubRunsOpensALaneAttachedThere() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = store(cache: try list(dir))
+        let hosts = AgentHosts(hosts: [.init(name: "hub-mac", role: .hub, platform: "mac"),
+                                       .init(name: "laptop", role: .client, platform: "mac")], selfName: "laptop")
+        let record = LaneStatus(agent: "claude", state: .waitingForInput, lane: "Ledger Prep", directory: "/w/ledger",
+                                sessionID: "d5d257ef-0000-4000-8000-000000000000", event: ClaudeAgentsList.event,
+                                agentID: "d5d257ef")
+        store.received(HostSessionListing(claude: [record]), from: "hub-mac", hosts: hosts)
+        guard case .opened(let id) = store.openSession(id: "d5d257ef", in: nil) else {
+            return XCTFail("a session the hub runs should open, though this Mac's own list does not have it")
+        }
+        let lane = try XCTUnwrap(store.lanes.first { $0.id == id })
+        XCTAssertEqual(lane.agentSessionID, "d5d257ef")
+        XCTAssertEqual(lane.host, "hub-mac", "it is attached on the hub, over ssh")
+        store.detachAll()
+    }
+
     func testAnIdNoSessionHasOpensNothing() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
