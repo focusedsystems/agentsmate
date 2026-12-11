@@ -585,12 +585,13 @@ open class AgentTerminalView: AgentProcessTerminalView {
     /// leaves it and it is http, https or mailto.
     public func openLink(_ url: URL) {
         if onOpenLink?(url) == true { return }
-        if TerminalLinks.opensInSystem(url) { openInSystem(url) }
+        if TerminalLinks.opensInSystem(url) || TerminalLinks.isBoardsReferenceLink(url) { openInSystem(url) }
     }
 
-    /// Opens a link the app left, after the scheme check: a pull request,
-    /// pipeline or commit link goes to AgentsMate.app when it is installed.
-    /// Tests replace it.
+    /// Opens a link the app left, after the scheme check: the app's own
+    /// view takes what it can show, such as a work item, and a pull request,
+    /// pipeline, commit or work item link otherwise goes to AgentsMate.app
+    /// when it is installed. Tests replace it.
     var openInSystem: (URL) -> Void = { AgentsMateRouting.open($0) }
 
     /// Stands in as SwiftTerm's terminal delegate so its own link opener
@@ -712,7 +713,11 @@ open class AgentTerminalView: AgentProcessTerminalView {
             guard let line = terminal.getLine(row: index) else { return [] }
             return (0..<min(terminal.cols, line.count)).map { terminal.getCharacter(for: line[$0]) }
         }
-        return TerminalLinks.detectedURL(inWrappedRows: rows, row: row - first, column: column)
+        if let url = TerminalLinks.detectedURL(inWrappedRows: rows, row: row - first, column: column) { return url }
+        // An Azure Boards reference such as the one a commit message carries.
+        let offset = rows[..<(row - first)].reduce(0) { $0 + $1.count } + column
+        return TerminalLinks.detectedBoardsReference(in: Array(rows.joined()), at: offset)
+            .flatMap(AgentsMateLink.appURL(forReference:))
     }
 
     /// Whether `line` continues the row above it because the text before it

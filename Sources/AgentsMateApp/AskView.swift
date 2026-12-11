@@ -134,7 +134,17 @@ private struct AnswerRow: View {
                 .font(.caption).foregroundStyle(.secondary)
                 if !answer.why.isEmpty { Text(answer.why).font(.callout).lineLimit(3) }
                 if !answer.workItems.isEmpty {
-                    Text(answer.workItems.joined(separator: "  ")).font(.caption).foregroundStyle(.secondary)
+                    // An Azure Boards reference opens in this app's Projects.
+                    HStack(spacing: 8) {
+                        ForEach(answer.workItems, id: \.self) { item in
+                            if let link = AgentsMateLink.appURL(forReference: item) {
+                                Link(item, destination: link).help("Open \(item) in Projects")
+                            } else {
+                                Text(item).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .font(.caption)
                 }
             }
             Spacer(minLength: 8)

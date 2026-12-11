@@ -76,6 +76,8 @@ extension DevelopmentHub {
         case .pipeline:
             guard parts.count >= 5, parts[2] == "actions", parts[3] == "runs", isNumber(parts[4]) else { return nil }
             return DevItemAddress(kind: .run, remote: remote, item: parts[4], webAddress: text)
+        case .workItem:
+            return nil // Projects shows it, not Development.
         }
     }
 
@@ -118,6 +120,8 @@ extension DevelopmentHub {
                   let id = items.first(where: { $0.name == "buildId" })?.value, isNumber(id) else { return nil }
             return DevItemAddress(kind: .run, remote: project + "/", item: id, organization: organization,
                                   webAddress: text)
+        case .workItem:
+            return nil
         }
     }
 }
