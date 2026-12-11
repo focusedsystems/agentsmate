@@ -2,20 +2,17 @@ import SwiftUI
 import AppKit
 
 /// The dialogs a lane's contextual menu can ask for: rename, change icon,
-/// confirm an agent switch, new section. One per view that shows lane menus
+/// new section, open a session by id. One per view that shows lane menus
 /// (the sidebar, All Agents), presented by ``LaneMenuSheets`` on that view.
 @MainActor
 final class LaneMenuPresentation: ObservableObject {
     @Published var renamingLane: AgentLane.ID?
     @Published var laneName = ""
-    @Published var pendingSwitch: PendingSwitch?
     @Published var choosingIcon: AgentLane.ID?
     @Published var showingNewSection = false
     @Published var newSectionName = ""
     /// The row a New Section… from its menu moves into the new section.
     @Published var newSectionLane: AgentLane.ID?
-    /// The lane Stop Agent… is asking about.
-    @Published var pendingStop: PendingStop?
     /// Open Session by ID… is asking for an id, to open in this section.
     @Published var openingSessionIn: SessionTarget?
     @Published var sessionIDText = ""
@@ -26,16 +23,6 @@ final class LaneMenuPresentation: ObservableObject {
         var section: String?
     }
 
-    struct PendingStop: Equatable {
-        var id: AgentLane.ID
-        var title: String
-    }
-
-    struct PendingSwitch: Equatable {
-        var id: AgentLane.ID
-        var backendID: String
-        var title: String
-    }
 
     func rename(_ session: AgentLaneSession) {
         laneName = session.customTitle ?? session.title
@@ -50,7 +37,7 @@ final class LaneMenuPresentation: ObservableObject {
 }
 
 /// Presents what a ``LaneContextMenu`` asked for: the icon picker sheet and
-/// the rename, switch and new-section alerts.
+/// the rename, new-section and session-id alerts.
 struct LaneMenuSheets: ViewModifier {
     @ObservedObject var store: AgentLaneStore
     @ObservedObject var presentation: LaneMenuPresentation
@@ -91,16 +78,6 @@ struct LaneMenuSheets: ViewModifier {
             } message: {
                 Text("Leave it empty to go back to the automatic name.")
             }
-            .alert("Stop \(presentation.pendingStop?.title ?? "this agent")?",
-                   isPresented: Binding(get: { presentation.pendingStop != nil },
-                                        set: { if !$0 { presentation.pendingStop = nil } })) {
-                Button("Stop Agent", role: .destructive) {
-                    if let p = presentation.pendingStop { store.stop(p.id) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This ends the agent's process. Its conversation is kept, and opening the lane again resumes it. Close leaves the agent running instead.")
-            }
             .alert("Open Session by ID", isPresented: Binding(get: { presentation.openingSessionIn != nil },
                                                               set: { if !$0 { presentation.openingSessionIn = nil } })) {
                 TextField("Session ID", text: $presentation.sessionIDText)
@@ -128,15 +105,6 @@ struct LaneMenuSheets: ViewModifier {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(presentation.sessionIDFailure ?? "")
-            }
-            .alert("Switch the agent?", isPresented: Binding(get: { presentation.pendingSwitch != nil },
-                                                             set: { if !$0 { presentation.pendingSwitch = nil } })) {
-                Button("Switch") {
-                    if let p = presentation.pendingSwitch { store.switchBackend(p.id, to: p.backendID) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("\(presentation.pendingSwitch?.title ?? "This lane") is working. Switching restarts its terminal.")
             }
     }
 }
@@ -344,7 +312,11 @@ extension AgentLaneStore {
         let lane = session.lane
         guard lane.isClosable else { return reopen(lane.id, as: backendID) }
         if session.status == .running {
-            menus.pendingSwitch = .init(id: lane.id, backendID: backendID, title: session.title)
+            // Switching restarts the terminal of an agent that is working, and what it was doing there is lost: the one
+            // question left, asked as a sheet on the window.
+            WindowSheet.confirm("Switch \(session.title) to another agent?",
+                                informativeText: "\(session.title) is working. Switching restarts its terminal.",
+                                button: "Switch") { [weak self] in self?.switchBackend(lane.id, to: backendID) }
         } else {
             switchBackend(lane.id, to: backendID)
         }

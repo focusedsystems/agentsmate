@@ -195,14 +195,19 @@ public extension LaneBackend {
 }
 
 /// Tells the person a Stop was not confirmed, with what the stop said. It does not say the session is still running.
+/// It is said in the sidebar's note of the store that last stopped something, never in a dialog that stops the app.
 @MainActor
 enum LaneStopReport {
+    static weak var reporter: AgentLaneStore?
+
     static func failed(_ title: String, _ message: String?) {
+        if let reporter { return reporter.reportStopNotConfirmed(title, message) }
+        guard NSApp?.isRunning == true, let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Stop was not confirmed for “\(title)”"
         alert.informativeText = message ?? "It is not known whether the session is still running."
-        alert.runModal()
+        alert.beginSheetModal(for: window)
     }
 }
 

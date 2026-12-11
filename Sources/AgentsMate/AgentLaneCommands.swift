@@ -44,8 +44,11 @@ public struct AgentLaneCommands: Commands {
     private var noun: String { labels.laneNoun.capitalized }
 
     /// Mark Read acts on the inbox's selected row while the inbox is in
-    /// front, and on the selected lane otherwise.
-    private var markReadTarget: AgentLane.ID? { inboxSelection ?? store.selectedID }
+    /// front, and on the selected lanes otherwise.
+    private var markReadTargets: [AgentLane.ID] {
+        if let inboxSelection { return [inboxSelection] }
+        return store.multiSelection.count > 1 ? store.commandTargets : store.selectedID.map { [$0] } ?? []
+    }
 
     public var body: some Commands {
         CommandGroup(before: .sidebar) {
@@ -115,8 +118,8 @@ public struct AgentLaneCommands: Commands {
             }
             .laneShortcut(store.shortcuts.binding(for: .jumpToUnread))
             .disabled(store.unreadLanes.isEmpty)
-            Button("Mark Read") { if let id = markReadTarget { store.markRead(id) } }
-                .disabled(markReadTarget.flatMap { store.sessions[$0]?.needsAttention } != true)
+            Button("Mark Read") { store.markRead(markReadTargets) }
+                .disabled(!markReadTargets.contains { store.sessions[$0]?.needsAttention == true })
             Button("Mark All Read") { store.markAllRead() }
                 .disabled(store.unreadLanes.isEmpty)
             AgentMessageMenuItem(store: store, reveal: reveal)
@@ -140,7 +143,10 @@ public struct AgentLaneCommands: Commands {
             // The selected lane's own menu, the one its row shows: the same
             // commands, names and shortcuts. Mark Read and Message Agent are
             // listed above, where Mark Read also follows the inbox's selection.
-            if let session = store.selected {
+            // With several rows selected, the commands that make sense for all of them, on the same keys.
+            if store.multiSelection.count > 1 {
+                LaneBatchMenu(store: store, ids: store.commandTargets, unavailable: .dimmed, reveal: reveal)
+            } else if let session = store.selected {
                 LaneContextMenu(store: store, session: session, hiding: [.markRead, .message],
                                 unavailable: .dimmed, reveal: reveal)
             } else {

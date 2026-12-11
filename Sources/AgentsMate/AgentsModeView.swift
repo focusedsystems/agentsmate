@@ -69,6 +69,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     @State private var savingWorkspace = false
     @State private var workspaceName = ""
     @State private var message = ""
+    @Environment(\.undoManager) private var undoManager
 
     public init(store: AgentLaneStore, labels: AgentsModeLabels = .init(), rowActions: [LaneAction] = [],
                 @ViewBuilder accessory: () -> Accessory) {
@@ -127,10 +128,18 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         // the keyboard, ahead of any app shortcut on the same keys.
         .background(LaneListKeys(store: store))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let usage = store.usage {
-                AgentUsageFooter(model: usage, barBackground: inDock)
+            VStack(spacing: 0) {
+                // What a Stop did, with Undo: in the window, never a dialog over it.
+                if let note = store.sidebarNote {
+                    LaneSidebarNoteBar(store: store, note: note)
+                }
+                if let usage = store.usage {
+                    AgentUsageFooter(model: usage, barBackground: inDock)
+                }
             }
         }
+        .onAppear { store.undoManager = undoManager }
+        .onChange(of: undoManager) { store.undoManager = undoManager }
         .alert("Save Lanes as Workspace", isPresented: $savingWorkspace) {
             TextField("Name", text: $workspaceName)
             Button("Save") { store.saveWorkspace(named: workspaceName.trimmingCharacters(in: .whitespaces)) }
@@ -187,17 +196,20 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             .onDisappear { store.sidebarHeader.report(nil) }
         }
         .contextMenu(forSelectionType: AgentLane.ID.self) { ids in
-            if let id = ids.first, let session = store.sessions[id] {
+            // A click on a row of a multiple selection acts on all of it; a click on any other row, on that row alone.
+            if ids.count > 1 {
+                LaneBatchMenu(store: store, ids: store.orderedTargets(ids))
+            } else if let id = ids.first, let session = store.sessions[id] {
                 LaneContextMenu(store: store, session: session, rowActions: rowActions)
             } else if ids.isEmpty {
                 // The list's empty space: the + button's menu.
                 newLaneItems(store.newSessionGroupForSelection)
             }
         } primaryAction: { ids in
-            if let id = ids.first { store.openAction(id) }
+            if ids.count == 1, let id = ids.first { store.openAction(id) }
         }
         .onDeleteCommand {
-            if !store.isHomeShown, let id = store.selectedID, (store.selected?.lane.isClosable == true || store.isDetached(id)) { store.close(id, origin: .person) }
+            store.closeLanes(store.deletable(store.commandTargets), origin: .person)
         }
         // Right and Left Arrow open and close the selected lane's other
         // sessions, as they do for a disclosure in any list.
@@ -238,7 +250,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     /// Open or close the other sessions of the selected lane; ignored, so the
     /// key goes on to the list, when it has none or is already so.
     private func setSelectedSiblings(expanded: Bool) -> KeyPress.Result {
-        guard !store.isHomeShown, let id = store.selectedID, store.siblingRows[id]?.isEmpty == false,
+        guard !store.isHomeShown, store.multiSelection.isEmpty, let id = store.selectedID, store.siblingRows[id]?.isEmpty == false,
               store.expandedSiblings.contains(id) != expanded else { return .ignored }
         store.setSiblingsExpanded(expanded, for: id)
         return .handled
@@ -430,15 +442,19 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         NewSessionMenuItems(store: store, group: group, scope: section, pastSessionScope: scope)
     }
 
-    private var selectionBinding: Binding<AgentLane.ID?> {
-        Binding(get: { store.isHomeShown ? nil : store.selectedID },
-                set: { id in
+    /// The list takes a multiple selection the Mac way: ⌘-click, ⇧-click, ⌘A and ⇧↑/⇧↓. One row selected is opened,
+    /// as a click always opened it; several are only selected, and the commands act on all of them.
+    private var selectionBinding: Binding<Set<AgentLane.ID>> {
+        Binding(get: { store.selectedLaneIDs },
+                set: { ids in
                     // A click hands the keyboard to the lane's terminal so
                     // typing goes straight to the agent. Moving through the
                     // list with the arrow keys attaches each lane but leaves
                     // the keyboard in the list; Return then hands it over.
                     let fromKeyboard = NSApp.currentEvent?.type == .keyDown
-                    if let id { store.open(id, focus: !fromKeyboard, origin: .person) }
+                    if case .single(let id) = store.selectRows(ids) {
+                        store.open(id, focus: !fromKeyboard, origin: .person)
+                    }
                 })
     }
 
@@ -710,6 +726,9 @@ public struct AgentLaneDetail<Empty: View>: View {
                 empty
             } else if store.isHomeShown {
                 AgentHomeView(store: store, labels: labels, rowActions: rowActions)
+            } else if store.multiSelection.count > 1 {
+                // As Mail and Finder do: how many are selected, and no one row's terminal.
+                LaneMultipleSelectionView(count: store.multiSelection.count, noun: labels.laneNoun)
             } else {
                 HStack(spacing: 0) {
                     if let session = store.selected {
@@ -796,7 +815,7 @@ struct LaneTerminalPane: View {
     }
 
     /// The bar for a row whose terminal is open but whose Claude has reported its session ended. The buttons are the
-    /// row menu's own Resume and Stop Agent…, and only a click runs them; Return is left to the terminal.
+    /// row menu's own Resume and Stop Agent, and only a click runs them; Return is left to the terminal.
     private func endedAgentBar(_ way: EndedAgentWayOut) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "pause.circle").foregroundStyle(.secondary)
@@ -807,7 +826,7 @@ struct LaneTerminalPane: View {
                 Button("Resume") { store.resumeBackground(session.id, stoppingBackground: false) }
                     .help(LaneMenuCommand.resume.help(for: LaneMenuState()) ?? "")
             case .stop:
-                Button("Stop Agent…") { store.menus.pendingStop = .init(id: session.id, title: session.title) }
+                Button("Stop Agent") { store.stopLanes([session.id]) }
                     .help(LaneMenuCommand.stop.help(for: LaneMenuState()) ?? "")
             case .message:
                 EmptyView()
@@ -1481,7 +1500,7 @@ final class LaneListKeysView: NSView {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard let store, event.window === window, listHasKeyboard,
+        guard let store, event.window === window, listHasKeyboard, store.multiSelection.isEmpty,
               let kind = store.shortcuts.reopenKind(for: event),
               store.configuration.shortcuts.contains(.reopen) else { return false }
         return store.reopenSelected(kind: kind)

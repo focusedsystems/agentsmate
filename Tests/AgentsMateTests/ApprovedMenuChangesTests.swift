@@ -61,11 +61,11 @@ final class ApprovedMenuChangesTests: XCTestCase {
         }
     }
 
-    func testCloseKeepsItsNameAndKeyAndStopStaysAsking() {
+    func testCloseKeepsItsNameAndKeyAndStopNoLongerAsks() {
         let state = LaneMenuState()
         XCTAssertEqual(LaneMenuCommand.close.title(for: state), "Close (Keep Running)")
         XCTAssertEqual(LaneMenuCommand.close.shortcutAction, .closeKeepRunning)
-        XCTAssertEqual(LaneMenuCommand.stop.title(for: state), "Stop Agent…")
+        XCTAssertEqual(LaneMenuCommand.stop.title(for: state), "Stop Agent", "no ellipsis: nothing more is asked")
         XCTAssertEqual(LaneShortcutBindings().binding(for: .closeKeepRunning), LaneKeyBinding("w", command: true, option: true))
         XCTAssertNil(LaneMenuCommand.detach.shortcutAction, "Detach never took a key, and Close does not inherit one")
         XCTAssertFalse(LaneShortcutAction.allCases.contains { $0.rawValue == "detach" })
@@ -82,7 +82,7 @@ final class ApprovedMenuChangesTests: XCTestCase {
         XCTAssertTrue(session.isAttached, "the terminal is not closed")
         XCTAssertNotNil(store.sessions["a"])
         XCTAssertTrue(store.lanes.contains { $0.id == "a" }, "the row is not closed")
-        XCTAssertNil(store.menus.pendingStop, "and nothing is asked or stopped in its place")
+        XCTAssertNil(store.sidebarNote, "and nothing is stopped in its place")
         XCTAssertEqual(LaneMenuCommand(rawValue: "detach"), .detach, "a saved name still decodes")
         store.detachAll()
     }
@@ -95,7 +95,7 @@ final class ApprovedMenuChangesTests: XCTestCase {
         XCTAssertTrue(store.isEnabled(.close, for: session))
         store.perform(.close, on: session, openWindow: nil)
         XCTAssertFalse(store.lanes.contains { $0.id == "a" })
-        XCTAssertNil(store.menus.pendingStop)
+        XCTAssertNil(store.sidebarNote, "Close stops nothing, so it leaves no Stop note")
         store.detachAll()
     }
 

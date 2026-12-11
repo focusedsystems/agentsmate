@@ -129,17 +129,16 @@ final class DeadLaneWayOutTests: XCTestCase {
         XCTAssertNil(r.store.endedAgentWayOut(for: r.session), "no session of its own to tie a record to")
     }
 
-    func testTheTmuxWayOutIsStopAgentWhichOnlyAsksAndNothingStartsMeanwhile() async throws {
+    func testTheTmuxWayOutIsStopAgentAndNothingStartsMeanwhile() async throws {
         let r = tmuxRig()
         try await report(r)
         XCTAssertTrue(r.store.isEnabled(.stop, for: r.session), "the row's menu and the Agent menu list the same command")
         XCTAssertTrue(LaneMenuPlan.commands(r.store.menuState(for: r.session)).contains(.stop))
         r.store.perform(.open, on: r.session, openWindow: nil)
         XCTAssertTrue(starts.isEmpty, "Open on a running terminal only shows it")
-        r.store.perform(.stop, on: r.session, openWindow: nil)
-        XCTAssertEqual(r.store.menus.pendingStop, .init(id: "a", title: "Alpha"), "it only asks; the person confirms")
+        // Stop now stops at once (with Undo in the sidebar's note), which here would run tmux; the batch tests cover it.
         XCTAssertTrue(starts.isEmpty)
-        XCTAssertTrue(AgentLaneStore.endedAgentText(.stop, title: "Alpha").contains("Stop Agent…"))
+        XCTAssertTrue(AgentLaneStore.endedAgentText(.stop, title: "Alpha").contains("Stop Agent"))
         XCTAssertTrue(AgentLaneStore.endedAgentText(.stop, title: "Alpha").contains("Reattach"))
     }
 

@@ -473,7 +473,7 @@ final class FoundRowCleanupTests: XCTestCase {
         let commands = LaneMenuPlan.items(state)
         XCTAssertTrue(commands.contains(.submenu(.mergeInto)))
         XCTAssertTrue(commands.contains(.command(.close)))
-        XCTAssertTrue(commands.contains(.command(.stop)), "Stop Agent… stays its own command")
+        XCTAssertTrue(commands.contains(.command(.stop)), "Stop Agent stays its own command")
         XCTAssertEqual(LaneMenuCommand.close.title(for: state), "Close (Keep Running)")
     }
 
