@@ -201,6 +201,66 @@ final class UsageTests: XCTestCase {
         XCTAssertNil(CodexLimitsReader.parse(#"{"id":1,"result":{"userAgent":"x"}}"#))
     }
 
+    static let depletedReply = #"{"id":2,"result":{"ordinaryUsageAllowed":false,"rateLimits":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1797262197},"secondary":null,"credits":{"hasCredits":false},"rateLimitReachedType":"workspace_member_credits_depleted"},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1797262197}}},"rateLimitUpsell":{"banner_type":"workspace_member_credits_depleted","reset_at":1797262197}}}"#
+
+    func testCodexAccountReplyBecomesUsage() throws {
+        let readAt = Date(timeIntervalSince1970: 1_796_900_000)
+        let usage = try XCTUnwrap(CodexLimitsReader.parseUsage(Self.depletedReply, readAt: readAt))
+        XCTAssertEqual(usage.agent, "Codex")
+        XCTAssertEqual(usage.windows.count, 1)
+        XCTAssertEqual(usage.windows[0].label, "Week")
+        XCTAssertEqual(usage.windows[0].percent, 100)
+        XCTAssertEqual(usage.windows[0].resetsAt, Date(timeIntervalSince1970: 1_797_262_197))
+        XCTAssertEqual(usage.windows[0].length, 7 * 24 * 3600)
+        XCTAssertEqual(usage.note, "Credits Depleted")
+        XCTAssertEqual(usage.readAt, readAt)
+        XCTAssertTrue(usage.isDepleted)
+        XCTAssertEqual(usage.depletedUntil, Date(timeIntervalSince1970: 1_797_262_197))
+        XCTAssertNil(CodexLimitsReader.parseUsage(#"{"id":1,"result":{"userAgent":"x"}}"#))
+        XCTAssertNil(CodexLimitsReader.parseUsage(#"{"id":2,"result":{"rateLimits":{"primary":null,"secondary":null}}}"#))
+    }
+
+    func testAccountReadStandsInWhenSessionFilesGiveNothingCurrent() throws {
+        let now = Date(timeIntervalSince1970: 1_796_900_000)
+        let account = try XCTUnwrap(CodexLimitsReader.parseUsage(Self.depletedReply, readAt: now))
+        let old = AgentUsage(agent: "Codex", windows: [.init(label: "Week", percent: 30, resetsAt: now.addingTimeInterval(-86_400))],
+                             readAt: now.addingTimeInterval(-30 * 86_400))
+        XCTAssertEqual(CodexSessionUsageSource.preferred(sessions: old, account: account, now: now), account)
+        XCTAssertEqual(CodexSessionUsageSource.preferred(sessions: nil, account: account, now: now), account)
+    }
+
+    func testNewerAccountReadBeatsCurrentSessionFiles() throws {
+        let now = Date(timeIntervalSince1970: 1_796_900_000)
+        let account = try XCTUnwrap(CodexLimitsReader.parseUsage(Self.depletedReply, readAt: now))
+        let session = AgentUsage(agent: "Codex", windows: [.init(label: "Week", percent: 30, resetsAt: now.addingTimeInterval(3600))],
+                                 readAt: now.addingTimeInterval(-600))
+        XCTAssertEqual(CodexSessionUsageSource.preferred(sessions: session, account: account, now: now), account)
+        var newer = session
+        newer.readAt = now.addingTimeInterval(60)
+        XCTAssertEqual(CodexSessionUsageSource.preferred(sessions: newer, account: account, now: now), newer)
+    }
+
+    func testSessionFilesStandWithoutAnAccountRead() {
+        let now = Date(timeIntervalSince1970: 1_796_900_000)
+        let session = AgentUsage(agent: "Codex", windows: [.init(label: "Week", percent: 30, resetsAt: now.addingTimeInterval(3600))],
+                                 readAt: now)
+        XCTAssertEqual(CodexSessionUsageSource.preferred(sessions: session, account: nil, now: now), session)
+        XCTAssertNil(CodexSessionUsageSource.preferred(sessions: nil, account: nil, now: now))
+    }
+
+    func testLimitsReaderGivesUsageAndRunsOncePerInterval() {
+        final class Count: @unchecked Sendable { var runs = 0 }
+        let count = Count()
+        let reader = CodexLimitsReader(interval: 600) { count.runs += 1; return Self.depletedReply }
+        let now = Date(timeIntervalSince1970: 1_796_900_000)
+        XCTAssertEqual(reader.usage(now: now)?.windows.first?.percent, 100)
+        XCTAssertEqual(reader.depletedUntil(now: now.addingTimeInterval(30)), Date(timeIntervalSince1970: 1_797_262_197))
+        XCTAssertEqual(reader.usage(now: now.addingTimeInterval(60))?.readAt, now)
+        XCTAssertEqual(count.runs, 1)
+        let silent = CodexLimitsReader(interval: 600) { nil }
+        XCTAssertNil(silent.usage(now: now))
+    }
+
     func testCodexLimitsReaderRunsAtMostOncePerInterval() {
         final class Count: @unchecked Sendable { var runs = 0 }
         let count = Count()

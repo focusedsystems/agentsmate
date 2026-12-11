@@ -164,10 +164,29 @@ public struct CodexSessionUsageSource: AgentUsageSource {
         guard signedIn() else { return nil }
         let texts = recentSessions().compactMap { tail(of: $0) }
         let now = Date()
-        return Self.usage(fromNewestFirst: texts, now: now,
-                          authoritative: { limits?.depletedUntil(now: now) },
-                          older: { recentSessions(limit: 20, maxAge: nil).compactMap { tail(of: $0) } },
-                          cached: { cache?.read() }, remember: { cache?.write($0) })
+        let fromSessions = Self.usage(fromNewestFirst: texts, now: now,
+                                      authoritative: { limits?.depletedUntil(now: now) },
+                                      older: { recentSessions(limit: 20, maxAge: nil).compactMap { tail(of: $0) } },
+                                      cached: { cache?.read() }, remember: { cache?.write($0) })
+        return Self.preferred(sessions: fromSessions, account: limits?.usage(now: now), now: now)
+    }
+
+    /// Whether a reading says anything now: a window still running, or a
+    /// reached limit reported with no window of its own.
+    static func hasData(_ usage: AgentUsage?) -> Bool {
+        guard let usage else { return false }
+        return !usage.windows.isEmpty || (usage.note != nil && !usage.isUnknown)
+    }
+
+    /// The reading to show, from the session files and Codex's own account
+    /// read. The account read stands in when the files give nothing current
+    /// (Codex no longer writes them), and wins when it is the newer of the
+    /// two. With neither, the files' reading (or its absence) stands.
+    public static func preferred(sessions: AgentUsage?, account: AgentUsage?, now: Date) -> AgentUsage? {
+        let current = sessions?.current(at: now)
+        guard let account, hasData(account) else { return sessions }
+        guard hasData(current), let current else { return account }
+        return account.readAt > current.readAt ? account : sessions
     }
 
     /// The usage in session text, newest file first: the newest record's.
@@ -316,6 +335,7 @@ public final class CodexLimitsReader: @unchecked Sendable {
     private let lock = NSLock()
     private var lastRun = Date.distantPast
     private var reset: Date?
+    private var lastOutput: (text: String, at: Date)?
 
     /// `executable` is the `codex` command; nil looks for it.
     public convenience init(executable: URL? = nil, interval: TimeInterval = 600, timeout: TimeInterval = 20) {
@@ -332,19 +352,69 @@ public final class CodexLimitsReader: @unchecked Sendable {
 
     /// When the spent limit lifts, if it is still to come at `now`.
     public func depletedUntil(now: Date = Date()) -> Date? {
+        refreshIfDue(now: now)
+        lock.lock()
+        defer { lock.unlock() }
+        return reset.flatMap { $0 > now ? $0 : nil }
+    }
+
+    /// Codex's account usage as of the last run (made now when one is due):
+    /// its windows and any reached limit. Nil before a run has answered.
+    public func usage(now: Date = Date()) -> AgentUsage? {
+        refreshIfDue(now: now)
+        lock.lock()
+        let last = lastOutput
+        lock.unlock()
+        return last.flatMap { Self.parseUsage($0.text, readAt: $0.at) }?.current(at: now)
+    }
+
+    private func refreshIfDue(now: Date) {
         lock.lock()
         let due = now.timeIntervalSince(lastRun) >= interval
         if due { lastRun = now }
         lock.unlock()
-        if due, let output = run() {
-            let found = Self.parse(output)
-            lock.lock()
-            if let found { reset = found }
-            lock.unlock()
-        }
+        guard due, let output = run() else { return }
+        let found = Self.parse(output)
         lock.lock()
-        defer { lock.unlock() }
-        return reset.flatMap { $0 > now ? $0 : nil }
+        if let found { reset = found }
+        lastOutput = (output, now)
+        lock.unlock()
+    }
+
+    /// The usage in an `account/rateLimits/read` result: the `primary` and
+    /// `secondary` windows (percent, reset, length), and a reached-limit type
+    /// such as spent workspace credits as a short note. Nil for any other
+    /// reply, or one with neither a window nor a reached limit.
+    public static func parseUsage(_ output: String, readAt: Date = Date()) -> AgentUsage? {
+        for line in output.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let result = object["result"] as? [String: Any] else { continue }
+            let byId = result["rateLimitsByLimitId"] as? [String: Any]
+            guard let snapshot = (result["rateLimits"] as? [String: Any]) ?? (byId?["codex"] as? [String: Any])
+                    ?? (byId?.values.first as? [String: Any]) else { continue }
+            var windows: [AgentUsage.Window] = []
+            for (key, fallback) in [("primary", "Session"), ("secondary", "Week")] {
+                guard let w = snapshot[key] as? [String: Any],
+                      let used = (w["usedPercent"] as? NSNumber)?.doubleValue else { continue }
+                let resets = (w["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+                let minutes = (w["windowDurationMins"] as? NSNumber)?.intValue
+                let label = minutes.map { $0 >= 7 * 24 * 60 ? "Week" : $0 >= 24 * 60 ? "Day" : "\($0 / 60)h" } ?? fallback
+                windows.append(.init(label: label, percent: used, resetsAt: resets, length: minutes.map { Double($0) * 60 }))
+            }
+            let reached = ((snapshot["rateLimitReachedType"] as? String)
+                ?? (result["rateLimitUpsell"] as? [String: Any])?["banner_type"] as? String).map(reachedNote)
+            guard !windows.isEmpty || reached != nil else { return nil }
+            return AgentUsage(agent: "Codex", windows: windows, note: reached, readAt: readAt, resetsAt: parse(output))
+        }
+        return nil
+    }
+
+    /// "workspace_member_credits_depleted" as "Credits Depleted".
+    static func reachedNote(_ type: String) -> String {
+        var words = type
+        if words.hasPrefix("workspace_member_") { words.removeFirst("workspace_member_".count) }
+        return words.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     /// The reset in an `account/rateLimits/read` result: the reset Codex
