@@ -190,7 +190,11 @@ public final class DevelopmentHub: ObservableObject {
         guard let projects else { return false }
         if let reference = AgentsMateLink.reference(in: url) {
             onShowTab?(.projects)
-            Task { _ = await projects.reveal(reference: reference) }
+            Task {
+                // One no list holds and no container answers for is left in
+                // the search field, which reads a number on its own.
+                if await !projects.reveal(reference: reference) { projects.query.search = "#" + reference.dropFirst(3) }
+            }
             return true
         }
         let web = AgentsMateLink.parse(url).flatMap { $0.kind == .workItem ? $0.web : nil } ?? url
