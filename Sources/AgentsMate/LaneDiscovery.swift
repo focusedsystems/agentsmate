@@ -309,6 +309,9 @@ enum DetachedSessions {
         var session: DiscoveredSession
     }
 
+    /// What every found row's id starts with.
+    static let laneIDPrefix = "agentsmate.detached:"
+
     /// The id a detached row gets, the same at every launch so its
     /// selection and any name the person gives it stay.
     static func laneID(_ found: Found) -> String {

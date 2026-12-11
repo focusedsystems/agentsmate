@@ -839,3 +839,63 @@ final class OwnSessionIDTests: XCTestCase {
         XCTAssertEqual(store.lanes.first { $0.id == rowID }?.agentSessionID, "97a86545", "never the same-named session in its folder")
     }
 }
+
+/// A session one of another app's own lanes names is that app's: no other app lists it as a found row, whether that
+/// lane is attached, and whatever the other app's filters show. Stand-ins only; every name is made up.
+@MainActor
+final class FoundRowHeldByAnotherAppTests: XCTestCase {
+    private final class Peers: @unchecked Sendable {
+        let lock = NSLock()
+        var lanes: [DisplayedExport.Row] = []
+        func peers() -> AttachPeers {
+            AttachPeers(ownBundleID: "com.example.mine", runningApps: { ["com.example.other": "Other"] },
+                        export: { [self] _ in
+                            lock.withLock { DisplayedExport(app: .init(bundleID: "com.example.other"), rows: [], allAgents: lanes) }
+                        },
+                        show: { _, _ in })
+        }
+    }
+
+    private func other(_ id: String, sessionID: String? = nil, name: String? = nil, host: String? = nil) -> DisplayedExport.Row {
+        DisplayedExport.Row(title: id, laneID: id, backend: "tmux", sessionID: sessionID, sessionName: name, host: host,
+                            state: .notAttached, attached: false)
+    }
+
+    func testOnlyAnExactIdOrTmuxNameOnTheSameHostCounts() {
+        let claude = DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Backlog", directory: "/w/x",
+                                       agentID: "1b763696")
+        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b763696")]))
+        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(
+            claude, lanes: [other("F4", sessionID: "1b763696-6a49-4751-8c5b-547c2f53529e")]), "the conversation id too")
+        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", name: "Backlog")]),
+                       "a Claude session is never matched by its name")
+        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b76")]))
+        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b763696", host: "mini-1")]),
+                       "the same id on another Mac is another session")
+        let tmux = DiscoveredSession(kind: TmuxLaneSessions.kind, name: "cx-alpha", directory: "/w/alpha")
+        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(tmux, lanes: [other("A", name: "cx-alpha")]))
+        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(tmux, lanes: [other("A", name: "cx-alph")]))
+    }
+
+    func testAFoundSessionAnotherAppsLaneNamesIsNotListedAndGoesWhenItIsNamed() async throws {
+        let peers = Peers()
+        let found = [DiscoveredSession(kind: "fake", name: "lane-held", directory: "/tmp/held-\(UUID().uuidString)",
+                                       sessionID: "held-session"),
+                     DiscoveredSession(kind: "fake", name: "lane-free", directory: "/tmp/free-\(UUID().uuidString)",
+                                       sessionID: "free-session")]
+        var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: nil)
+        config.attachPeers = peers.peers()
+        let store = AgentLaneStore(configuration: config, backends: [FakeDiscoveringBackend(found: found)], statusFeed: nil,
+                                   defaults: UserDefaults(suiteName: "agentsmate-held-\(UUID().uuidString)")!)
+        defer { store.detachAll() }
+        store.sweepForDetachedSessions()
+        for _ in 0..<200 where store.detachedIDs.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.detachedIDs.count, 2)
+
+        peers.lock.withLock { peers.lanes = [other("theirs", sessionID: "held-session")] }
+        store.sweepForDetachedSessions()
+        for _ in 0..<200 where store.detachedIDs.count > 1 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.lanes.compactMap(\.sessionName), ["lane-free"], "the other app's session leaves this sidebar")
+        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isAttached }, "nothing was attached")
+    }
+}
