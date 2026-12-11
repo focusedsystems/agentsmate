@@ -1,4 +1,5 @@
 import XCTest
+import AgentsMateStatus
 @testable import AgentsMate
 
 final class ClaudeAttachGuardTests: XCTestCase {
@@ -151,5 +152,31 @@ final class EveryClaudeAttachIsGuardedTests: XCTestCase {
         let line = try XCTUnwrap(launch.arguments.last)
         XCTAssertTrue(line.contains("pgrep"), line)
         XCTAssertFalse(launch.watchesClaudeAttach)
+    }
+}
+
+final class HeldPipeReadTests: XCTestCase {
+    /// A terminal started while a helper ran can hold the helper's pipe open for hours. Reading stops once the helper has
+    /// exited, with what it printed, instead of waiting for an end of file that never comes.
+    func testReadingStopsWhenTheProcessHasExitedThoughAnotherHoldsThePipe() throws {
+        // The shell exits at once; the sleep it leaves behind keeps the pipe's write end open, as a terminal would.
+        let pipe = Pipe()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "echo listed; sleep 29.731 &"]
+        process.standardOutput = pipe
+        try process.run()
+        defer { _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pkill"), arguments: ["-f", "^sleep 29.731$"]) }
+        let started = Date()
+        let data = BoundedProcessOutput.read(process, from: pipe, limit: 1 << 20, timeout: 20)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertEqual(data.map { String(decoding: $0, as: UTF8.self) }, "listed\n")
+    }
+
+    func testDescriptorsAreMarkedSoATerminalDoesNotInheritThem() {
+        let pipe = Pipe()
+        let fd = pipe.fileHandleForWriting.fileDescriptor
+        InheritedDescriptors.closeOnExec()
+        XCTAssertNotEqual(fcntl(fd, F_GETFD) & FD_CLOEXEC, 0)
     }
 }

@@ -4501,6 +4501,9 @@ public final class AgentLaneStore: ObservableObject {
         lane.isClosable = true
         if source.directory == nil { lane.directory = URL(fileURLWithPath: session.currentDirectory) }
         lane.backendID = backendID ?? duplicateBackendID(for: source, in: lane.directory)
+        // A row on another Mac (the hub, from a client) is copied there by the app's wrapper, which starts the session
+        // on that Mac; this Mac's own `claude` cannot.
+        if backendID == nil, let wrapper = remoteDuplicateBackendID(for: source) { lane.backendID = wrapper }
         // A Claude background session is started by this Mac's own `claude`,
         // so a copy that will run one is a lane on this Mac, whatever name
         // the registry gave this Mac in the source row.
@@ -4546,10 +4549,21 @@ public final class AgentLaneStore: ObservableObject {
     /// something that only prints a refusal.
     public func canDuplicate(_ id: AgentLane.ID, backendID: String? = nil) -> Bool {
         guard let source = lanes.first(where: { $0.id == id }) else { return false }
+        if backendID == nil, remoteDuplicateBackendID(for: source) != nil { return true }
         let target = backendID ?? duplicateBackendID(for: source, in: source.directory)
         guard canStartSeparately(backendID: target, folder: source.directory) else { return false }
         guard backends[target] is ClaudeBackgroundLaneBackend else { return true }
         return isThisMac(source.host)
+    }
+
+    /// The wrapper backend a copy of a row on another Mac runs on, when the copy would otherwise be a Claude
+    /// background session this Mac cannot start there: the same wrapper a new session in that workspace uses. Nil for
+    /// a row on this Mac, or one whose copy keeps its own backend.
+    func remoteDuplicateBackendID(for source: AgentLane) -> String? {
+        guard !isThisMac(source.host), let folder = source.directory,
+              backends[duplicateBackendID(for: source, in: folder)] is ClaudeBackgroundLaneBackend else { return nil }
+        return remoteWrapperBackendID(for: .init(id: "", name: folder.lastPathComponent, folder: folder,
+                                                 host: Self.normalizedHost(source.host)))
     }
 
     /// What a "Same Agent" duplicate of `source` runs. A Claude background lane starts the way a new lane in its

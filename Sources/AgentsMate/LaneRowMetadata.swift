@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import AgentsMateStatus
 
 /// What a lane's row can show about the work in it: the git branch of its
 /// folder, the pull request for that branch, and the TCP ports its programs
@@ -225,7 +226,11 @@ public enum LaneRowMetadataReader {
         process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return "" }
         DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // Not to end of file alone: a terminal started while this ran can hold the pipe open for hours.
+        let data = BoundedProcessOutput.drain(pipe.fileHandleForReading, limit: 16 << 20, process: process,
+                                              deadline: Date().addingTimeInterval(timeout + 3)) {
+            if process.isRunning { process.terminate() }
+        }
         process.waitUntilExit()
         return String(decoding: data, as: UTF8.self)
     }

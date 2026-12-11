@@ -1,5 +1,6 @@
 import Foundation
 import SwiftTerm
+import AgentsMateStatus
 
 /// Renames a Claude background session without a lane's terminal: it
 /// attaches the session in a pseudo-terminal of its own, types the rename
@@ -58,6 +59,7 @@ final class HeadlessAgentRename: AgentProcessDelegate, @unchecked Sendable {
                 self.process = process
                 var env = environment
                 env["TERM"] = "xterm-256color"
+                InheritedDescriptors.closeOnExec()
                 process.startProcess(executable: launch.executable, args: launch.arguments,
                                      environment: env.map { "\($0.key)=\($0.value)" }, execName: nil,
                                      currentDirectory: launch.directory)

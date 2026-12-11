@@ -50,7 +50,8 @@ public enum WorkspaceState: Equatable, Sendable {
 
 /// What choosing a workspace does.
 public enum WorkspaceRoute: Equatable, Sendable {
-    /// Bring the most recently active running session's row forward and attach it.
+    /// Bring the most recently active running session's row forward and attach it: only when a new session cannot be
+    /// started in the folder. Choosing a running workspace otherwise starts another lane there.
     case attach(AgentLane.ID)
     /// Continue the stopped row (the one Open action).
     case `continue`(AgentLane.ID)
@@ -247,12 +248,17 @@ extension AgentLaneStore {
                 return (next.lastActivity ?? .distantPast) > (best.lastActivity ?? .distantPast) ? next : best
             }
         }
-        if let running = latest(rows.filter(isRunning)) { return .attach(running.id) }
+        let running = latest(rows.filter(isRunning))
+        // A workspace that already runs a session gets another lane of its own: several lanes per folder is the point
+        // of choosing it again. The running row is still one click away in the sidebar.
+        if running != nil, canStart { return .new }
+        if let running { return .attach(running.id) }
         if let stopped = latest(rows) { return .continue(stopped.id) }
         return canStart ? .new : .unavailable
     }
 
-    /// Choose a workspace as the person: attach its running session, continue its stopped one, or start a new one. The row
+    /// Choose a workspace as the person: start a new lane when it already runs one, continue its stopped one, or start a
+    /// new one. The row
     /// is selected the moment it is chosen, so a click always shows something, and a start that cannot happen is told
     /// in the window's own alert, never dropped.
     @discardableResult
