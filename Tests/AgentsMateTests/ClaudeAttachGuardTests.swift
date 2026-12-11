@@ -56,10 +56,29 @@ final class ClaudeAttachGuardTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" agents"), "the watcher's own command line must not match")
-        XCTAssertFalse(ClaudeAttachGuard.prefix.contains("ps "), "no ps")
-        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "pgrep").count - 1, 2, "one pgrep for the match, one for its children")
+        XCTAssertFalse(ClaudeAttachGuard.prefix.contains("pgrep -f"), "pgrep -f reads every process's arguments")
+        XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" -f "), "no scan of every process's arguments")
+        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "pgrep -P").count - 1, 2, "one pgrep for the children, one for the match's children")
+        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "ps -o").count - 1, 1, "one ps reads only those children's command lines")
         XCTAssertTrue(ClaudeAttachGuard.prefix.contains("sleep 3"), "every three seconds")
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains("claude "), "it runs no Claude command")
+    }
+
+    func testTheGuardEndsAnAgentsScreenChildAndLeavesOtherChildrenAlone() throws {
+        let script = ClaudeAttachGuard.prefix
+            + "bash -c 'exec -a \"claude agents --x\" sleep 20' & __a=$!; "
+            + "bash -c 'exec -a \"claude attach agents-notes\" sleep 20' & __b=$!; "
+            + "sleep 5; kill -0 $__a 2>/dev/null && echo agents-alive; kill -0 $__b 2>/dev/null && echo other-alive; kill $__b 2>/dev/null; kill $__a 2>/dev/null; exit 0\n"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", script]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertFalse(text.contains("agents-alive"), "the agents screen is ended: \(text)")
+        XCTAssertTrue(text.contains("other-alive"), "a session whose name says agents is left alone: \(text)")
     }
 
     private func list(_ entries: [[String: Any]]) -> Data { (try? JSONSerialization.data(withJSONObject: entries)) ?? Data() }

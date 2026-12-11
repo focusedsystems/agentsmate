@@ -28,16 +28,21 @@ public enum ClaudeAttachGuard {
     static func isWatched(_ line: String) -> Bool { line.contains(watchMarker) }
 
     /// Shell text that runs before `exec claude attach <id>` on another host, in the same shell, so the shell's process id
-    /// becomes `claude attach`'s. A background loop looks every three seconds, with one `pgrep`, for a child of that
-    /// process whose command line has the word `agents` among its first four words, which is the relaunch, and ends it and
-    /// its children. `claude attach` then ends with it, and the pane's process exits. The loop ends with `claude attach`.
+    /// becomes `claude attach`'s. A background loop looks every three seconds at the children of that process, and ends any
+    /// whose command line has the word `agents` among its first four words, which is the relaunch, and its children.
+    /// `claude attach` then ends with it, and the pane's process exits. The loop ends with `claude attach`.
+    ///
+    /// The look is cheap on a busy Mac: `pgrep -P` without `-f` lists only the children, and one `ps -o command= -p` reads
+    /// the command lines of just those few. `pgrep -f` reads the arguments of every process on the host, and with dozens of
+    /// guards running at once on a Mac with thousands of processes that kept `sysmond` and `kernel_task` busy.
     ///
     /// The pattern is written `ag[e]nts` so the loop's own command line never matches it, and it is anchored to the first
     /// four words, so a session whose name or path says `agents` is left alone. It never runs `claude`, and starts only
-    /// `pgrep` and `sleep`, two processes every three seconds. On this Mac the app's own watcher does this with none.
+    /// `pgrep`, `tr`, `ps`, `grep` and `sleep` every three seconds. On this Mac the app's own watcher does this with none.
     public static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
-        + "for __c in $(pgrep -P $__am -f '^([^ ]+ +){0,3}ag[e]nts( |$)' 2>/dev/null); do "
-        + "kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; done; sleep 3; done ) </dev/null >/dev/null 2>&1 & "
+        + "ps -o pid=,command= -p \"$(pgrep -P $__am 2>/dev/null | tr '\\n' ,)\" 2>/dev/null "
+        + "| grep -E '^ *[0-9]+ ([^ ]+ +){0,3}ag[e]nts( |$)' "
+        + "| while read -r __c __r; do kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; done; sleep 3; done ) </dev/null >/dev/null 2>&1 & "
 
     /// The one place a `claude attach` line is built, so every attach in the package, on this Mac or on another host, runs
     /// under a guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed).
