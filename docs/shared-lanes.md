@@ -184,12 +184,18 @@ list. Another Mac reads the list with
 piping the list to `mkdir -p <dir> && cat > <path>.tmp.$$ && mv <path>.tmp.$$ <path>`
 on the hub, with the same ssh options.
 
-Only the rows the person opened have an order that is shared. A row the app
-lists itself (`overlay` true) is placed by the app on each Mac, so where it
-sits here is never a move, it never changes the order of the other rows, and
-an order change is applied around it: the rows the person opened take the new
-order in the places they already held, and a listed row keeps its place. Its
-`order` is still written, so the file reads as before.
+Every row the list names has a shared order: the rows the person opened, and
+a row the app lists itself (`overlay` true) once it has an entry (it is pinned,
+filed, named or styled). Each Mac puts them in the list's order, in the places
+they already hold, so a row sits at the same position in its group on every
+Mac. Until a Mac has taken the list's order once this launch, where a listed
+row sits there is not a move: the app placed it, as at a restart, so a restart
+never rewrites the order. After that, moving one is a move like any other.
+
+A found session sits just under the row whose folder holds it. On a Mac that
+is not the hub, a session the hub listed is placed against the rows that run
+on the hub (a row with no host), as the hub places it, so it is in the same
+group on every Mac instead of under Detached.
 
 `backendID` is still written on a listed entry, because readers require it,
 but two listed entries that differ only in `backendID` are the same, and a Mac

@@ -407,11 +407,12 @@ public struct SharedLaneList: Equatable, Sendable {
                                  filters localFilters: [String: Bool] = [:],
                                  layout localLayout: LayoutValues? = nil,
                                  reopening: Set<String> = [],
-                                 selection localSelection: Selection? = nil) -> SharedLaneList {
+                                 selection localSelection: Selection? = nil,
+                                 listedRowsMove: Bool = false) -> SharedLaneList {
         // A found row's hide the person undid here: the list's record of it is dropped, so no Mac hides it.
         var remote = remote
         if !reopening.isEmpty { remote.closed.removeAll { reopening.contains($0.id) } }
-        let moved = movedLanes(local: local, base: base)
+        let moved = movedLanes(local: local, base: base, listedRowsMove: listedRowsMove)
         let reordered = !moved.isEmpty
         var changedInPlace: Set<String> = []
         let stamped = local.map { lane -> Lane in
@@ -461,7 +462,8 @@ public struct SharedLaneList: Equatable, Sendable {
             // of them already held; every other row keeps its place, and so
             // does a row changed here that the person did not move.
             let present = Set(merged.lanes.map(\.id))
-            var wanted = local.filter { $0.overlay != true && present.contains($0.id) && !changedInPlace.contains($0.id) }
+            var wanted = local.filter { (listedRowsMove || $0.overlay != true) && present.contains($0.id)
+                && !changedInPlace.contains($0.id) }
                 .map(\.id)[...]
             let held = Set(wanted)
             let byID = Dictionary(merged.lanes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -516,12 +518,13 @@ public struct SharedLaneList: Equatable, Sendable {
 
     /// The lanes whose neighbour above is not the one `base` had, among the
     /// lanes both lists hold: a lane the person moved here, and the one it
-    /// now sits above. Only the lanes the person opened count. A row the app
-    /// lists itself is placed by the app, and what other Macs show of it is
-    /// its style alone, so where it sits here is never a move.
-    static func movedLanes(local: [Lane], base: SharedLaneList) -> Set<String> {
-        let mine = local.filter { $0.overlay != true }
-        let theirs = base.lanes.filter { $0.overlay != true }
+    /// now sits above. The lanes the person opened count. A row the app lists
+    /// itself counts only once `listedRowsMove` is set, which a Mac does after
+    /// it has taken the list's order this launch: until then the app placed it
+    /// (as at a restart), so where it sits here is not a move.
+    static func movedLanes(local: [Lane], base: SharedLaneList, listedRowsMove: Bool = false) -> Set<String> {
+        let mine = local.filter { listedRowsMove || $0.overlay != true }
+        let theirs = base.lanes.filter { listedRowsMove || $0.overlay != true }
         let held = Set(theirs.map(\.id)).intersection(mine.map(\.id))
         let before = theirs.map(\.id).filter(held.contains)
         let now = mine.map(\.id).filter(held.contains)

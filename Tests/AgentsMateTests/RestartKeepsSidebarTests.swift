@@ -37,6 +37,16 @@ final class RestartKeepsSidebarListTests: XCTestCase {
         XCTAssertEqual(merged, base)
     }
 
+    /// Once the Mac has taken the list's order this launch, a listed row it moved is a move like any other.
+    func testAfterTheFirstApplyAMovedListedRowReachesTheList() {
+        let local = here([listed("o2", order: 0), opened("a", order: 1), listed("o1", order: 2),
+                          opened("b", order: 3), opened("c", order: 4)])
+        let merged = SharedLaneList.reconcile(local: local, base: base, remote: base, closing: [], now: at(50),
+                                              listedRowsMove: true)
+        XCTAssertEqual(merged.lanes.map(\.id), ["o2", "a", "o1", "b", "c"])
+        XCTAssertEqual(merged.lane("o2")?.updated, at(50))
+    }
+
     func testListedRowsInADifferentOrderOnTheOtherMacLeaveItsOrderAlone() {
         let remote = SharedLaneList(lanes: [listed("o2", order: 0), opened("a", order: 1), listed("o1", order: 2),
                                             opened("b", order: 3), opened("c", order: 4)])
