@@ -1,10 +1,12 @@
 import Foundation
 
 /// The links AgentsMate.app opens: `agentsmate://pull?url=<encoded>`, with
-/// `pull`, `pipeline` or `commit` for the host, and the GitHub or Azure DevOps
-/// address it stands for in `url`. The app takes only an address of exactly
-/// the shape of one of those three, so a link from a transcript or another
-/// app cannot make it open or load anything else.
+/// `pull`, `pipeline`, `commit` or `workitem` for the host, and the GitHub or
+/// Azure DevOps address it stands for in `url`. The app takes only an address
+/// of exactly the shape of one of those, so a link from a transcript or
+/// another app cannot make it open or load anything else. A work item can
+/// also come as an Azure Boards reference, `agentsmate://workitem?ref=AB%23n`,
+/// which is what a ⌘-click on that text in a terminal makes.
 public enum AgentsMateLink {
     public static let scheme = "agentsmate"
     /// The bundle id of AgentsMate.app, which registers the scheme.
@@ -12,6 +14,8 @@ public enum AgentsMateLink {
 
     public enum Kind: String, CaseIterable, Sendable {
         case pull, pipeline, commit
+        /// An Azure Boards work item or a GitHub issue: what Projects shows.
+        case workItem = "workitem"
     }
 
     private static let label = "[A-Za-z0-9-]+"
@@ -28,11 +32,13 @@ public enum AgentsMateLink {
         (.pull, anchored("/\(label)/\(name)/pull/[0-9]+(?:/[a-z]+)?")),
         (.pipeline, anchored("/\(label)/\(name)/actions/runs/[0-9]+(?:/job/[0-9]+)?")),
         (.commit, anchored("/\(label)/\(name)/commit/\(sha)")),
+        (.workItem, anchored("/\(label)/\(name)/issues/[0-9]+")),
     ]
     private static let azurePaths: [(Kind, NSRegularExpression)] = [
         (.pull, anchored("(?:/\(segment))+/_git/\(segment)/pullrequest/[0-9]+")),
         (.pipeline, anchored("(?:/\(segment))+/_build/results")),
         (.commit, anchored("(?:/\(segment))+/_git/\(segment)/commit/\(sha)")),
+        (.workItem, anchored("(?:/\(segment))+/_workitems/edit/[0-9]+")),
     ]
     private static let githubHost = anchored(#"github\.com"#)
     private static let azureHost = anchored(#"dev\.azure\.com|\#(label)\.visualstudio\.com"#)
@@ -68,6 +74,33 @@ public enum AgentsMateLink {
         return parts.url
     }
 
+    /// An Azure Boards reference, `AB#` and a number, as the text of a commit
+    /// or a pull request writes it.
+    private static let boardsReference = anchored("[Aa][Bb]#[0-9]{1,10}")
+
+    /// Whether `text` is exactly an Azure Boards reference.
+    public static func isBoardsReference(_ text: String) -> Bool { matches(boardsReference, text) }
+
+    /// The link that opens the work item an Azure Boards reference names.
+    public static func appURL(forReference reference: String) -> URL? {
+        guard isBoardsReference(reference) else { return nil }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = Kind.workItem.rawValue
+        parts.percentEncodedQueryItems = [URLQueryItem(name: "ref", value: "AB%23" + reference.dropFirst(3))]
+        return parts.url
+    }
+
+    /// The Azure Boards reference an `agentsmate://workitem?ref=` link
+    /// carries, upper-cased; nil for any other link.
+    public static func reference(in link: URL) -> String? {
+        guard link.scheme?.lowercased() == scheme, link.host?.lowercased() == Kind.workItem.rawValue,
+              let value = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name == "ref" })?.value,
+              isBoardsReference(value) else { return nil }
+        return value.uppercased()
+    }
+
     /// The address and kind an `agentsmate://` link carries, only when both
     /// agree and the address is one the app accepts.
     public static func parse(_ link: URL) -> (kind: Kind, web: URL)? {
@@ -97,6 +130,8 @@ public enum AgentsMateLink {
         case .commit:
             guard let at = parts.lastIndex(of: "commit"), at + 1 < parts.count else { return nil }
             return parts[at + 1].lowercased()
+        case .workItem:
+            return parts.last
         case .pipeline:
             return nil
         }

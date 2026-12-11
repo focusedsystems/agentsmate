@@ -1,3 +1,4 @@
+import AgentsMateStatus
 import XCTest
 import SwiftTerm
 @testable import AgentsMate
@@ -5,6 +6,32 @@ import SwiftTerm
 final class TerminalLinkTests: XCTestCase {
     private func detect(_ row: String, column: Int) -> String? {
         TerminalLinks.detectedURL(in: Array(row), at: column)?.absoluteString
+    }
+
+    func testFindsABoardsReferenceStandingAlone() {
+        let reference = "AB" + "#42"
+        let row = Array("Fixes \(reference), see notes")
+        let start = 6
+        for column in start..<(start + reference.count) {
+            XCTAssertEqual(TerminalLinks.detectedBoardsReference(in: row, at: column), reference)
+        }
+        XCTAssertNil(TerminalLinks.detectedBoardsReference(in: row, at: 0))
+        XCTAssertNil(TerminalLinks.detectedBoardsReference(in: Array("XAB" + "#42"), at: 2), "inside a longer word")
+        XCTAssertNil(TerminalLinks.detectedBoardsReference(in: Array("AB" + "#42x"), at: 0))
+        XCTAssertEqual(TerminalLinks.detectedBoardsReference(in: Array("(ab" + "#7)"), at: 2), "AB" + "#7")
+    }
+
+    @MainActor
+    func testABoardsReferenceLinkReachesTheAppThenTheSystem() {
+        let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        var opened: [URL] = []
+        view.openInSystem = { opened.append($0) }
+        view.onOpenLink = { _ in false }
+        let link = AgentsMateLink.appURL(forReference: "AB" + "#42")!
+        view.openLink(link)
+        XCTAssertEqual(opened, [link], "an app with Projects, this one or AgentsMate.app, takes it")
+        view.openLink(URL(string: "agentsmate://pull?url=x")!)
+        XCTAssertEqual(opened, [link], "no other app link is opened from a terminal")
     }
 
     func testFindsAPlainURLAroundTheClick() {

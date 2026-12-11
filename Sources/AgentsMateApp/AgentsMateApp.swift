@@ -1,4 +1,5 @@
 import SwiftUI
+import AgentsMate
 import AgentsMateDevelopment
 import AgentsMateStatus
 
@@ -42,11 +43,20 @@ private struct RootView: View {
                 DevelopmentTabView(hub: hub, tab: tab)
             }
         }
-        // Pull requests, runs, commits and work items open over the whole
-        // window, as in FleetMate.
+        // Pull requests, runs and commits open over the whole window, as in
+        // FleetMate; a work item opens in Projects, selected in its list.
         .developmentLightboxes(hub)
+        // A work item link or Azure Boards reference clicked anywhere in this
+        // window, an Ask answer's included, opens in this app's Projects.
+        .environment(\.openURL, OpenURLAction { url in hub.openWorkItem(url) ? .handled : .systemAction })
         .toolbar(removing: .title)
         .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                AgentsToolbarHistoryButtons(AgentsToolbarHistory(
+                    canGoBack: hub.tabHistory.canGoBack, canGoForward: hub.tabHistory.canGoForward,
+                    backShortcut: "⌘[", forwardShortcut: "⌘]",
+                    goBack: { hub.goBack(from: &tabRaw) }, goForward: { hub.goForward(from: &tabRaw) }))
+            }
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: $tabRaw) {
                     ForEach(AgentsTab.allCases) { Text($0.title).tag($0.rawValue) }
@@ -55,8 +65,18 @@ private struct RootView: View {
                 .help("Agents, or the pull requests, pipelines, commits, repos and projects of every app (⌘1 to ⌘6)")
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            hub.onShowTab = { tabRaw = $0.rawValue }
+            // A link this app can show itself, such as a work item, opens here
+            // rather than in another app.
+            AgentsMateRouting.inApp = { [weak hub] url in hub?.openWorkItem(url) ?? false }
+        }
+        .onChange(of: tabRaw) { old, new in
+            hub.noteTabChange(from: AgentsTab(saved: old), to: AgentsTab(saved: new))
+        }
         .onOpenURL { url in
+            if hub.openWorkItem(url) { return }
             guard let (kind, web) = AgentsMateLink.parse(url) else { return }
             _ = hub.focus(kind, on: web)
             tabRaw = AgentsTab(link: kind).rawValue
@@ -67,7 +87,7 @@ private struct RootView: View {
 private struct BoardCommands: Commands {
     @ObservedObject var model: BoardModel
     @ObservedObject var ask: AskModel
-    let hub: DevelopmentHub
+    @ObservedObject var hub: DevelopmentHub
     @Binding var selection: AgentBoard.Card.ID?
     @Binding var tabRaw: String
     @FocusedValue(\.stopRequest) private var stopRequest
@@ -79,6 +99,13 @@ private struct BoardCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandGroup(before: .toolbar) {
+            Button("Back") { hub.goBack(from: &tabRaw) }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!hub.tabHistory.canGoBack)
+            Button("Forward") { hub.goForward(from: &tabRaw) }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!hub.tabHistory.canGoForward)
+            Divider()
             ForEach(AgentsTab.allCases) { tab in
                 Toggle(tab.title, isOn: Binding(get: { tabRaw == tab.rawValue }, set: { _ in tabRaw = tab.rawValue }))
                     .keyboardShortcut(KeyEquivalent(tab.shortcutKey), modifiers: .command)

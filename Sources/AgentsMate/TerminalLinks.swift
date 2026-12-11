@@ -1,3 +1,4 @@
+import AgentsMateStatus
 import Foundation
 
 /// Finding the link under a ⌘-click in a lane's terminal, and deciding
@@ -82,6 +83,26 @@ public enum TerminalLinks {
         guard rows.indices.contains(row), rows[row].indices.contains(column) else { return nil }
         let offset = rows[..<row].reduce(0) { $0 + $1.count } + column
         return detectedURL(in: Array(rows.joined()), at: offset)
+    }
+
+    /// The Azure Boards reference (`AB#` and a number) printed at `column`,
+    /// standing as a word of its own: not inside a longer name or number.
+    public static func detectedBoardsReference(in row: [Character], at column: Int) -> String? {
+        guard row.indices.contains(column) else { return nil }
+        func isPart(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "#") }
+        guard isPart(row[column]) else { return nil }
+        var start = column
+        while start > row.startIndex, isPart(row[start - 1]) { start -= 1 }
+        var end = column + 1
+        while end < row.endIndex, isPart(row[end]) { end += 1 }
+        let word = String(row[start..<end])
+        return AgentsMateLink.isBoardsReference(word) ? word.uppercased() : nil
+    }
+
+    /// Whether `url` is the link a ⌘-click on an Azure Boards reference
+    /// makes, which only an app with Projects can open.
+    public static func isBoardsReferenceLink(_ url: URL) -> Bool {
+        AgentsMateLink.reference(in: url) != nil
     }
 
     /// Characters a printed URL may hold: printable ASCII but space,

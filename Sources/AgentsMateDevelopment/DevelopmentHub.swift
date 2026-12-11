@@ -72,6 +72,14 @@ public final class DevelopmentHub: ObservableObject {
     /// The Azure DevOps organizations a link may name: the one this app reads.
     /// A link into any other falls back to the plain search.
     private(set) var azureOrganizations: Set<String> = []
+    /// Shows a tab through the app's own navigation, so Back returns to the
+    /// one the person was on. A work item opened from anywhere in the app
+    /// shows Projects with it selected.
+    public var onShowTab: (@MainActor (AgentsTab) -> Void)?
+    /// The tabs the window has shown, for Back and Forward.
+    @Published public private(set) var tabHistory = AgentsTabHistory()
+    /// The tab Back or Forward is moving to, so that move is not recorded.
+    private var stepping: AgentsTab?
 
     /// The hosts with repos.
     public var hosts: [DevelopmentHost] {
@@ -126,11 +134,13 @@ public final class DevelopmentHub: ObservableObject {
                                                  defaultsPrefix: "projects.mixed.",
                                                  cache: DiskCache(namespace: RepoUnion.bundleID + ".projects")),
             defaults: Self.defaults("github"))
+        let box = HubBox()
         if providers.isEmpty {
             development = nil
         } else {
             // A link clicked in a description opens in DevMate's lightbox when
-            // it names a pull request, run or commit on a host this app reads.
+            // it names a pull request, run or commit on a host this app reads,
+            // and in Projects when it names a work item.
             let slots = DevelopmentSlots(itemAddress: { web in
                 for kind in [AgentsMateLink.Kind.pull, .pipeline, .commit] {
                     if let address = Self.address(of: web, kind: kind, knownOrganizations: known) {
@@ -138,10 +148,61 @@ public final class DevelopmentHub: ObservableObject {
                     }
                 }
                 return nil
-            })
+            }, routeLink: { url in box.hub?.openWorkItem(url) ?? false })
             development = DevelopmentModel(providers: providers, source: source, protectedBranches: protected,
                                            cache: cache, slots: slots, defaults: Self.defaults("github"))
         }
+        box.hub = self
+        // A work item opens in Projects, selected in the list, never in an
+        // overlay over the tab the person was on.
+        projects?.onShowProjects = { [weak self] in self?.onShowTab?(.projects) }
+        // A pull request, run or commit linked from a work item opens in its tab.
+        projects?.onOpenForeign = { [weak self] url in self?.openDevelopmentLink(url) ?? false }
+    }
+
+    /// Records a move between tabs, unless Back or Forward made it.
+    public func noteTabChange(from old: AgentsTab, to new: AgentsTab) {
+        if stepping == new {
+            stepping = nil
+            return
+        }
+        tabHistory.moved(from: old, to: new)
+    }
+
+    /// Back: the tab shown before, written into `tabRaw`.
+    public func goBack(from tabRaw: inout String) {
+        guard let previous = tabHistory.goBack(from: AgentsTab(saved: tabRaw)) else { return }
+        stepping = previous
+        tabRaw = previous.rawValue
+    }
+
+    public func goForward(from tabRaw: inout String) {
+        guard let next = tabHistory.goForward(from: AgentsTab(saved: tabRaw)) else { return }
+        stepping = next
+        tabRaw = next.rawValue
+    }
+
+    /// Opens a work item link in Projects: a web address of one, or an
+    /// `agentsmate://workitem` link with an address or an Azure Boards
+    /// reference. False for any other link, or when there is no Projects.
+    @discardableResult
+    public func openWorkItem(_ url: URL) -> Bool {
+        guard let projects else { return false }
+        if let reference = AgentsMateLink.reference(in: url) {
+            onShowTab?(.projects)
+            Task { _ = await projects.reveal(reference: reference) }
+            return true
+        }
+        let web = AgentsMateLink.parse(url).flatMap { $0.kind == .workItem ? $0.web : nil } ?? url
+        return projects.reveal(url: web)
+    }
+
+    /// Opens a pull request, run or commit link in its Development tab.
+    func openDevelopmentLink(_ url: URL) -> Bool {
+        guard let kind = AgentsMateLink.kind(of: url), kind != .workItem, development != nil else { return false }
+        _ = focus(kind, on: url)
+        onShowTab?(AgentsTab(link: kind))
+        return true
     }
 
     private static func defaults(_ host: String) -> UserDefaults {
@@ -199,6 +260,10 @@ public final class DevelopmentHub: ObservableObject {
     /// list.
     public func focus(_ kind: AgentsMateLink.Kind, on web: URL, defaults: UserDefaults = .standard) -> DevelopmentHost {
         let host: DevelopmentHost = web.host?.lowercased() == "github.com" ? .github : .azure
+        if kind == .workItem {
+            openWorkItem(web)
+            return host
+        }
         guard let model = development, model.hosts.contains(host.kind) else { return hosts.first ?? host }
         defaults.set(host.rawValue, forKey: "developmentHost")
         if let address = Self.address(of: web, kind: kind, knownOrganizations: azureOrganizations) {
@@ -211,4 +276,10 @@ public final class DevelopmentHub: ObservableObject {
         }
         return host
     }
+}
+
+/// Lets a closure DevMate keeps reach the hub without holding it.
+@MainActor
+private final class HubBox {
+    weak var hub: DevelopmentHub?
 }

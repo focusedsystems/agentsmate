@@ -33,6 +33,7 @@ public enum AgentsTab: String, CaseIterable, Identifiable, Sendable {
         case .pull: self = .pulls
         case .pipeline: self = .pipelines
         case .commit: self = .commits
+        case .workItem: self = .projects
         }
     }
 
