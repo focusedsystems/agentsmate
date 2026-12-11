@@ -1869,8 +1869,10 @@ public final class AgentLaneStore: ObservableObject {
     /// began (one this very apply added) is not a change of order, and a
     /// place saved for a row not listed yet is kept.
     private func applySharedOrder(_ list: SharedLaneList, captured: [SharedLaneList.Lane]) {
-        func ids(_ entries: [SharedLaneList.Lane]) -> [String] { entries.filter { $0.overlay != true }.map(\.id) }
-        let local = ids(sharedLaneEntries())
+        // Rows the app lists itself that the list names (pinned, filed or styled ones) take their place from it too,
+        // so a row sits at the same position in its group on every Mac.
+        func ids(_ entries: [SharedLaneList.Lane]) -> [String] { entries.map(\.id) }
+        let local = ids(SharedFoundIDs.localEntries(sharedLaneEntries(), selfName: agentHosts?.selfName))
         let before = ids(captured)
         let seen = Set(before), here = Set(local)
         guard local.filter(seen.contains) == before.filter(here.contains) else { return }
@@ -2377,6 +2379,7 @@ public final class AgentLaneStore: ObservableObject {
         for id in detachedIDs {
             if let item = found[id] {
                 owners[id] = DetachedSessions.owner(of: item.session, among: rows, backends: backends,
+                                                    hub: isClientOfHub ? agentHosts?.hub?.name : nil,
                                                     normalize: normalizedPath)
             } else if let kept = detachedOwners[id], rowIDs.contains(kept) {
                 owners[id] = kept

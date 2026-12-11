@@ -202,13 +202,15 @@ final class SharedLaneSync {
         let filters = store.sharedFilterValues()
         let layout = store.sharedLayoutValues()
         let selection = store.pendingSharedSelection
+        // Once this launch has taken the list's order, a row the app lists itself that sits elsewhere here was moved.
+        let listedRowsMove = appliedOnce
         io.async {
             let outcome = Result { () throws -> SharedLaneList in
                 let remote = try transport.read().map(SharedLaneList.decode) ?? SharedLaneList()
                 let merged = SharedLaneList.reconcile(local: local, base: base, remote: remote, closing: closing,
                                                         restores: restores, edited: edited, generated: generated,
                                                         filters: filters, layout: layout, reopening: reopening,
-                                                        selection: selection)
+                                                        selection: selection, listedRowsMove: listedRowsMove)
                 if merged != remote { try transport.write(merged.encoded()) }
                 return merged
             }

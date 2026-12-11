@@ -510,15 +510,22 @@ enum DetachedSessions {
     ///
     /// `normalize` turns a path into the form compared, as
     /// ``LaneStatusMatch/normalizedPath(_:)`` does.
+    /// `hub` is given on a Mac that is not the hub: a session the hub listed is placed under a row that runs on the
+    /// hub too (a row with no host, as on the hub itself), so it sits under the same row on every Mac.
     static func owner(of session: DiscoveredSession, among lanes: [AgentLane], backends: [String: any LaneBackend],
+                      hub: String? = nil,
                       normalize: (String) -> String = LaneStatusMatch.normalizedPath) -> AgentLane.ID? {
         guard let directory = session.directory, !directory.isEmpty else { return nil }
         let path = normalize(directory)
         let tooBroad: Set<String> = ["/", normalize(FileManager.default.homeDirectoryForCurrentUser.path)]
         var best: (lane: AgentLane, depth: Int)?
         for lane in lanes {
-            guard let folder = lane.directory, let backend = backends[lane.backendID],
-                  laneHost(backend) == session.host else { continue }
+            guard let folder = lane.directory, let backend = backends[lane.backendID] else { continue }
+            if let hub, session.host == hub {
+                guard (laneHost(backend) ?? lane.host ?? hub) == hub else { continue }
+            } else if laneHost(backend) != session.host {
+                continue
+            }
             let root = normalize(folder.path)
             guard !tooBroad.contains(root), path == root || path.hasPrefix(root + "/") else { continue }
             let depth = root.count

@@ -481,6 +481,22 @@ final class DetachedPlacementTests: XCTestCase {
         XCTAssertNil(owner("/w/repo", host: "other-mac", [lane("repo", "/w/repo")]), "a local row does not hold a remote session")
         XCTAssertEqual(owner("/w/repo", host: "other-mac", [lane("remote", "/w/repo", backend: "remote")]), "remote")
     }
+
+    /// On a Mac that is not the hub, a session the hub listed goes under the row that runs on the hub, as it does on
+    /// the hub itself, so both Macs show it in the same group and place.
+    func testOnAClientAHubSessionGoesUnderTheRowThatRunsOnTheHub() {
+        func onClient(_ directory: String, host: String?, _ lanes: [AgentLane]) -> String? {
+            DetachedSessions.owner(of: DiscoveredSession(kind: "fake", name: "s", directory: directory, host: host),
+                                   among: lanes, backends: backends, hub: "hub-mac", normalize: { $0 })
+        }
+        var elsewhere = lane("mini", "/w/repo")
+        elsewhere.host = "mini-1"
+        XCTAssertEqual(onClient("/w/repo/sub", host: "hub-mac", [lane("repo", "/w/repo")]), "repo")
+        XCTAssertNil(onClient("/w/repo", host: "hub-mac", [elsewhere]), "a row that runs on another host does not hold it")
+        XCTAssertNil(onClient("/w/repo", host: "hub-mac", [lane("remote", "/w/repo", backend: "remote")]))
+        XCTAssertEqual(onClient("/w/repo", host: nil, [lane("repo", "/w/repo")]), "repo", "this Mac's own sessions as before")
+        XCTAssertNil(owner("/w/repo", host: "hub-mac", [lane("repo", "/w/repo")]), "without the hub named, as before")
+    }
 }
 
 @MainActor

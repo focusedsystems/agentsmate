@@ -594,6 +594,35 @@ final class SharedLaneStoreTests: XCTestCase {
         XCTAssertEqual(second.displayOrder.map(\.id), ["c", "a", "b"])
     }
 
+    /// Rows the app lists itself, once pinned, take their place in the group from the list as the person's own rows
+    /// do, so the pinned group is in one order on every Mac.
+    func testPinnedRowsTheAppListsTakeTheirPlaceFromTheList() {
+        let hub = MemoryTransport()
+        func appRow(_ id: String) -> AgentLane {
+            AgentLane(id: "app:" + id, title: id, directory: URL(fileURLWithPath: "/tmp/shared-app-\(id)"), backendID: "w",
+                      isClosable: false)
+        }
+        let first = makeStore(sharing: hub)
+        let second = makeStore(sharing: hub, me: "laptop")
+        for store in [first, second] {
+            store.add(appRow("x"), open: false)
+            store.add(appRow("y"), open: false)
+        }
+        first.add(folderLane("a"), open: false)
+        for id in ["app:x", "a", "app:y"] { first.setPinned(id, true) }
+        sync(first)
+        sync(second)
+        sync(second)
+        let pinned = { (store: AgentLaneStore) in store.groups.first(where: \.isPinned)?.lanes.map(\.id) ?? [] }
+        XCTAssertEqual(pinned(second), pinned(first))
+
+        first.layout.moveLane("app:y", before: "app:x", lanes: first.lanes)
+        sync(first)
+        sync(second)
+        XCTAssertEqual(pinned(first).first, "app:y")
+        XCTAssertEqual(pinned(second), pinned(first), "a move of a row the app lists reaches the other Mac")
+    }
+
     func testUnreachableHubFallsBackToTheCache() {
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent("cache-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: cache) }
