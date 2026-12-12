@@ -59,20 +59,30 @@ final class ClaudeAttachGuardTests: XCTestCase {
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" agents"), "the watcher's own command line must not match")
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains("pgrep -f"), "pgrep -f reads every process's arguments")
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains(" -f "), "no scan of every process's arguments")
-        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "pgrep -P").count - 1, 2, "one pgrep for the children, one for the match's children")
-        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "ps -o").count - 1, 1, "one ps reads only those children's command lines")
+        XCTAssertEqual(ClaudeAttachGuard.prefix.components(separatedBy: "pgrep").count - 1, 1, "pgrep only for a match's children, never in every look")
+        XCTAssertTrue(ClaudeAttachGuard.prefix.contains("__at=-t$__at"), "ps reads only the attach's own terminal")
         XCTAssertTrue(ClaudeAttachGuard.prefix.contains("sleep 3"), "every three seconds")
         XCTAssertFalse(ClaudeAttachGuard.prefix.contains("claude "), "it runs no Claude command")
     }
 
     func testTheGuardEndsAnAgentsScreenChildAndLeavesOtherChildrenAlone() throws {
+        try checkGuard(URL(fileURLWithPath: "/bin/bash"), [])
+    }
+
+    /// The same on a terminal, as a lane's attach runs, in the shell a Mac logs in with.
+    func testTheGuardWorksOnATerminalInZsh() throws {
+        try checkGuard(URL(fileURLWithPath: "/usr/bin/script"), ["-q", "/dev/null", "/bin/zsh"])
+    }
+
+    private func checkGuard(_ executable: URL, _ before: [String]) throws {
         let script = ClaudeAttachGuard.prefix
             + "bash -c 'exec -a \"claude agents --x\" sleep 20' & __a=$!; "
             + "bash -c 'exec -a \"claude attach agents-notes\" sleep 20' & __b=$!; "
             + "sleep 5; kill -0 $__a 2>/dev/null && echo agents-alive; kill -0 $__b 2>/dev/null && echo other-alive; kill $__b 2>/dev/null; kill $__a 2>/dev/null; exit 0\n"
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = ["-c", script]
+        process.executableURL = executable
+        process.arguments = before + ["-c", script]
+        process.standardInput = FileHandle.nullDevice
         let out = Pipe()
         process.standardOutput = out
         try process.run()

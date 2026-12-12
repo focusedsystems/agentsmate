@@ -229,13 +229,19 @@ public enum AgentBoard {
     public static func script(marks: Marks, listsApps: Bool = true, listsActivity: Bool = true,
                               activityDays: Int = 7) -> String {
         let q = ShellWords.quote
+        // Every file in one `awk`, not an `echo` and a `cat` per file: a Mac with a hundred lane records is read every few
+        // seconds, by every Mac that shows it. `getline` passes over a file that went away since the shell listed it,
+        // where naming the file to `awk` as input would end the read there.
+        func each(_ mark: String, _ files: String) -> String {
+            "LC_ALL=C awk 'BEGIN { for (i = 2; i < ARGC; i++) { n = 0; while ((getline l < ARGV[i]) > 0) { if (!n++) print ARGV[1]; print l } "
+                + "close(ARGV[i]) } }' " + q(mark) + " " + files + " 2>/dev/null"
+        }
         var lines = [
             "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/agentsmate\"",
-            "for f in \"$d\"/*/displayed.json; do [ -f \"$f\" ] || continue; echo " + q(marks.export) + "; cat \"$f\"; echo; done",
-            "for f in \"$HOME\"/Library/Caches/*/agent-summaries.json; do [ -f \"$f\" ] || continue; echo "
-                + q(marks.summariesPrefix) + "; cat \"$f\"; echo; done",
+            each(marks.export, "\"$d\"/*/displayed.json"),
+            each(marks.summariesPrefix, "\"$HOME\"/Library/Caches/*/agent-summaries.json"),
             "echo " + q(marks.agents) + "; cat \"$d/claude-agents.json\" 2>/dev/null; echo",
-            "for f in \"$d\"/lanes/*.json; do [ -f \"$f\" ] || continue; echo " + q(marks.lanes) + "; cat \"$f\"; echo; done",
+            each(marks.lanes, "\"$d\"/lanes/*.json"),
             "echo " + q(marks.apps),
         ]
         if listsActivity {

@@ -124,6 +124,35 @@ final class AgentBoardTests: XCTestCase {
         XCTAssertTrue(AgentBoard.script(marks: marks, listsActivity: false).contains("lanes/*.json"))
     }
 
+    /// The script itself, run against a folder of its own: every file is read whole, and a file that cannot be read or
+    /// is empty does not end the read for those after it.
+    func testTheScriptReadsEveryFileAndPassesOverOnesItCannotRead() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("board script \(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let lanes = home.appendingPathComponent("state/agentsmate/lanes", isDirectory: true)
+        try FileManager.default.createDirectory(at: lanes, withIntermediateDirectories: true)
+        for (file, message) in [("a", "caf\u{e9} \\\\ one"), ("d", "two")] {
+            try #"{"agent":"codex",\#n"state":"done","lane":"\#(file)","message":"\#(message)","event":"e","updatedAt":"2026-11-25T10:00:00Z"}"#
+                .write(to: lanes.appendingPathComponent(file + ".json"), atomically: true, encoding: .utf8)
+        }
+        try Data().write(to: lanes.appendingPathComponent("b.json"))
+        try FileManager.default.createSymbolicLink(at: lanes.appendingPathComponent("c.json"), withDestinationURL: home.appendingPathComponent("gone"))
+        let marks = AgentBoard.Marks()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", AgentBoard.script(marks: marks, listsApps: false, listsActivity: false)]
+        process.environment = ["HOME": home.path, "XDG_STATE_HOME": home.appendingPathComponent("state").path, "PATH": "/usr/bin:/bin"]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let snap = try XCTUnwrap(AgentBoard.parse(String(decoding: data, as: UTF8.self), host: "hub", marks: marks))
+        XCTAssertEqual(snap.laneRecords.map(\.lane), ["a", "d"])
+        XCTAssertEqual(snap.laneRecords.map(\.message), ["caf\u{e9} \\ one", "two"])
+        XCTAssertEqual(snap.exports.count, 0)
+    }
+
     func testACodexCardWithNoSummaryGetsItsHooksLastReplyAndLastActiveTime() {
         let row = DisplayedExport.Row(title: "Demo", laneID: "L1", backend: "tmux", agent: "codex", sessionName: "cx-demo",
                                       host: "hub", state: .notAttached)
