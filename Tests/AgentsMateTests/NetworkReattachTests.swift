@@ -107,11 +107,23 @@ final class NetworkReattachTests: XCTestCase {
         XCTAssertNil(store.networkDrops["row"])
     }
 
+    /// The hub, just back from an outage, answered before it listed its sessions again. That is not the session ending.
+    func testAHubThatFirstAnswersWithoutTheSessionIsAskedAgainBeforeTheRowIsGivenUp() async {
+        let (store, session) = makeStore()
+        store.selectedID = nil
+        answers = [HostSessionListing(claude: []), HostSessionListing(claude: [running("aaaa1111")])]
+        drop(session, .exited(255))
+        await settle()
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(attaches.count, 1, "reattached once the hub lists it")
+        XCTAssertNil(store.networkDrops["row"])
+    }
+
     func testAHubThatAnswersWithoutTheSessionLeavesTheRowToTheEndedRules() async {
         let (store, session) = makeStore()
-        answers = [HostSessionListing(claude: [])]
+        answers = [HostSessionListing(claude: []), HostSessionListing(claude: []), HostSessionListing(claude: [])]
         drop(session, .exited(255))
-        await settle(0.3)
+        await settle(0.6)
         XCTAssertTrue(attaches.isEmpty, "nothing is started in its place")
         XCTAssertNil(store.networkDrops["row"])
     }

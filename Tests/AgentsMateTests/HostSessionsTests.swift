@@ -53,10 +53,25 @@ final class HostSessionsParseTests: XCTestCase {
         let config = HostSessionsConfiguration()
         let remote = try XCTUnwrap(HostSessions.command(host: "hub-mac", config: config))
         XCTAssertEqual(remote.executable, "/usr/bin/ssh")
-        XCTAssertEqual(Array(remote.arguments.prefix(7)), ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", "--", "hub-mac"])
+        let arguments = remote.arguments
+        XCTAssertEqual(Array(arguments.prefix(4)), ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+        XCTAssertEqual(Array(arguments.suffix(4).prefix(3)), ["-T", "--", "hub-mac"])
         XCTAssertFalse(remote.arguments.last!.contains("--bg"), "the listing starts nothing")
         XCTAssertNil(HostSessions.command(host: "-oProxyCommand=x", config: config))
         XCTAssertEqual(HostSessions.command(host: nil, config: config)?.executable, "/bin/zsh")
+    }
+
+    /// A host's sshd takes few connections (macOS runs it from launchd with 42) and ten channels per
+    /// connection. The person's shared ssh connection fills with attached terminals, past which every command
+    /// opens a connection of its own, so the listing that finds the hub's rows gets refused. It keeps its own.
+    func testTheListingNeverSharesTheConnectionTheAttachedTerminalsFill() throws {
+        let arguments = try XCTUnwrap(HostSessions.command(host: "hub-mac", config: HostSessionsConfiguration())).arguments
+        XCTAssertTrue(arguments.contains("ControlMaster=auto"))
+        XCTAssertTrue(arguments.contains("ControlPersist=600"))
+        let path = try XCTUnwrap(arguments.first { $0.hasPrefix("ControlPath=") })
+        XCTAssertTrue(path.contains("agentsmate-%C"), "a path of its own, not the person's ~/.ssh/sockets/%C: \(path)")
+        let at = try XCTUnwrap(arguments.firstIndex(of: "--"))
+        XCTAssertLessThan(try XCTUnwrap(arguments.firstIndex(of: path)), at, "options come before the host")
     }
 
     func testTheLocalScriptRunsToTheEndEvenWhenTheBindingsGlobMatchesNothing() throws {

@@ -20,6 +20,8 @@ extension AgentLaneStore {
         var attempt: Int
         var task: Task<Void, Never>?
         var asking = false
+        /// Answers that came back without the row's session, since the connection dropped.
+        var misses = 0
     }
 
     /// Whether this ended terminal is a dropped connection the store will reattach by itself; if so it starts waiting.
@@ -108,6 +110,14 @@ extension AgentLaneStore {
             scheduleNetworkReattach(id)
             return
         }
+        // A host just back from an outage can answer before it has its sessions listed again, and that is not the
+        // session ending. The first answers without it are asked again; only a settled answer ends the row.
+        if networkReattachLaunch(for: session, host: drop.host, listing: listing) == nil, drop.misses < Self.networkMissesBeforeEnded {
+            drop.misses += 1
+            networkDrops[id] = drop
+            scheduleNetworkReattach(id)
+            return
+        }
         // This row stops waiting before any other row hears the answer, so no row hands it back to this one.
         networkDrops.removeValue(forKey: id)
         // Other rows on the same host get their turn now, not at their next delay, one level deep.
@@ -123,10 +133,13 @@ extension AgentLaneStore {
             session.showRenameNotice("Reattached after the connection to \(drop.host) came back.")
             reattachQuietly(id, with: launch)
         } else {
-            // The host answered without the session: it ended while the network was down, or ended the attach itself.
+            // The host answered, again, without the session: it ended while the network was down, or ended the attach itself.
             endedSessionTerminalEndedJudging(session)
         }
     }
+
+    /// How many answers without a row's session are asked again before the row is judged by the ended-session rules.
+    static let networkMissesBeforeEnded = 2
 
     /// The attach of exactly the row's session on `host`, as the reattach at launch builds it, or nil when the host's
     /// answer does not list it.
