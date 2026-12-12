@@ -115,4 +115,30 @@ final class NetworkReattachTests: XCTestCase {
         XCTAssertTrue(attaches.isEmpty, "nothing is started in its place")
         XCTAssertNil(store.networkDrops["row"])
     }
+    func testSeveralRowsWaitingOnTheSameHostAllReattachOnOneAnswer() async {
+        let (store, session) = makeStore()
+        var lane = AgentLane(id: "row2", title: "Docs 2", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+        lane.agentSessionID = "bbbb2222"
+        store.received(HostSessionListing(claude: [running("aaaa1111"), running("bbbb2222")]), from: "hub-mac", hosts: hosts)
+        store.add(lane, open: false)
+        let second = store.sessions["row2"]!
+        store.attachInBackground("row2")
+        attaches = []
+        // One row's ask is slow and gets the session list; the other's fails at once and backs off. The slow answer
+        // then reaches the row that is waiting out its delay, as after a wake on a Mac with several rows on one host.
+        let both = HostSessionListing(claude: [running("aaaa1111"), running("bbbb2222")])
+        var calls = 0
+        store.hostListerForTests = { _ in
+            calls += 1
+            if calls == 1 { try? await Task.sleep(for: .seconds(0.3)); return both }
+            return calls == 2 ? nil : both
+        }
+        store.networkRetryDelays = [0.05, 30, 30, 30]
+        drop(session, .exited(255))
+        drop(second, .signaled)
+        XCTAssertEqual(store.networkDrops.count, 2, "both wait")
+        await settle()
+        XCTAssertTrue(store.networkDrops.isEmpty, "one answer settles both, without handing it back and forth")
+        XCTAssertEqual(attaches.count, 2)
+    }
 }
