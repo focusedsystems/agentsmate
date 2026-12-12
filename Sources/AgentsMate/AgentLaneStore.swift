@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import os
 import UserNotifications
 import Combine
@@ -764,7 +765,10 @@ public final class AgentLaneStore: ObservableObject {
         startAttachDeferral()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hostsMayBeBack(after: 2) }
+            MainActor.assumeIsolated {
+                self?.hostsMayBeBack(after: 2)
+                self?.networkMayBeBack()
+            }
         }
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -2046,6 +2050,15 @@ public final class AgentLaneStore: ObservableObject {
     var automaticViewOperations: [AgentLane.ID: OpenLaneOperation] = [:]
     /// What is known of each opted-in lane's tmux session and any check in flight; see `AgentLaneStore+EndedSession.swift`.
     var endWatches: [AgentLane.ID: EndWatch] = [:]
+    /// Rows whose attach the network cut, waiting for their host (``beginNetworkReattach(_:)``).
+    var networkDrops: [AgentLane.ID: NetworkDrop] = [:]
+    /// When each row was last reattached after a drop, and at which step of the back-off.
+    var lastNetworkReattach: [AgentLane.ID: (attempt: Int, at: Date)] = [:]
+    /// The waits before asking a host again after a drop; the last one repeats while it does not answer.
+    var networkRetryDelays: [TimeInterval] = [2, 5, 15, 30]
+    var networkPathMonitor: NWPathMonitor?
+    /// Stands in for asking a host, in tests.
+    var hostListerForTests: ((String) async -> HostSessionListing?)?
     /// How a check of a tmux session is run; a test replaces it with one that runs nothing.
     var makeTmuxEndChecker: (String) -> TmuxEndChecker = { TmuxEndChecker(tmux: $0) }
     @Published private(set) var firstSweepFinished = false
@@ -2118,7 +2131,9 @@ public final class AgentLaneStore: ObservableObject {
     private(set) var mergeTargets: [AgentLane.ID: [AgentLane.ID]] = [:]
 
     private func startDiscovery() {
-        discoveryTimer = CadenceTimer(interval: Self.discoveryInterval) { [weak self] in
+        // Not stretched while the app is in the background: an app the person is not using is most of the time, and
+        // its sweep is what asks the hosts again, so a four-fold back-off left a client's rows waiting up to 40 minutes.
+        discoveryTimer = CadenceTimer(interval: Self.discoveryInterval, backoffFactor: 1) { [weak self] in
             self?.sweepForDetachedSessions()
         }
         sweepSoon()
@@ -3337,7 +3352,7 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// Start the terminal on an attach-only launch and nothing else: no selection, no view, no focus, no ownership claim.
-    private func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
+    func reattachQuietly(_ id: AgentLane.ID, with launch: TerminalLaunch) {
         launchReattachPending.remove(id)
         reattachWaiting.removeValue(forKey: id)
         guard let session = sessions[id] else { return }
@@ -3503,7 +3518,7 @@ public final class AgentLaneStore: ObservableObject {
     /// What an app with shared lanes and no setting of its own uses; tests replace it with inert commands.
     nonisolated(unsafe) static var fallbackHostSessions = HostSessionsConfiguration()
     private var loggedHostSessionsFallback = false
-    private var hostListingConfiguration: HostSessionsConfiguration? { effectiveHostSessions }
+    var hostListingConfiguration: HostSessionsConfiguration? { effectiveHostSessions }
 
     /// Ask every hub and lane host in the registry what it has running, or
     /// only this Mac when there is no registry.
@@ -5056,6 +5071,7 @@ public final class AgentLaneStore: ObservableObject {
         updateShown()
         if starting, !detachedIDs.contains(id) { claimAfterAttach() }
         if origin == .person {
+            cancelNetworkReattach(id)
             noteSharedSelectionChange()
             // The person has taken the view: an earlier automatic attach no longer has a say in closing it.
             automaticViewOperations.removeValue(forKey: id)
@@ -5397,7 +5413,11 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], session.isAttached else { return }
         automaticViewOperations.removeValue(forKey: id)
         session.detach()
-        if origin == .person { openLaneCoordinator?.personClosed(id); reattachWaiting.removeValue(forKey: id) }
+        if origin == .person {
+            openLaneCoordinator?.personClosed(id)
+            reattachWaiting.removeValue(forKey: id)
+            cancelNetworkReattach(id)
+        }
         // Detaching leaves the pane as it was on a row that is not on show, so
         // the row says what happened.
         session.showRenameNotice(session.backend.keepsRunningWhenDetached
@@ -5422,6 +5442,7 @@ public final class AgentLaneStore: ObservableObject {
     /// is kept, so opening the lane again resumes it.
     /// A Detached row goes with its session.
     public func stop(_ id: AgentLane.ID) {
+        cancelNetworkReattach(id)
         // A Claude row stops exactly the session its terminal attached, by its id, whatever backend runs it. A wrapper's own
         // stop command works from a folder name, may run on the wrong Mac and reports success whatever happened.
         if let session = sessions[id], let exact = exactStopID(session) {
@@ -5496,6 +5517,7 @@ public final class AgentLaneStore: ObservableObject {
     /// ``stop(_:)`` is what ends it. A found row is hidden; a lane the person
     /// opened is taken away; a lane the app lists stays, its terminal ended.
     public func close(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
+        cancelNetworkReattach(id)
         automaticViewOperations.removeValue(forKey: id)
         if origin == .person { openLaneCoordinator?.personClosed(id) }
         if detachedIDs.contains(id) { return closeFound(id) }

@@ -301,6 +301,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// The person detached from the session inside this terminal (`/exit`, the left arrow): the terminal's watcher ended the
     /// sessions screen Claude Code shows then. Cleared at every start. Detaching leaves the session running.
     var leftClaudeSession = false
+    /// How the terminal's process ended the last time it ended by itself: what tells a dropped network from an ending.
+    var lastExit: TerminalExit = .unknown
     /// Called on the main queue when the terminal's process told which session it attached.
     var onClaudeAttached: ((AgentLaneSession) -> Void)?
     /// The id of the `claude attach` the pane's process tree ran, as the watcher read it from the process. The exact session
@@ -775,7 +777,11 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
             guard let self, ObjectIdentifier(self.view) == ended else { return }
             self.leftClaudeSession = true
         }
-        view.onChildExit = { [weak self] in self?.processEnded(ofView: ended) }
+        view.onChildExit = { [weak self] in
+            guard let self else { return }
+            if ObjectIdentifier(self.view) == ended { self.lastExit = self.view.lastExit }
+            self.processEnded(ofView: ended)
+        }
         view.startWatchedProcess(executable: launch.executable, args: launch.arguments,
                                  environment: env.map { "\($0.key)=\($0.value)" },
                                  execName: nil, currentDirectory: launch.directory,
@@ -880,7 +886,13 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
 
     public nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
         let ended = ObjectIdentifier(source)
-        Task { @MainActor in self.processEnded(ofView: ended) }
+        Task { @MainActor in
+            // SwiftTerm reaped it first: its code is all there is. Nil there means it did not exit normally.
+            if ended == ObjectIdentifier(self.view), !self.hasExited, self.view.lastExit == .unknown {
+                self.lastExit = exitCode.map { .exited($0) } ?? .signaled
+            }
+            self.processEnded(ofView: ended)
+        }
     }
 
     func processEnded(ofView ended: ObjectIdentifier) {

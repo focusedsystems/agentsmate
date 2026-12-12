@@ -345,6 +345,8 @@ open class AgentTerminalView: AgentProcessTerminalView {
     /// Called once, on the main queue, when the terminal's child has exited
     /// and been reaped, whichever way it ended.
     var onChildExit: (() -> Void)?
+    /// How the watched child ended, once it has: read by ``onChildExit``.
+    private(set) var lastExit: TerminalExit = .unknown
     private var childWatch: DispatchSourceProcess?
     private var watchedPid: pid_t = 0
 
@@ -405,6 +407,7 @@ open class AgentTerminalView: AgentProcessTerminalView {
         let result = waitpid(pid, &status, WNOHANG)
         // 0: still running. ECHILD: SwiftTerm reaped it first.
         guard result == pid || (result == -1 && errno == ECHILD) else { return }
+        lastExit = result == pid ? TerminalExit(waitStatus: status) : .unknown
         watchedPid = 0
         childWatch?.cancel()
         childWatch = nil
