@@ -100,7 +100,7 @@ extension AgentLaneStore {
         }
     }
 
-    private func finishNetworkReattach(_ id: AgentLane.ID, listing: HostSessionListing?) {
+    private func finishNetworkReattach(_ id: AgentLane.ID, listing: HostSessionListing?, othersToo: Bool = true) {
         guard let session = stillWaiting(id), var drop = networkDrops[id] else { return }
         guard let listing else {
             drop.attempt = min(drop.attempt + 1, networkRetryDelays.count - 1)
@@ -108,12 +108,16 @@ extension AgentLaneStore {
             scheduleNetworkReattach(id)
             return
         }
-        // Other rows on the same host get their turn now, not at their next delay.
-        for (other, waiting) in Array(networkDrops) where other != id && waiting.host == drop.host && !waiting.asking {
-            networkDrops[other]?.task?.cancel()
-            finishNetworkReattach(other, listing: listing)
-        }
+        // This row stops waiting before any other row hears the answer, so no row hands it back to this one.
         networkDrops.removeValue(forKey: id)
+        // Other rows on the same host get their turn now, not at their next delay, one level deep.
+        if othersToo {
+            let others = networkDrops.filter { $0.value.host == drop.host && !$0.value.asking }.keys.sorted()
+            for other in others {
+                networkDrops[other]?.task?.cancel()
+                finishNetworkReattach(other, listing: listing, othersToo: false)
+            }
+        }
         if let launch = networkReattachLaunch(for: session, host: drop.host, listing: listing) {
             lastNetworkReattach[id] = (drop.attempt, Date())
             session.showRenameNotice("Reattached after the connection to \(drop.host) came back.")
