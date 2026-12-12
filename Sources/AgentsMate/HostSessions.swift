@@ -268,9 +268,17 @@ enum HostSessions {
         guard let host else { return (config.shell, ["-lc", script]) }
         guard AgentHosts.isValidName(host) else { return nil }
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(script)
-        return (config.ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(config.connectTimeout)",
-                             "-T", "--", host, remote])
+        return (config.ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(config.connectTimeout)"] + listingConnectionOptions
+                            + ["-T", "--", host, remote])
     }
+
+    /// The listing rides a connection of its own, kept for ten minutes, and never the one the person's ssh
+    /// settings share with every terminal attached to the host. That shared connection carries at most the host's
+    /// `MaxSessions` (ten) channels; past them ssh quietly opens a new connection per command, and a host whose
+    /// sshd allows a fixed number of connections (macOS runs it from launchd with 42) then refuses the listing
+    /// itself, so every row on this Mac looks unattached and the hub's rows are never found.
+    static let listingConnectionOptions = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/agentsmate-%C",
+                                           "-o", "ControlPersist=600"]
 
     /// The listing in a host's output, or nil when the host did not answer
     /// to the end. Each mark must be a whole line, once, in order.
