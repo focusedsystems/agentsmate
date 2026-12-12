@@ -31,6 +31,16 @@ final class EfficiencyTests: XCTestCase {
         XCTAssertEqual(fired, 0)
     }
 
+    /// The sweep for sessions keeps its interval in the background: it is what asks the hosts again, and a client's rows
+    /// waited up to 40 minutes for it while the app was not the one in use.
+    func testATimerThatDoesNotBackOffKeepsItsIntervalInTheBackground() {
+        let cadence = BackgroundCadence()
+        let timer = CadenceTimer(interval: 600, cadence: cadence, backoffFactor: 1) {}
+        defer { timer.invalidate() }
+        cadence.update(appActive: false, lowPower: false, thermal: .nominal)
+        XCTAssertEqual(timer.currentInterval, 600)
+    }
+
     func testCatchUpFiresOnceWhenOverdue() {
         let cadence = BackgroundCadence()
         var fired = 0

@@ -254,3 +254,15 @@ at that moment (a host listing, a tmux listing, `claude agents`) is never inheri
 `tmux attach`. Reading a helper's output also stops a moment after the helper exits, or at its deadline, rather than
 waiting for an end of file. Before both, a terminal started during a sweep held the pipe open for hours, the sweep never
 finished, the hosts were never asked again, and rows stopped attaching.
+
+## When the network drops
+
+A row whose attach over ssh ends by itself with ssh's own failure code (255), or by a signal, is taken as a dropped
+connection, not an ending, when its session runs on another Mac. The row stays where it is and asks that Mac again after
+2, 5 and 15 seconds, then every 30 seconds, and at once when the network changes or the Mac wakes. When the Mac answers
+and still lists the row's exact session, the row attaches it again, without being selected or shown. When it answers
+without it, the row goes to the ended-session rules like any ended terminal. `/exit` or a detach inside the session
+returns that command's own code and is never reattached, and the person's Open, Detach, Close or Stop ends the waiting.
+
+The sweep for sessions keeps its ten-minute interval while the app is in the background, because it is also what asks
+the hosts again. The four-fold background back-off other timers use had left a client's sweeps up to 40 minutes apart.

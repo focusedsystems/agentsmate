@@ -72,6 +72,9 @@ final class CadenceTimer {
 
     /// The interval while the app is in use.
     private(set) var interval: TimeInterval
+    /// How much longer the interval gets while backed off: ``BackgroundCadence/backoffFactor`` unless the timer's owner
+    /// keeps it closer to its interval.
+    private let backoffFactor: Double
     private let cadence: BackgroundCadence
     private let action: () -> Void
     private var timer: Timer?
@@ -84,8 +87,9 @@ final class CadenceTimer {
     /// Starts at once; the first tick is one interval away. Pass `fireNow` to
     /// also run `action` right away.
     init(interval: TimeInterval, cadence: BackgroundCadence = .shared, fireNow: Bool = false,
-         action: @escaping () -> Void) {
+         backoffFactor: Double = BackgroundCadence.backoffFactor, action: @escaping () -> Void) {
         self.interval = interval
+        self.backoffFactor = max(1, backoffFactor)
         self.cadence = cadence
         self.action = action
         self.lastFired = Date()
@@ -98,7 +102,7 @@ final class CadenceTimer {
     }
 
     /// The interval in effect now, after any back-off.
-    var currentInterval: TimeInterval { backedOff ? interval * BackgroundCadence.backoffFactor : interval }
+    var currentInterval: TimeInterval { backedOff ? interval * backoffFactor : interval }
 
     var isValid: Bool { timer != nil }
 

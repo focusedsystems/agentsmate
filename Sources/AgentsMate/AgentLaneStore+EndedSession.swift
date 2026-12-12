@@ -140,6 +140,14 @@ extension AgentLaneStore {
 
     func endedSessionTerminalEnded(_ session: AgentLaneSession) {
         if closeAfterLeavingClaude(session) { return }
+        // A connection the network cut is not an ending: the row waits for its host and reattaches by itself.
+        if beginNetworkReattach(session) { return }
+        endedSessionTerminalEndedJudging(session)
+    }
+
+    /// What an ended terminal means for its row, by the ended-session rules: a Claude row's session is asked about, a
+    /// tmux row's session is checked, and nothing starts the row by itself until that is settled.
+    func endedSessionTerminalEndedJudging(_ session: AgentLaneSession) {
         if session.backend is ClaudeBackgroundLaneBackend || session.attachedClaudeID != nil { return claudeTerminalEnded(session) }
         guard session.endedSession != .checking, endedSessionEligible(session), session.hasExited,
               let lane = lanes.first(where: { $0.id == session.id }), let name = sessionName(of: session, lane: lane),

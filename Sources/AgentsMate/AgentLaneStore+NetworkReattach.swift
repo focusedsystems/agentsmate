@@ -1,0 +1,154 @@
+import Foundation
+import Network
+
+/// Reattaching a row whose attach over ssh was cut by the network, by itself, once its host answers again.
+///
+/// A row qualifies only when all of these hold:
+/// - its terminal ended by itself (a detach, Close or Stop ends it from the app first, and is never reported here);
+/// - the way it ended is how a dropped connection ends one (``TerminalExit/looksLikeNetworkDrop``): ssh's own 255,
+///   or a signal; `/exit`, or a detach inside the session, comes back as the remote command's own code;
+/// - its session runs on another Mac, reached over ssh.
+///
+/// The host is asked again after 2, 5 and 15 seconds, then every 30 seconds while it does not answer, and at once when
+/// the network changes. When it answers and still lists the row's exact session, the same row attaches it again in
+/// place, without being selected or shown. When it answers without the session, the row is handed to the ended-session
+/// rules as any ended terminal is. The person's own Open, Detach, Close or Stop on the row ends the waiting.
+extension AgentLaneStore {
+    struct NetworkDrop {
+        var host: String
+        var object: ObjectIdentifier
+        var attempt: Int
+        var task: Task<Void, Never>?
+        var asking = false
+    }
+
+    /// Whether this ended terminal is a dropped connection the store will reattach by itself; if so it starts waiting.
+    func beginNetworkReattach(_ session: AgentLaneSession) -> Bool {
+        guard session.lastExit.looksLikeNetworkDrop, session.hasExited, !session.isAttached,
+              session.endedSession == nil, Self.attachesWhenFollowing(session.backend),
+              lanes.contains(where: { $0.id == session.id }),
+              let host = networkDropHost(of: session) else { return false }
+        let id = session.id
+        // A drop soon after the last reattach continues the back-off instead of starting it over.
+        var attempt = 0
+        if let last = lastNetworkReattach[id], Date().timeIntervalSince(last.at) < Self.networkDropMemory {
+            attempt = min(last.attempt + 1, networkRetryDelays.count - 1)
+        }
+        networkDrops[id]?.task?.cancel()
+        networkDrops[id] = NetworkDrop(host: host, object: ObjectIdentifier(session), attempt: attempt)
+        session.showRenameNotice("The connection to \(host) dropped. Reattaching when it answers again.")
+        scheduleNetworkReattach(id)
+        startNetworkPathWatch()
+        return true
+    }
+
+    /// How long a reattach is remembered, so a connection that drops again at once backs off further.
+    static let networkDropMemory: TimeInterval = 60
+
+    /// The other Mac the row's session runs on, reached over ssh; nil for this Mac or a host that is not known.
+    private func networkDropHost(of session: AgentLaneSession) -> String? {
+        guard let hosts = listingHosts else { return nil }
+        let host = hubFoundRowIDs.contains(session.id) ? hubFoundHost(of: session.id) : sessionHost(for: session.lane)
+        guard let host, !host.isEmpty, host != hosts.selfName, !isThisMac(host) else { return nil }
+        return host
+    }
+
+    /// The person took the row in hand (Open, Detach, Close, Stop): nothing reattaches it by itself any more.
+    func cancelNetworkReattach(_ id: AgentLane.ID) {
+        networkDrops.removeValue(forKey: id)?.task?.cancel()
+        lastNetworkReattach.removeValue(forKey: id)
+    }
+
+    private func scheduleNetworkReattach(_ id: AgentLane.ID, now: Bool = false) {
+        guard var drop = networkDrops[id], !drop.asking else { return }
+        drop.task?.cancel()
+        let delay = now ? 0 : networkRetryDelays[min(drop.attempt, networkRetryDelays.count - 1)]
+        drop.task = Task { @MainActor [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled else { return }
+            self?.attemptNetworkReattach(id)
+        }
+        networkDrops[id] = drop
+    }
+
+    /// The row still waits for its own session: same row, nothing attached or started since, not ended or put away.
+    private func stillWaiting(_ id: AgentLane.ID) -> AgentLaneSession? {
+        guard let drop = networkDrops[id], let session = sessions[id], ObjectIdentifier(session) == drop.object,
+              lanes.contains(where: { $0.id == id }), session.hasExited, !session.isAttached,
+              session.endedSession == nil else {
+            networkDrops.removeValue(forKey: id)?.task?.cancel()
+            return nil
+        }
+        return session
+    }
+
+    private func attemptNetworkReattach(_ id: AgentLane.ID) {
+        guard stillWaiting(id) != nil, var drop = networkDrops[id], let config = hostListingConfiguration else { return }
+        drop.asking = true
+        drop.task = nil
+        networkDrops[id] = drop
+        let host = drop.host
+        let list = hostListerForTests
+        Task { @MainActor [weak self] in
+            let listing: HostSessionListing?
+            if let list { listing = await list(host) } else { listing = await HostSessions.list(host: host, config: config) }
+            guard let self else { return }
+            self.networkDrops[id]?.asking = false
+            // Every row that waits on this host, and the rest of the store, learn the answer.
+            self.received(listing, from: host)
+            self.finishNetworkReattach(id, listing: listing)
+        }
+    }
+
+    private func finishNetworkReattach(_ id: AgentLane.ID, listing: HostSessionListing?) {
+        guard let session = stillWaiting(id), var drop = networkDrops[id] else { return }
+        guard let listing else {
+            drop.attempt = min(drop.attempt + 1, networkRetryDelays.count - 1)
+            networkDrops[id] = drop
+            scheduleNetworkReattach(id)
+            return
+        }
+        // Other rows on the same host get their turn now, not at their next delay.
+        for (other, waiting) in Array(networkDrops) where other != id && waiting.host == drop.host && !waiting.asking {
+            networkDrops[other]?.task?.cancel()
+            finishNetworkReattach(other, listing: listing)
+        }
+        networkDrops.removeValue(forKey: id)
+        if let launch = networkReattachLaunch(for: session, host: drop.host, listing: listing) {
+            lastNetworkReattach[id] = (drop.attempt, Date())
+            session.showRenameNotice("Reattached after the connection to \(drop.host) came back.")
+            reattachQuietly(id, with: launch)
+        } else {
+            // The host answered without the session: it ended while the network was down, or ended the attach itself.
+            endedSessionTerminalEndedJudging(session)
+        }
+    }
+
+    /// The attach of exactly the row's session on `host`, as the reattach at launch builds it, or nil when the host's
+    /// answer does not list it.
+    private func networkReattachLaunch(for session: AgentLaneSession, host: String,
+                                       listing: HostSessionListing) -> TerminalLaunch? {
+        if hubFoundRowIDs.contains(session.id) { return hubFoundLaunch(for: session.lane) }
+        guard let config = effectiveHostSessions,
+              let target = HostSessions.target(for: session.lane, backend: session.backend, listing: listing,
+                                                config: config, remoteHost: host) else { return nil }
+        return HostSessions.launch(target, lane: session.lane, shell: AgentLaneSession.loginShell, config: config)
+    }
+
+    /// Ask every row still waiting at once: the network changed, or the Mac woke.
+    func networkMayBeBack() {
+        for id in networkDrops.keys.sorted() { scheduleNetworkReattach(id, now: true) }
+    }
+
+    /// Watch the network path while any row waits, and ask again as soon as it is usable.
+    private func startNetworkPathWatch() {
+        guard networkPathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in self?.networkMayBeBack() }
+        }
+        monitor.start(queue: DispatchQueue(label: "agentsmate.network-path"))
+        networkPathMonitor = monitor
+    }
+}
