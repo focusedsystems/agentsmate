@@ -32,17 +32,19 @@ public enum ClaudeAttachGuard {
     /// whose command line has the word `agents` among its first four words, which is the relaunch, and its children.
     /// `claude attach` then ends with it, and the pane's process exits. The loop ends with `claude attach`.
     ///
-    /// The look is cheap on a busy Mac: `pgrep -P` without `-f` lists only the children, and one `ps -o command= -p` reads
-    /// the command lines of just those few. `pgrep -f` reads the arguments of every process on the host, and with dozens of
-    /// guards running at once on a Mac with thousands of processes that kept `sysmond` and `kernel_task` busy.
+    /// The look is cheap on a busy Mac: the relaunch keeps the attach's terminal, so one `ps -t` asks the kernel for just
+    /// the few processes on that terminal, and `awk` keeps the attach's own children. `pgrep` is not used in the loop, even
+    /// as `pgrep -P`: every call makes `sysmond` read the whole process table, and with dozens of guards at once on a Mac
+    /// with thousands of processes that kept it busy all day. An attach with no terminal falls back to `ps -ax`.
     ///
-    /// The pattern is written `ag[e]nts` so the loop's own command line never matches it, and it is anchored to the first
-    /// four words, so a session whose name or path says `agents` is left alone. It never runs `claude`, and starts only
-    /// `pgrep`, `tr`, `ps`, `grep` and `sleep` every three seconds. On this Mac the app's own watcher does this with none.
-    public static let prefix = "set +m 2>/dev/null; __am=$$; ( while kill -0 $__am 2>/dev/null; do "
-        + "ps -o pid=,command= -p \"$(pgrep -P $__am 2>/dev/null | tr '\\n' ,)\" 2>/dev/null "
-        + "| grep -E '^ *[0-9]+ ([^ ]+ +){0,3}ag[e]nts( |$)' "
-        + "| while read -r __c __r; do kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; done; sleep 3; done ) </dev/null >/dev/null 2>&1 & "
+    /// The word is written `"ag" "ents"` so the loop's own command line never matches it, and only the first four words
+    /// are compared, so a session whose name or path says `agents` is left alone. It never runs `claude`, and starts only
+    /// `ps`, `awk` and `sleep` every three seconds. On this Mac the app's own watcher does this with none.
+    public static let prefix = "set +m 2>/dev/null; __am=$$; __at=$(ps -o tty= -p $__am 2>/dev/null | tr -d ' '); "
+        + "case $__at in *[0-9]*) __at=-t$__at;; *) __at=-ax;; esac; ( while kill -0 $__am 2>/dev/null; do "
+        + "ps $__at -o pid=,ppid=,command= 2>/dev/null "
+        + "| awk -v p=$__am '$2 == p { for (i = 3; i < 7; i++) if ($i == \"ag\" \"ents\") { print $1; next } }' "
+        + "| while read -r __c; do kill -TERM $(pgrep -P $__c 2>/dev/null) $__c 2>/dev/null; done; sleep 3; done ) </dev/null >/dev/null 2>&1 & "
 
     /// The one place a `claude attach` line is built, so every attach in the package, on this Mac or on another host, runs
     /// under a guard. `claude` and `id` are shell words, already quoted by the caller (`"$id"` is allowed).
