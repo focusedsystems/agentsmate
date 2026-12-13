@@ -2054,6 +2054,8 @@ public final class AgentLaneStore: ObservableObject {
     var networkDrops: [AgentLane.ID: NetworkDrop] = [:]
     /// When each row was last reattached after a drop, and at which step of the back-off.
     var lastNetworkReattach: [AgentLane.ID: (attempt: Int, at: Date)] = [:]
+    /// How often a row on this Mac was reattached by itself lately, so an attach that keeps failing stops being retried.
+    var localReattachRuns: [AgentLane.ID: (count: Int, at: Date)] = [:]
     /// The waits before asking a host again after a drop; the last one repeats while it does not answer.
     var networkRetryDelays: [TimeInterval] = [2, 5, 15, 30]
     var networkPathMonitor: NWPathMonitor?
@@ -3333,7 +3335,7 @@ public final class AgentLaneStore: ObservableObject {
 
     /// The attach of a Claude background session by the exact id a row owns (a binding, a merge, the ledger or a found
     /// row's own id), when the list of running sessions has it running here. Nothing that matches by name or folder.
-    private func exactClaudeAttach(for session: AgentLaneSession) -> TerminalLaunch? {
+    func exactClaudeAttach(for session: AgentLaneSession) -> TerminalLaunch? {
         if let launch = boundSessionLaunch(for: session) { return launch }
         // A saved row holds the exact short id of the session it was last attached to. Where the app has no bindings
         // to say so again, that id is still exact: attached when listed running here and no other row owns it.
