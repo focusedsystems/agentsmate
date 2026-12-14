@@ -199,4 +199,24 @@ final class SameRowsOnBothMacsTests: XCTestCase {
             XCTAssertEqual(store.sessionHost(for: lane), "hub-mac", "as seen from \(me)")
         }
     }
+
+    func testAClientThatIsNotAskedForItsOwnSessionsStillDecidesARowThatRunsNowhere() {
+        let dir = folder.appendingPathComponent("feed", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var claude = ClaudeBackgroundLaneBackend(id: "bg", claude: "/usr/bin/true")
+        claude.agentsListCache = folder.appendingPathComponent("agents.json")
+        claude.startedIDDirectory = folder.appendingPathComponent("started", isDirectory: true)
+        claude.localHostNames = ["laptop"]
+        claude.registryHostNames = ["hub-mac", "laptop"]
+        let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, sharedLanes: nil,
+                                                  hostSessions: HostSessionsConfiguration(ssh: "/usr/bin/false", hosts: hosts(me: "laptop")))
+        let store = AgentLaneStore(configuration: config, backends: [claude], statusFeed: LaneStatusFeed(directory: LaneStatusDirectory(url: dir)),
+                                   defaults: UserDefaults(suiteName: "agentsmate-same-\(UUID().uuidString)")!)
+        store.sessionStartProbeForTests = { _, _ in }
+        store.received(HostSessionListing(claude: []), from: "hub-mac", hosts: hosts(me: "laptop"))
+        var bare = AgentLane(id: "bare", title: "License Server 2", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+        bare.agentSessionID = "aaaa9999"
+        store.add(bare, open: false)
+        XCTAssertEqual(store.sessionHost(for: bare), "hub-mac", "the hub, as on the hub itself")
+    }
 }

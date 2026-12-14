@@ -3949,8 +3949,12 @@ public final class AgentLaneStore: ObservableObject {
         // Only the Macs a lane can have been made on count: this one, the hub and the clients. A lane host that is slow or
         // down cannot make a session on those look like one that runs nowhere.
         let lanePlaces = HostSessions.askedHosts(hosts).filter { $0.role != .lane }.map(\.name)
+        // A client is not asked for its own sessions: it reads them from Claude's own list (the status feed), which counts
+        // as its answer, and a saved session that list shows running is this Mac's.
+        let ownKnown = localListing != nil || hostListings[hosts.selfName] != nil || statusFeed != nil
         if let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved),
-           localListing != nil || hostListings[hosts.selfName] != nil,
+           statusFeed?.records.contains(where: { $0.agentID == saved && $0.state != .ended }) != true,
+           ownKnown,
            lanePlaces.allSatisfy({ hostListings[$0] != nil }), lanePlaces.allSatisfy({ !unknownHosts.contains($0) }) {
             if let host = lane.host, known.contains(host) { return host }
             if let hub = hosts.hub?.name, known.contains(hub) { return hub }
