@@ -127,4 +127,42 @@ final class SameRowsOnBothMacsTests: XCTestCase {
             XCTAssertEqual(store.sessionHost(for: bare), "hub-mac", "as seen from \(me)")
         }
     }
+
+    func testARowThatKnowsNoSessionIdTakesTheMacThatRunsTheOneSessionInItsFolder() {
+        for me in ["hub-mac", "laptop"] {
+            let store = makeStore(me: me)
+            store.received(HostSessionListing(claude: [running("ffff6666")]), from: "hub-mac", hosts: hosts(me: me))
+            store.received(HostSessionListing(claude: []), from: "laptop", hosts: hosts(me: me))
+            let lane = AgentLane(id: "folder", title: "Triage", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+            store.add(lane, open: false)
+            XCTAssertEqual(store.sessionHost(for: lane), "hub-mac", "as seen from \(me)")
+        }
+    }
+
+    func testARowWhoseSessionRunsNowhereShowsTheSameHostOnEveryMac() {
+        for me in ["hub-mac", "laptop"] {
+            let store = makeStore(me: me)
+            store.received(HostSessionListing(claude: []), from: "hub-mac", hosts: hosts(me: me))
+            store.received(HostSessionListing(claude: []), from: "laptop", hosts: hosts(me: me))
+            var bare = AgentLane(id: "bare", title: "License Server 2", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+            bare.agentSessionID = "aaaa9999"
+            var named = bare
+            named.id = "named"
+            named.host = "laptop"
+            store.add(bare, open: false)
+            store.add(named, open: false)
+            XCTAssertEqual(store.sessionHost(for: bare), "hub-mac", "no host recorded: the hub, as seen from \(me)")
+            XCTAssertEqual(store.sessionHost(for: named), "laptop", "the host it last ran on, as seen from \(me)")
+            XCTAssertTrue(store.lanes.contains { $0.id == "bare" }, "the row is not hidden")
+        }
+    }
+
+    func testARowIsNotMovedWhileAMacHasNotAnswered() {
+        let store = makeStore(me: "laptop")
+        store.received(HostSessionListing(claude: []), from: "laptop", hosts: hosts(me: "laptop"))
+        var lane = AgentLane(id: "bare", title: "Docs", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+        lane.agentSessionID = "aaaa9999"
+        store.add(lane, open: false)
+        XCTAssertEqual(store.sessionHost(for: lane), "laptop", "the hub has not answered, so nothing is said about where it ran")
+    }
 }
