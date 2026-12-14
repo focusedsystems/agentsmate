@@ -273,6 +273,9 @@ public final class AgentLaneStore: ObservableObject {
         /// Where the other apps on this Mac and what they list are read, to apply ``attachPriority``. The running
         /// app's own by default, nil outside an app bundle; nil turns the rule off.
         public var attachPeers: AttachPeers? = .standard
+        /// The apps' scope files, which decide whether a found session belongs to a smaller app, the same on every Mac
+        /// whichever apps are open. Nil outside an app bundle.
+        public var scopeRegistry: AppScopeRegistry? = .standard
         /// Whether a lane's repository is shared with another app. A lane it
         /// says is not shared is always this app's to notify about; nil
         /// treats every lane that way, so an app that cannot tell notifies as
@@ -2324,8 +2327,9 @@ public final class AgentLaneStore: ObservableObject {
             .filter { !isHidden($0.session) && !sharedHiddenFound.contains(DetachedSessions.laneID($0)) }
         // A session one of another app's own lanes names is that app's: this app lists no found row for it, attached
         // here or not, so it never shows in two apps' sidebars. The other app's filters do not matter.
-        let othersLanes = configuration.attachPeers.map { $0.peers().flatMap(\.lanes) } ?? []
-        let heldByOtherApp = Set(discovered.filter { Self.namedByAnotherAppsLane($0.session, lanes: othersLanes) }
+        // Decided from the apps' scope files, never from which apps are open: the rows an app lists are the same on every
+        // Mac, and only the app that holds the terminal follows what runs.
+        let heldByOtherApp = Set(discovered.filter { configuration.scopeRegistry?.isHeldByAnotherApp(directory: $0.session.directory) == true }
             .map(DetachedSessions.laneID))
         let wanted = unheld.filter { !heldByOtherApp.contains(DetachedSessions.laneID($0)) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
@@ -3917,9 +3921,9 @@ public final class AgentLaneStore: ObservableObject {
            known.contains(hub), claudeLaneRunsOnHub(lane, backend: backend, hub: hub) {
             return hub
         }
-        // The same on every Mac: a host-less lane whose saved session runs on another Mac than this one is that Mac's, so the
-        // hub shows and attaches a lane made on a client the way the client does.
-        if backend is ClaudeBackgroundLaneBackend, lane.host == nil, let other = otherHostRunningSaved(lane, selfName: hosts.selfName),
+        // The same on every Mac: a lane whose saved session runs on another Mac than this one is that Mac's, whether or not
+        // the lane names a host (the backend ignores it), so a row saved with a host and one saved without agree.
+        if backend is ClaudeBackgroundLaneBackend, let other = otherHostRunningSaved(lane, selfName: hosts.selfName),
            known.contains(other) {
             return other
         }

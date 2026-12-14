@@ -110,4 +110,21 @@ final class SameRowsOnBothMacsTests: XCTestCase {
         XCTAssertNil(answer)
         XCTAssertLessThan(Date().timeIntervalSince(started), HostSessions.quickTimeout + 5, "a client that is away costs seconds, not the full wait")
     }
+
+    func testALaneSavedWithAHostAndOneSavedWithoutAgreeOnWhereTheSessionRuns() {
+        for me in ["hub-mac", "laptop"] {
+            let store = makeStore(me: me)
+            store.received(HostSessionListing(claude: [running("eeee5555")]), from: "hub-mac", hosts: hosts(me: me))
+            store.received(HostSessionListing(claude: []), from: "laptop", hosts: hosts(me: me))
+            var named = AgentLane(id: "named", title: "Vantage", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+            named.host = "hub-mac"
+            named.agentSessionID = "eeee5555"
+            var bare = AgentLane(id: "bare", title: "Vantage", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+            bare.agentSessionID = "eeee5555"
+            store.add(named, open: false)
+            store.add(bare, open: false)
+            XCTAssertEqual(store.sessionHost(for: named), "hub-mac", "as seen from \(me)")
+            XCTAssertEqual(store.sessionHost(for: bare), "hub-mac", "as seen from \(me)")
+        }
+    }
 }
