@@ -126,6 +126,7 @@ extension SessionLedger {
                 guard isID(f[1]), ledger.jobs.count < 2000 else { continue }
                 var job = Job(short: f[1], sessionID: id(f[2]), resumeID: id(f[3]), lane: laneName(f[4]))
                 job.hasHistory = f[5] == "1" && f[7] != "1"
+                job.state = f[6].isEmpty ? nil : f[6]
                 job.isWaiting = f[6] == "blocked" && f[7] != "1"
                 job.isWorking = f[6] == "working" && f[7] != "1"
                 job.updatedAt = parseDate(f[8])

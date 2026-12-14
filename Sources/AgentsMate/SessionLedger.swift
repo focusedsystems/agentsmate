@@ -69,6 +69,8 @@ struct SessionLedger: Equatable, Sendable {
         /// It is blocked on a question.
         var isWaiting = false
         var updatedAt: Date?
+        /// The job's own state as the job record says it (`running`, `blocked`, ...).
+        var state: String?
 
         var ids: [String] { [short, sessionID, resumeID].compactMap { $0 } }
     }
@@ -193,6 +195,7 @@ struct SessionLedger: Equatable, Sendable {
             }
             job.hasHistory = !unused && (object["firstTerminalAt"] is String || (object["linkScanPath"] as? String)?.isEmpty == false)
             let jobState = object["state"] as? String
+            job.state = jobState
             job.isWaiting = jobState == "blocked" && !unused
             job.isWorking = jobState == "working" && !unused
             job.updatedAt = (object["updatedAt"] as? String).flatMap(Self.parseDate)

@@ -165,4 +165,38 @@ final class SameRowsOnBothMacsTests: XCTestCase {
         store.add(lane, open: false)
         XCTAssertEqual(store.sessionHost(for: lane), "laptop", "the hub has not answered, so nothing is said about where it ran")
     }
+
+    // MARK: One conversation on the hub, seen from a client
+
+    func testAClientDropsAHubFoundRowWhoseConversationARunningHubSessionHolds() {
+        let store = makeStore(me: "laptop")
+        let conversation = "2ef13358-8c7d-4d06-b44d-73227343fa2d"
+        var ledger = SessionLedger()
+        var runningJob = SessionLedger.Job(short: "78aa5798", sessionID: "78aa5798-0000-4000-8000-000000000000", resumeID: conversation)
+        runningJob.state = "running"
+        var blockedJob = SessionLedger.Job(short: "3d254c85", sessionID: "3d254c85-0000-4000-8000-000000000000", resumeID: conversation)
+        blockedJob.state = "blocked"
+        ledger.jobs = ["78aa5798": runningJob, "3d254c85": blockedJob]
+        var listing = HostSessionListing(claude: [running("78aa5798"), running("3d254c85")])
+        listing.ledger = ledger
+        store.received(listing, from: "hub-mac", hosts: hosts(me: "laptop"))
+        func found(_ short: String) -> DetachedSessions.Found {
+            .init(backendID: "bg", session: DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: short, directory: "/w/docs",
+                                                              host: "hub-mac", sessionID: "\(short)-0000-4000-8000-000000000000", agentID: short))
+        }
+        XCTAssertTrue(store.duplicatesRunningConversation(found("3d254c85")), "the blocked one shares the running one's conversation")
+        XCTAssertFalse(store.duplicatesRunningConversation(found("78aa5798")), "the running one stays")
+    }
+
+    func testARowWithAnyBackendTakesTheMacThatRunsItsSavedSession() {
+        for me in ["hub-mac", "laptop"] {
+            let store = makeStore(me: me)
+            store.received(HostSessionListing(claude: [running("9999aaaa")]), from: "hub-mac", hosts: hosts(me: me))
+            store.received(HostSessionListing(claude: []), from: "laptop", hosts: hosts(me: me))
+            var lane = AgentLane(id: "cmd", title: "Triage", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+            lane.agentSessionID = "9999aaaa"
+            store.add(lane, open: false)
+            XCTAssertEqual(store.sessionHost(for: lane), "hub-mac", "as seen from \(me)")
+        }
+    }
 }
