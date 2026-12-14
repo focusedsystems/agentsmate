@@ -3,7 +3,7 @@ import AppKit
 
 /// The workspaces menu, for an app's View menu and the lane list: save the
 /// lanes the person opened under a name, open or delete a saved set, pick one
-/// to open at launch, and edit the file by hand. Re-reads the file each time
+/// to open at launch, reset the sidebar, and edit the file by hand. Re-reads the file each time
 /// it is shown, so hand edits appear without a restart.
 public struct AgentWorkspaceMenu: View {
     @ObservedObject var store: AgentLaneStore
@@ -36,6 +36,8 @@ public struct AgentWorkspaceMenu: View {
             Text("None").tag("")
             ForEach(store.workspaces.workspaces) { Text($0.name).tag($0.name) }
         }
+        Divider()
+        AgentSidebarResetButton(store: store)
         Divider()
         Button("Edit Workspaces File") {
             guard let url = store.configuration.workspaceFile else { return }
