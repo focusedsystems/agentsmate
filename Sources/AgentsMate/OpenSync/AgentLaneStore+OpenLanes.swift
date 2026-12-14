@@ -134,6 +134,11 @@ extension AgentLaneStore: OpenLaneHost {
         return session.isAttached
     }
 
+    public func releaseSizeWhenVisible(laneID: String, command: (executable: String, arguments: [String])?) {
+        guard let session = sessions[laneID] else { return }
+        session.sizeRelease = command
+    }
+
     public func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy started: OpenLaneOperation?) -> Bool {
         guard let session = sessions[laneID], session.isAttached else { return false }
         if let started, automaticViewOperations[laneID] != started { return false }

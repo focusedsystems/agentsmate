@@ -49,6 +49,9 @@ public protocol OpenLaneHost: AnyObject {
     /// `ifStartedBy` is set, only if the view on screen is the one that
     /// operation started. False when it could not.
     func closeView(laneID: String, operation: OpenLaneOperation, ifStartedBy: OpenLaneOperation?) -> Bool
+    /// Run `command` once, the first time this lane's view is on screen or selected: it makes the automatic attach
+    /// count toward its tmux window's size. The default does nothing.
+    func releaseSizeWhenVisible(laneID: String, command: (executable: String, arguments: [String])?)
     /// Make an attached lane the selected one, without taking focus.
     ///
     /// Contract: this only changes the selection. It must never attach, start,
@@ -566,6 +569,8 @@ public final class OpenLaneCoordinator {
             expect(operation, lane: attempt.id, .open)
             guard host.startAttach(laneID: attempt.id, line: line, size: AttachOnly.windowSize(identity: identity, recorded: recorded),
                                    operation: operation) else { return .failed }
+            host.releaseSizeWhenVisible(laneID: attempt.id, command: AttachOnly.releaseSize(
+                clientToken: AttachOnly.clientToken(laneID: attempt.id), host: target.host, thisMac: thisMac, registryNames: registryNames))
             launched[attempt.id] = (attempt, operation, auth.n)
             connectedOnce[attempt.id] = auth.openID
             knownIdentity[attempt.id] = identity
@@ -609,4 +614,8 @@ public final class OpenLaneCoordinator {
         for task in Array(tasks.values) { await task.value }
         await syncTask?.value
     }
+}
+
+extension OpenLaneHost {
+    public func releaseSizeWhenVisible(laneID: String, command: (executable: String, arguments: [String])?) {}
 }
