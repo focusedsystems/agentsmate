@@ -2374,12 +2374,15 @@ public final class AgentLaneStore: ObservableObject {
     /// Whether a found Claude background session shares its conversation with another listed session that is running while
     /// it is not: the conversation belongs to the running one's row.
     func duplicatesRunningConversation(_ found: DetachedSessions.Found) -> Bool {
-        guard found.session.host == nil, let short = found.session.agentID,
-              let backend = backends[found.backendID] as? ClaudeBackgroundLaneBackend,
-              backend.jobState(for: short) != "running",
-              let full = backend.jobConversationID(for: short),
-              let holder = backend.liveHolder(ofConversation: full, except: short) else { return false }
-        return backend.jobState(for: holder) == "running"
+        guard let short = found.session.agentID, found.session.kind != TmuxLaneSessions.kind else { return false }
+        // The job records of the Mac the session runs on: this Mac's, or the ledger that Mac sent with its listing.
+        let host = found.session.host
+        guard let source = host.map({ hostLedgers[$0] }) ?? ledger, let job = source.jobs[short], job.state != "running",
+              let key = job.resumeID ?? job.sessionID else { return false }
+        return source.jobs.values.contains { other in
+            other.short != short && other.state == "running" && (other.resumeID ?? other.sessionID) == key
+                && isLive(.init(host: host, agentID: other.short))
+        }
     }
 
     /// Whether one of another app's own lanes names this session: the same agent session id (either form), or the same
@@ -3937,16 +3940,18 @@ public final class AgentLaneStore: ObservableObject {
         }
         // The same on every Mac: a lane whose saved session runs on another Mac than this one is that Mac's, whether or not
         // the lane names a host (the backend ignores it), so a row saved with a host and one saved without agree.
-        if backend is ClaudeBackgroundLaneBackend, let other = otherHostRunningSaved(lane, selfName: hosts.selfName),
-           known.contains(other) {
+        if let other = otherHostRunningSaved(lane, selfName: hosts.selfName), known.contains(other) {
             return other
         }
         // A row whose saved session runs on no Mac keeps showing, not running, and its host is the same on every Mac: the
         // host the shared list records for it, else the hub. Only once every Mac that is asked has answered, so a Mac that is
         // slow or asleep never makes a running session look like one that runs nowhere.
-        if backend is ClaudeBackgroundLaneBackend, let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved),
+        // Only the Macs a lane can have been made on count: this one, the hub and the clients. A lane host that is slow or
+        // down cannot make a session on those look like one that runs nowhere.
+        let lanePlaces = HostSessions.askedHosts(hosts).filter { $0.role != .lane }.map(\.name)
+        if let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved),
            localListing != nil || hostListings[hosts.selfName] != nil,
-           HostSessions.askedHosts(hosts).allSatisfy({ hostListings[$0.name] != nil }), unknownHosts.isEmpty {
+           lanePlaces.allSatisfy({ hostListings[$0] != nil }), lanePlaces.allSatisfy({ !unknownHosts.contains($0) }) {
             if let host = lane.host, known.contains(host) { return host }
             if let hub = hosts.hub?.name, known.contains(hub) { return hub }
         }
