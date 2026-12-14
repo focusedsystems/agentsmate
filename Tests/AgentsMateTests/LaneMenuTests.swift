@@ -179,11 +179,12 @@ final class LaneMenuTests: XCTestCase {
                        LaneKeyBinding("c", command: true, shift: true))
         XCTAssertEqual(LaneMenuCommand.switchToCodex.shortcutAction.flatMap { bindings.binding(for: $0) },
                        LaneKeyBinding("x", command: true, shift: true))
-        // Close is on ⌥⌘W: its terminal key, ⌘W, is Close Window's in the menu bar.
+        // Close is on ⌃⌘W: ⌘W is Close Window's in the menu bar and ⌥⌘W Close All's.
         XCTAssertEqual(LaneMenuCommand.close.shortcutAction.flatMap { bindings.binding(for: $0) },
-                       LaneKeyBinding("w", command: true, option: true))
+                       LaneKeyBinding("w", command: true, control: true))
         XCTAssertEqual(bindings.binding(for: .closeLane), LaneKeyBinding("w", command: true))
-        XCTAssertNil(LaneMenuCommand.stop.shortcutAction)
+        XCTAssertEqual(LaneMenuCommand.stop.shortcutAction.flatMap { bindings.binding(for: $0) },
+                       LaneKeyBinding("delete", command: true, shift: true))
         // No two actions share a key.
         for action in LaneShortcutAction.allCases {
             guard let binding = bindings.binding(for: action) else { continue }
@@ -342,7 +343,8 @@ final class LaneMenuTests: XCTestCase {
         let (store, _, _) = switching()
         XCTAssertNil(store.menuBinding(for: .switchToClaude), "no lane focused: the key stays the app's")
         XCTAssertNil(store.menuBinding(for: .switchToCodex))
-        XCTAssertEqual(store.menuBinding(for: .close)?.display, "⌥⌘W", "Close's key is always on")
+        XCTAssertEqual(store.menuBinding(for: .close)?.display, "⌃⌘W", "Close's key is always on")
+        XCTAssertEqual(store.menuBinding(for: .stop)?.display, "⇧⌘⌫", "Stop Agent has its own key")
         XCTAssertEqual(store.menuBinding(for: .reattach)?.display, "⇧⌘R")
         store.lanesHaveKeyboard = true
         XCTAssertEqual(store.menuBinding(for: .switchToClaude)?.display, "⇧⌘C")

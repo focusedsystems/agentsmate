@@ -53,8 +53,8 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
     }
 
     /// The rebindable shortcut the command is on, in both menus. ⌘W is Close
-    /// Window's in the menu bar, so Close is on ⌥⌘W; a focused terminal still
-    /// answers ⌘W itself.
+    /// Window's and ⌥⌘W Close All's in the menu bar, so Close is on ⌃⌘W; a
+    /// focused terminal still answers ⌘W itself.
     public var shortcutAction: LaneShortcutAction? {
         switch self {
         case .openInOwner: .openInOwnerApp
@@ -64,6 +64,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .message: .messageAgent
         case .takeOverHere: .takeOverHere
         case .close: .closeKeepRunning
+        case .stop: .stopAgent
         default: nil
         }
     }
