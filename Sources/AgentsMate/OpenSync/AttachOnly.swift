@@ -167,7 +167,7 @@ public enum AttachOnly {
     public static func plan(kind: String, host: String, identity: TmuxIdentity?, thisMac: Set<String>, registryNames: Set<String> = [],
                             tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote, ssh: String = "/usr/bin/ssh",
                             sizing: Sizing = .ignoreSize, socket: String? = nil,
-                            recorded: OpenLaneBoard.SessionRecord? = nil) -> Plan {
+                            recorded: OpenLaneBoard.SessionRecord? = nil, clientToken: String? = nil) -> Plan {
         guard provenKinds.contains(kind) else {
             return .clickToConnect(reason: "Attaching a \(kind) session can start it again, so it is not connected automatically.")
         }
@@ -178,7 +178,8 @@ public enum AttachOnly {
         guard matches(recorded, identity) else {
             return .clickToConnect(reason: "This is not the session recorded for this lane (or none was recorded), so it is not connected.")
         }
-        guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true else {
+        guard isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh), socket.map(isSafeWord) ?? true,
+              clientToken.map(isSafeWord) ?? true else {
             return .refused(reason: "The host, program or socket is not one that can be used safely.")
         }
         let isLocal = isThisMac(host, thisMac, registryNames: registryNames)
@@ -196,7 +197,9 @@ public enum AttachOnly {
         ])
         let attach = "attach-session -E\(flags) -t '\(id)'"
         let gone = "printf '%s\\n' 'The session is not running as before, so nothing was started.'"
-        let run = "\(program) if-shell -F -t \(OpenLaneShell.quote(id)) \(OpenLaneShell.quote(condition)) \(OpenLaneShell.quote(attach)) "
+        // The client's terminal, where tmux runs, is written down so a later ``releaseSize`` can find this one client.
+        let remember = clientToken.map { "mkdir -p \"$HOME/\(clientDirectory)\" && tty > \"$HOME/\(clientDirectory)/\($0)\" 2>/dev/null; " } ?? ""
+        let run = "\(remember)\(program) if-shell -F -t \(OpenLaneShell.quote(id)) \(OpenLaneShell.quote(condition)) \(OpenLaneShell.quote(attach)) "
             + OpenLaneShell.quote("run-shell 'exit 3'") + "; rc=$?; if [ $rc -ne 0 ]; then \(gone); fi; exit $rc"
         func checked(_ line: String) -> Plan {
             OpenLaneShell.isPrintableASCII(line) ? .attach(line: line) : .refused(reason: "The line holds a character outside the allowed set, so it was not used.")
@@ -207,6 +210,44 @@ public enum AttachOnly {
             + "else printf '%s\\n' 'This is not the Mac the alias is meant for, so nothing was started.'; exit 1; fi"
         return checked("exec " + OpenLaneShell.quote(ssh) + " -t " + AutomaticSSH.options.map(OpenLaneShell.quote).joined(separator: " ")
                        + " -- " + OpenLaneShell.quote(host) + " " + OpenLaneShell.quote(remote))
+    }
+
+    /// Where, under the home directory of the Mac that runs tmux, an attach with a `clientToken` writes its terminal.
+    static let clientDirectory = ".cache/agentsmate/clients"
+
+    /// A word for one lane's client that is safe in a file name and a shell line.
+    public static func clientToken(laneID: String) -> String {
+        let mapped = String(String.UnicodeScalarView(laneID.unicodeScalars.prefix(80).map {
+            ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) || $0 == "-" ? $0 : "_"
+        }))
+        return "lane-" + mapped
+    }
+
+    /// The command that makes an automatic attach count toward the window's size, for the person who is now looking at it.
+    ///
+    /// An automatic attach is an `ignore-size` client, so that a view nobody is looking at cannot resize another Mac's
+    /// window. Such a client never sizes the window, even once the person selects the row: with `window-size latest` the
+    /// window stays at whatever the other client made it (often about 100 by 30) and tmux draws that in a corner of a
+    /// much larger pane until something else resizes it. `refresh-client -f '!ignore-size'` on that one client makes it
+    /// count at once. Measured on tmux 3.8: the window goes from the other client's size to this client's size.
+    ///
+    /// It only ever clears the flag, and only on the client whose terminal the attach wrote down and that still has the
+    /// flag, so a terminal number that was reused by another client is left alone.
+    public static func releaseSize(clientToken: String, host: String, thisMac: Set<String>, registryNames: Set<String> = [],
+                                   tmux: String = TmuxBinary.local, remoteTmux: String = TmuxBinary.remote,
+                                   ssh: String = "/usr/bin/ssh", socket: String? = nil) -> (executable: String, arguments: [String])? {
+        guard isSafeWord(clientToken), isSafeWord(host), isSafeProgram(tmux), isSafeProgram(remoteTmux), isSafeProgram(ssh),
+              socket.map(isSafeWord) ?? true else { return nil }
+        func script(_ program: String) -> String {
+            let t = OpenLaneShell.quote(program) + " -f /dev/null" + (socket.map { " -L " + OpenLaneShell.quote($0) } ?? "")
+            return "t=$(cat \"$HOME/\(clientDirectory)/\(clientToken)\" 2>/dev/null) || exit 0; [ -n \"$t\" ] || exit 0; "
+                + "case \"$(\(t) list-clients -F '#{client_tty} #{client_flags}' 2>/dev/null | grep -F \"$t \")\" in "
+                + "*ignore-size*) \(t) refresh-client -t \"$t\" -f '!ignore-size';; esac"
+        }
+        if isThisMac(host, thisMac, registryNames: registryNames) { return ("/bin/sh", ["-c", script(tmux)]) }
+        let remote = script(remoteTmux)
+        guard OpenLaneShell.isPrintableASCII(remote) else { return nil }
+        return (ssh, AutomaticSSH.options + ["--", host, remote])
     }
 
     /// The read-only question that finds a tmux session's identity by exact
@@ -498,7 +539,8 @@ public struct AttachRunner: Sendable {
         case .unknown: return .failed
         case .live(let identity):
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: recorded) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: recorded,
+                                                 clientToken: AttachOnly.clientToken(laneID: target.laneID)) else { return .failed }
             return .ready(line: line, identity: identity)
         }
     }
@@ -521,7 +563,8 @@ public struct AttachRunner: Sendable {
         case .live(let identity):
             // A session the lane was last attached as must still be that one.
             if let known = target.known, known != identity { return .failed }
-            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: target.recorded) else { return .failed }
+            guard case .attach(let line) = AttachOnly.plan(kind: target.kind, host: target.host, identity: identity, thisMac: thisMac, registryNames: registryNames, recorded: target.recorded,
+                                                 clientToken: AttachOnly.clientToken(laneID: target.laneID)) else { return .failed }
             return await launcher.launch(line: line, laneID: target.laneID)
         }
     }

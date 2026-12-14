@@ -55,6 +55,31 @@ final class AttachOnlyTests: XCTestCase {
         XCTAssertNil(AttachOnly.identity(named: "x", in: "xx\t$3\t1700\t55\t1600\t/tmp/t/default\t2\t3.8\t120\t30\n"), "never part of a name")
     }
 
+    func testReleaseCommandOnlyClearsTheFlagOfTheClientThatWroteItsTerminalDown() throws {
+        let token = AttachOnly.clientToken(laneID: "a b/../c")
+        XCTAssertEqual(token, "lane-a_b____c")
+        XCTAssertTrue(AttachOnly.isSafeWord(token))
+        let local = try XCTUnwrap(AttachOnly.releaseSize(clientToken: token, host: "h", thisMac: ["h"], tmux: "/opt/homebrew/bin/tmux"))
+        XCTAssertEqual(local.executable, "/bin/sh")
+        let script = local.arguments.last ?? ""
+        XCTAssertTrue(script.contains("refresh-client -t \"$t\" -f '!ignore-size'"))
+        XCTAssertTrue(script.contains("*ignore-size*)"), "only a client that still has the flag")
+        XCTAssertFalse(script.contains("kill"))
+        let remote = try XCTUnwrap(AttachOnly.releaseSize(clientToken: token, host: "other", thisMac: ["h"]))
+        XCTAssertEqual(remote.executable, "/usr/bin/ssh")
+        XCTAssertTrue(remote.arguments.contains("other"))
+        XCTAssertNil(AttachOnly.releaseSize(clientToken: "x; rm", host: "h", thisMac: ["h"]))
+        XCTAssertNil(AttachOnly.releaseSize(clientToken: token, host: "-oProxyCommand=x", thisMac: ["h"]))
+    }
+
+    func testAnAttachWithATokenWritesItsTerminalDownAndOneWithoutDoesNot() throws {
+        guard case .attach(let with) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], recorded: ident.record, clientToken: "lane-1"),
+              case .attach(let without) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], recorded: ident.record) else { return XCTFail() }
+        XCTAssertTrue(with.contains("tty > \"$HOME/.cache/agentsmate/clients/lane-1\""))
+        XCTAssertFalse(without.contains("tty >"))
+        XCTAssertTrue(with.contains("attach-session -E -f ignore-size -t "), "still an ignore-size client until the row is looked at")
+    }
+
     func testTheLineChecksTheIdThenAttachesByIdWithBothKindsOfDashFInTheRightPlace() {
         guard case .attach(let line) = AttachOnly.plan(kind: "tmux", host: "hub-mac", identity: ident, thisMac: ["hub-mac"], tmux: "/opt/homebrew/bin/tmux", recorded: ident.record) else {
             return XCTFail()

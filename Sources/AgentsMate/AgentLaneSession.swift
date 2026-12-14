@@ -699,8 +699,39 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
 
     private var isVisible: Bool { isShown || isSelected }
 
+    /// Set for a view an automatic attach started as an `ignore-size` client: run once, the first time the row is on screen
+    /// or selected, so the client then sizes its tmux window instead of staying at another client's size.
+    var sizeRelease: (executable: String, arguments: [String])? {
+        didSet { if isVisible { runSizeRelease() } }
+    }
+
+    /// Delays, in seconds, at which the release is tried: the client may not have attached yet (over ssh it takes a
+    /// moment), and a try before that finds nothing to release and does no harm.
+    static let sizeReleaseDelays: [TimeInterval] = [0, 2, 6]
+
+    func runSizeRelease() {
+        guard let command = sizeRelease else { return }
+        sizeRelease = nil
+        for delay in Self.sizeReleaseDelays {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: command.executable)
+                process.arguments = command.arguments
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                guard (try? process.run()) != nil else { return }
+                // A remote Mac that does not answer must not leave this waiting.
+                let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: killer)
+                process.waitUntilExit()
+                killer.cancel()
+            }
+        }
+    }
+
     private func visibilityChanged() {
-        if isVisible { readMetadata() }
+        if isVisible { readMetadata(); runSizeRelease() }
         updatePoll()
     }
 

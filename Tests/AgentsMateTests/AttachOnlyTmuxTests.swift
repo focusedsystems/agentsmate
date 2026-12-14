@@ -86,6 +86,44 @@ final class AttachOnlyTmuxTests: XCTestCase {
         XCTAssertEqual(run(["list-sessions", "-F", "#{session_name}"]).out.split(separator: "\n").map(String.init), ["work"])
     }
 
+    private func windowSize() -> String {
+        run(["display-message", "-p", "-t", "work", "#{window_width}x#{window_height}"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The bug: an automatic attach is an ignore-size client, so a big pane showing it was drawn at the other client's
+    /// small size until something else resized the window. Releasing the flag makes it size the window at once.
+    func testReleasingSizeLetsTheViewTheyAreLookingAtSizeTheWindow() throws {
+        let home = NSTemporaryDirectory() + "agentsmate-home-\(getpid())-\(UInt32.random(in: 0..<1_000_000))"
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let env = ["HOME": home]
+        run(["new-session", "-d", "-s", "work", "-x", "100", "-y", "30", "sleep 300"])
+        _ = start("stty cols 100 rows 31; exec '\(tmux)' -f /dev/null -L '\(socket)' attach-session -t '=work'", environment: env)
+        XCTAssertTrue(waitFor { self.run(["list-clients"]).out.contains("/dev/") })
+        let id = try XCTUnwrap(identity("work"))
+        let token = AttachOnly.clientToken(laneID: "lane/1")
+        guard case .attach(let attach) = AttachOnly.plan(kind: "tmux", host: "h", identity: id, thisMac: ["h"], tmux: tmux, socket: socket,
+                                                        recorded: id.record, clientToken: token) else { return XCTFail() }
+        _ = start("stty cols 200 rows 51; " + attach, environment: env)
+        XCTAssertTrue(waitFor { self.run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size") })
+        XCTAssertTrue(waitFor { FileManager.default.fileExists(atPath: "\(home)/\(AttachOnly.clientDirectory)/\(token)") }, "the client wrote its terminal down")
+        XCTAssertEqual(windowSize(), "100x30", "the ignore-size client leaves the window at the other client's size")
+        let release = try XCTUnwrap(AttachOnly.releaseSize(clientToken: token, host: "h", thisMac: ["h"], tmux: tmux, socket: socket))
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: release.executable); p.arguments = release.arguments
+        p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+        try p.run(); p.waitUntilExit()
+        XCTAssertTrue(waitFor { self.windowSize() == "200x50" }, "the released client sizes the window")
+        XCTAssertFalse(run(["list-clients", "-F", "#{client_flags}"]).out.contains("ignore-size"))
+        // Run again: nothing to release, and the other client is untouched.
+        try? FileManager.default.removeItem(atPath: "\(home)/\(AttachOnly.clientDirectory)/\(token)")
+        let again = Process()
+        again.executableURL = URL(fileURLWithPath: release.executable); again.arguments = release.arguments
+        again.environment = p.environment
+        try again.run(); again.waitUntilExit()
+        XCTAssertEqual(again.terminationStatus, 0)
+    }
+
     /// A session with one plain client attached, as another Mac's app would hold it.
     private func sessionWithAClient(_ name: String = "work") throws -> AttachOnly.TmuxIdentity {
         run(["new-session", "-d", "-s", name, "sleep 300"])
