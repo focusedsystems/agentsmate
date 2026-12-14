@@ -195,7 +195,7 @@ public struct LaneIconView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .padding(size * 0.06)
+                    .padding(name.hasPrefix("agent-") ? 0 : size * 0.06)
             } else {
                 Image(systemName: "questionmark.square.dashed")
                     .font(.system(size: size * 0.85))
