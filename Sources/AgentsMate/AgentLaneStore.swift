@@ -3927,6 +3927,15 @@ public final class AgentLaneStore: ObservableObject {
            known.contains(other) {
             return other
         }
+        // A row whose saved session runs on no Mac keeps showing, not running, and its host is the same on every Mac: the
+        // host the shared list records for it, else the hub. Only once every Mac that is asked has answered, so a Mac that is
+        // slow or asleep never makes a running session look like one that runs nowhere.
+        if backend is ClaudeBackgroundLaneBackend, let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved),
+           localListing != nil || hostListings[hosts.selfName] != nil,
+           HostSessions.askedHosts(hosts).allSatisfy({ hostListings[$0.name] != nil }), unknownHosts.isEmpty {
+            if let host = lane.host, known.contains(host) { return host }
+            if let hub = hosts.hub?.name, known.contains(hub) { return hub }
+        }
         return hosts.selfName
     }
 
@@ -3956,12 +3965,22 @@ public final class AgentLaneStore: ObservableObject {
     /// lane was made on that Mac and the shared list carries no host for it, so the Mac it runs on is read from the sessions
     /// the hosts list. Nil when this Mac runs it, when none lists it, or when more than one does.
     private func otherHostRunningSaved(_ lane: AgentLane, selfName: String) -> String? {
-        guard let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved) else { return nil }
-        func running(_ records: [LaneStatus]?) -> Bool {
-            records?.contains { $0.agentID == saved && $0.state != .ended } ?? false
+        func running(_ records: [LaneStatus]?, _ matches: (LaneStatus) -> Bool) -> Bool {
+            records?.contains { $0.state != .ended && matches($0) } ?? false
         }
-        if running(localListing?.claude) || running(statusFeed?.records) || running(hostListings[selfName]?.claude) { return nil }
-        let hosts = hostListings.filter { $0.key != selfName && running($0.value.claude) }.map(\.key)
+        let matches: (LaneStatus) -> Bool
+        if let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved) {
+            matches = { $0.agentID == saved }
+        } else if let path = lane.directory?.path {
+            // A row that knows no session id (one an app lists for a folder) is the one running session in its folder.
+            let folder = LaneStatusMatch.normalizedPath(path)
+            matches = { $0.directory.map(LaneStatusMatch.normalizedPath) == folder }
+        } else {
+            return nil
+        }
+        if running(localListing?.claude, matches) || running(statusFeed?.records, matches)
+            || running(hostListings[selfName]?.claude, matches) { return nil }
+        let hosts = hostListings.filter { $0.key != selfName && running($0.value.claude, matches) }.map(\.key)
         return hosts.count == 1 ? hosts[0] : nil
     }
 
