@@ -175,11 +175,19 @@ public struct LaneIconView: View {
 
     public var body: some View {
         content
-            .foregroundStyle(tint ?? Color.accentColor)
+            .foregroundStyle(isAgentMark ? AnyShapeStyle(.secondary) : AnyShapeStyle(tint ?? Color.accentColor))
             .frame(width: size, height: size)
             .accessibilityElement()
             .accessibilityLabel(label ?? icon.title)
             .accessibilityAddTraits(.isImage)
+    }
+
+    /// An agent's mark (Claude, Codex, Gemini) is drawn in the secondary label
+    /// colour in every app, whatever the row's own colour, so the marks read as
+    /// the agent rather than as the lane.
+    private var isAgentMark: Bool {
+        if case .bundled(let name) = icon { return name.hasPrefix("agent-") }
+        return false
     }
 
     @ViewBuilder
@@ -195,7 +203,7 @@ public struct LaneIconView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .padding(name.hasPrefix("agent-") ? 0 : size * 0.06)
+                    .padding(isAgentMark ? 0 : size * 0.06)
             } else {
                 Image(systemName: "questionmark.square.dashed")
                     .font(.system(size: size * 0.85))
