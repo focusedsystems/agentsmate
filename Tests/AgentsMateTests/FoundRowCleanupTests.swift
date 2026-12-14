@@ -135,6 +135,22 @@ final class FoundRowCleanupTests: XCTestCase {
 
     // MARK: Dedupe
 
+    func testAFoundRowGoesOnceAnotherAttachedRowHoldsItsSessionById() async throws {
+        let rig = rig()
+        rig.box.list = [session(otherShort, otherFull, name: "Other Work"), sibling]
+        await sweep(rig.store)
+        let store = rig.store
+        let foundID = try foundID(store, otherShort)
+        store.sessions[foundID]?.markStartedForTests()
+        var holder = AgentLane(id: "holder", title: "Holder", directory: URL(fileURLWithPath: folder), backendID: "area.claude",
+                               isClosable: true, section: "Systems")
+        holder.agentSessionID = otherShort
+        store.add(holder, open: false)
+        store.sessions["holder"]?.markStartedForTests()
+        await sweep(store)
+        XCTAssertFalse(foundRows(store).contains(otherShort), "one session is one row")
+    }
+
     func testASessionTheLanesOwnFileNamesIsNeverAlsoAFoundRow() async throws {
         try writeByLane(ownShort)
         try writeJob(short: ownShort, full: ownFull)

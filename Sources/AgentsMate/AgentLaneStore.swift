@@ -2393,7 +2393,19 @@ public final class AgentLaneStore: ObservableObject {
     /// Whether a found row attaches a tmux session that another row here, not found, attaches too: the same name on the
     /// same host.
     private func duplicatesAttachedRow(_ id: AgentLane.ID) -> Bool {
-        guard let found = lanes.first(where: { $0.id == id }), let name = attachedTmuxName(of: found) else { return false }
+        guard let found = lanes.first(where: { $0.id == id }) else { return false }
+        // A found Claude background row beside an attached row that holds the same session by id: one session, one row,
+        // and one terminal, whichever Mac's sweep listed it first.
+        if let item = discovered.first(where: { DetachedSessions.laneID($0) == id }), let agent = item.session.agentID,
+           item.session.kind != TmuxLaneSessions.kind {
+            for other in lanes where other.id != id && !detachedIDs.contains(other.id) {
+                guard sessions[other.id]?.isAttached == true else { continue }
+                if let owned = ownedSession(for: other)?.agentID, DetachedSessions.sameSession(owned, agent) { return true }
+                if let saved = other.agentSessionID, DetachedSessions.sameSession(saved, agent) { return true }
+            }
+            return false
+        }
+        guard let name = attachedTmuxName(of: found) else { return false }
         // A found row's host is its session's own; the row's `host` is only set for sessions found on the hub.
         let host = discovered.first { DetachedSessions.laneID($0) == id }?.session.host ?? found.host
         // On a client a session found on the hub is the same one a row with no host attaches there, since in the
@@ -3900,6 +3912,12 @@ public final class AgentLaneStore: ObservableObject {
            known.contains(hub), claudeLaneRunsOnHub(lane, backend: backend, hub: hub) {
             return hub
         }
+        // The same on every Mac: a host-less lane whose saved session runs on another Mac than this one is that Mac's, so the
+        // hub shows and attaches a lane made on a client the way the client does.
+        if backend is ClaudeBackgroundLaneBackend, lane.host == nil, let other = otherHostRunningSaved(lane, selfName: hosts.selfName),
+           known.contains(other) {
+            return other
+        }
         return hosts.selfName
     }
 
@@ -3913,9 +3931,29 @@ public final class AgentLaneStore: ObservableObject {
             if running(localListing?.claude) || running(statusFeed?.records) { return false }
             if running(hostListings[hub]?.claude) { return true }
         }
+        // The hub's bindings tie this lane to a session the hub runs and this Mac does not: the lane is the hub's, as it is
+        // on the hub, whatever the ledgers say.
+        if let config = effectiveHostSessions, let bound = hostListings[hub]?.bindings[config.bindingKey(lane)],
+           HostSessions.isValidAgentID(bound), hostListings[hub]?.claude.contains(where: { $0.agentID == bound && $0.state != .ended }) == true,
+           !isLive(.init(host: nil, agentID: bound)) {
+            return true
+        }
         let name = DetachedSessions.laneName(lane, backend: backend)
         if ledger.claim(laneID: lane.id, name: name) != nil { return false }
         return hostLedgers[hub]?.claim(laneID: lane.id, name: name) != nil
+    }
+
+    /// Another Mac than this one that lists a host-less Claude lane's saved session running while this Mac does not: the
+    /// lane was made on that Mac and the shared list carries no host for it, so the Mac it runs on is read from the sessions
+    /// the hosts list. Nil when this Mac runs it, when none lists it, or when more than one does.
+    private func otherHostRunningSaved(_ lane: AgentLane, selfName: String) -> String? {
+        guard let saved = lane.agentSessionID, HostSessions.isValidAgentID(saved) else { return nil }
+        func running(_ records: [LaneStatus]?) -> Bool {
+            records?.contains { $0.agentID == saved && $0.state != .ended } ?? false
+        }
+        if running(localListing?.claude) || running(statusFeed?.records) || running(hostListings[selfName]?.claude) { return nil }
+        let hosts = hostListings.filter { $0.key != selfName && running($0.value.claude) }.map(\.key)
+        return hosts.count == 1 ? hosts[0] : nil
     }
 
     /// The Mac a host-less Claude background lane's session runs on: nil for this Mac, else the hub's name.
