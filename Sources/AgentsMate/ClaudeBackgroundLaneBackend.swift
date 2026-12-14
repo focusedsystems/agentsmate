@@ -250,6 +250,29 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         return nil
     }
 
+    /// The state in `<jobs>/<short id>/state.json` (`running`, `blocked`, ...), when the record names the same short id.
+    func jobState(for id: String) -> String? {
+        guard let jobs = jobsFolder, HostSessions.isValidAgentID(id) else { return nil }
+        let state = jobs.appendingPathComponent(id, isDirectory: true).appendingPathComponent("state.json")
+        guard let data = try? Data(contentsOf: state), data.count <= 2 << 20,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let short = object["daemonShort"] as? String, short != id { return nil }
+        return object["state"] as? String
+    }
+
+    /// The short id of another session that is listed running and holds the conversation `full` (its job record resumes or
+    /// is that conversation), so a conversation belongs to one row: resuming it a second time would be refused ("already
+    /// open in another running Claude session") or start a copy. A session whose job state is `running` wins over one that
+    /// is not; with none running, the smallest short id.
+    public func liveHolder(ofConversation full: String, except id: String?) -> String? {
+        guard let live = listedLive()?.ids else { return nil }
+        let holders = live.filter { $0 != id && jobConversationID(for: $0) == full }
+        return holders.sorted { a, b in
+            let ra = jobState(for: a) == "running", rb = jobState(for: b) == "running"
+            return ra != rb ? ra : a < b
+        }.first
+    }
+
     static func isValidConversationID(_ id: String) -> Bool {
         id.count >= 16 && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isHexDigit || $0 == "-") }
     }
@@ -278,7 +301,12 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         if isRemote(lane.host) {
             line = Self.refusal("“\(name)” runs on another host, so it cannot be resumed here.")
         } else if let id = shortID, HostSessions.isValidAgentID(id) {
-            if let full = conversationID(for: lane, shortID: id) {
+            // The conversation the job really continues is the one its job record resumes, which can differ from the id the
+            // list shows for the session.
+            if let key = jobConversationID(for: id), let holder = liveHolder(ofConversation: key, except: id) {
+                // Another running session holds this conversation: attach that one, never a second resume of it.
+                line = attachLine(claude: claude, id: holder)
+            } else if let full = conversationID(for: lane, shortID: id) {
                 // The conversation is resumed only if `claude stop` exits 0. A failed or missing stop, or one
                 // ended by a signal, prints why and exits 1 without resuming: it cannot be told apart from a
                 // session that was already stopped, so neither is guessed at.
