@@ -3,7 +3,7 @@ import AppKit
 
 /// A command in the lanes that has a keyboard shortcut a person can change.
 public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identifiable {
-    case next, previous, clear, newLane, closeLane, closeKeepRunning, split, maximize, togglePanel
+    case next, previous, clear, newLane, closeLane, closeKeepRunning, stopAgent, split, maximize, togglePanel
     case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home, takeOverHere, openInOwnerApp, openWorkspace
     case reopenSameAgent, reopenClaudeRemote, reopenCodexRemote, reopenClaudeDirect, reopenCodexDirect
 
@@ -29,6 +29,7 @@ public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identif
         case .newLane: "New Lane"
         case .closeLane: "Close Lane"
         case .closeKeepRunning: "Close (Keep Running)"
+        case .stopAgent: "Stop Agent"
         case .split: "Split"
         case .maximize: "Fill Window"
         case .togglePanel: "Show or Hide Lanes"
@@ -174,7 +175,10 @@ public struct LaneShortcutBindings: Codable, Equatable, Sendable {
         .newLane: .init("t", command: true),
         .closeLane: .init("w", command: true),
         // ⌘W stays Close Window in the menu bar; a focused terminal still answers it itself.
-        .closeKeepRunning: .init("w", command: true, option: true),
+        // ⌥⌘W is the system's Close All, which closes the window before a lane menu sees it.
+        .closeKeepRunning: .init("w", command: true, control: true),
+        // ⇧⌘⌫, as Finder's Empty Trash: the destructive one, beside ⌘⌫ which a terminal keeps for deleting a line.
+        .stopAgent: .init("delete", command: true, shift: true),
         .split: .init("d", command: true),
         .maximize: .init("return", command: true, shift: true),
         .togglePanel: .init("`", control: true),

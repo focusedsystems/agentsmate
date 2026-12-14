@@ -139,11 +139,11 @@ private struct BoardCommands: Commands {
                 .keyboardShortcut("o")
                 .disabled(selected.map { $0.app != nil || model.terminalOpening($0).line != nil } != true)
             Button("Close (Keep Running)") { if let selected { model.close(selected) } }
-                .keyboardShortcut("w", modifiers: [.command, .option])
+                .keyboardShortcut("w", modifiers: [.command, .control])
                 .disabled(selected.map(model.canClose) != true)
             Divider()
             Button("Stop Agent…") { if let selected { stopRequest?.ask(selected) } }
-                .keyboardShortcut(.delete, modifiers: [.command])
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
                 .disabled(selected.flatMap(model.stopTarget) == nil || stopRequest == nil)
         }
     }

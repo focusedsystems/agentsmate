@@ -66,7 +66,7 @@ final class ApprovedMenuChangesTests: XCTestCase {
         XCTAssertEqual(LaneMenuCommand.close.title(for: state), "Close (Keep Running)")
         XCTAssertEqual(LaneMenuCommand.close.shortcutAction, .closeKeepRunning)
         XCTAssertEqual(LaneMenuCommand.stop.title(for: state), "Stop Agent", "no ellipsis: nothing more is asked")
-        XCTAssertEqual(LaneShortcutBindings().binding(for: .closeKeepRunning), LaneKeyBinding("w", command: true, option: true))
+        XCTAssertEqual(LaneShortcutBindings().binding(for: .closeKeepRunning), LaneKeyBinding("w", command: true, control: true))
         XCTAssertNil(LaneMenuCommand.detach.shortcutAction, "Detach never took a key, and Close does not inherit one")
         XCTAssertFalse(LaneShortcutAction.allCases.contains { $0.rawValue == "detach" })
     }
