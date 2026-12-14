@@ -2331,7 +2331,10 @@ public final class AgentLaneStore: ObservableObject {
         // Mac, and only the app that holds the terminal follows what runs.
         let heldByOtherApp = Set(discovered.filter { configuration.scopeRegistry?.isHeldByAnotherApp(directory: $0.session.directory) == true }
             .map(DetachedSessions.laneID))
-        let wanted = unheld.filter { !heldByOtherApp.contains(DetachedSessions.laneID($0)) }
+        // One conversation is one row: a found session whose conversation another session that is running holds goes, and the
+        // running one stays.
+        let sharesRunning = Set(discovered.filter { duplicatesRunningConversation($0) }.map(DetachedSessions.laneID))
+        let wanted = unheld.filter { !heldByOtherApp.contains(DetachedSessions.laneID($0)) && !sharesRunning.contains(DetachedSessions.laneID($0)) }
         let wantedIDs = Set(wanted.map(DetachedSessions.laneID))
         // An attached row stays when its session is no longer listed, but a hide another Mac recorded is the person's
         // choice, and applies to a row this Mac attached by itself as well.
@@ -2339,7 +2342,7 @@ public final class AgentLaneStore: ObservableObject {
         // one app never holds two terminals on one session. The session keeps running, in the row that stays.
         for id in detachedIDs where !wantedIDs.contains(id)
             && (sessions[id]?.isAttached != true || sharedHiddenFound.contains(id) || duplicatesAttachedRow(id)
-                || heldByOtherApp.contains(id)) {
+                || heldByOtherApp.contains(id) || sharesRunning.contains(id)) {
             removeDetachedRow(id)
         }
         let shared = DetachedSessions.sharedNames(wanted)
@@ -2366,6 +2369,17 @@ public final class AgentLaneStore: ObservableObject {
         placeDetached()
         apply(statusFeed?.records ?? [])
         if let presence = statusFeed?.presence { apply(presence: presence) }
+    }
+
+    /// Whether a found Claude background session shares its conversation with another listed session that is running while
+    /// it is not: the conversation belongs to the running one's row.
+    func duplicatesRunningConversation(_ found: DetachedSessions.Found) -> Bool {
+        guard found.session.host == nil, let short = found.session.agentID,
+              let backend = backends[found.backendID] as? ClaudeBackgroundLaneBackend,
+              backend.jobState(for: short) != "running",
+              let full = backend.jobConversationID(for: short),
+              let holder = backend.liveHolder(ofConversation: full, except: short) else { return false }
+        return backend.jobState(for: holder) == "running"
     }
 
     /// Whether one of another app's own lanes names this session: the same agent session id (either form), or the same
