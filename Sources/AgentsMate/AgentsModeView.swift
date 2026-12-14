@@ -482,7 +482,8 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         let selected = store.selectedID
         return store.sidebarLanes.filter { lane in
             guard let session = store.session(for: lane) else { return false }
-            if !query.isEmpty, !sectionHits.contains(lane.id), !matches(session, query: query) { return false }
+            if !query.isEmpty, !sectionHits.contains(lane.id), !matches(session, query: query),
+               !AgentMark.matches(agent: store.laneAgent(lane), query: query) { return false }
             var state = filterState(session, pinned: store.layout.pinned)
             // Opening an unread row reads it; it stays in the Unread list
             // while it is the one open, rather than vanishing under the click.
@@ -974,11 +975,23 @@ struct LaneRow: View {
     /// The lane's other running sessions, collapsed until the person opens them.
     var otherSessions: OtherSessionsToggle? = nil
 
+    /// The agent this row runs, from the one source the badges and `displayed.json` use.
+    private var mark: AgentMark { AgentMark(agent: badges?.agent) }
+
+    /// The agent's mark, unless the person gave the row an icon of their own.
+    private var leadingIcon: LaneIcon {
+        let own = icon ?? session.icon
+        guard session.customIcon == nil, let agentIcon = mark.icon, LaneIconLibrary.hasBundled(agentIcon.name) else { return own }
+        return agentIcon
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             if showsIcon {
-                LaneIconView(icon: icon ?? session.icon, tintHex: icon == nil ? session.tintHex : tintHex, size: 16)
+                LaneIconView(icon: leadingIcon, tintHex: icon == nil ? session.tintHex : tintHex, size: 16,
+                             label: mark.name)
                     .frame(width: 20)
+                    .help(mark.name)
                     .overlay(alignment: .bottomTrailing) { statusDot.offset(x: 3, y: 3) }
                     .padding(.top, 1)
             } else {

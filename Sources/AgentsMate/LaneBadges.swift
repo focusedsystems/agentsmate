@@ -120,6 +120,13 @@ extension AgentLaneStore {
     func laneAgent(_ lane: AgentLane) -> String? {
         agentKind(ofBackend: lane.backendID)?.agent
             ?? (backend(id: lane.backendID) is ClaudeBackgroundLaneBackend ? "claude" : nil)
+            ?? Self.commandAgent((backend(id: lane.backendID) as? CommandLaneBackend)?.command)
+    }
+
+    /// `gemini` for a lane whose command is the Gemini CLI; nil for anything else.
+    nonisolated static func commandAgent(_ command: String?) -> String? {
+        guard let first = command?.split(separator: " ").first else { return nil }
+        return first.split(separator: "/").last.map(String.init)?.lowercased() == "gemini" ? "gemini" : nil
     }
 
     /// The badges for a lane's row. A place is confirmed only by a session

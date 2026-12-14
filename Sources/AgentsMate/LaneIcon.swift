@@ -159,16 +159,18 @@ public struct LaneIconView: View {
     let icon: LaneIcon
     let tint: Color?
     let size: CGFloat
+    let label: String?
 
-    public init(icon: LaneIcon, tint: Color? = nil, size: CGFloat = 16) {
+    public init(icon: LaneIcon, tint: Color? = nil, size: CGFloat = 16, label: String? = nil) {
         self.icon = icon
         self.tint = tint
         self.size = size
+        self.label = label
     }
 
     /// Takes the colour as `#RRGGBB`, as ``AgentLane/tintHex`` has it.
-    public init(icon: LaneIcon, tintHex: String?, size: CGFloat = 16) {
-        self.init(icon: icon, tint: tintHex.flatMap(Color.init(laneHex:)), size: size)
+    public init(icon: LaneIcon, tintHex: String?, size: CGFloat = 16, label: String? = nil) {
+        self.init(icon: icon, tint: tintHex.flatMap(Color.init(laneHex:)), size: size, label: label)
     }
 
     public var body: some View {
@@ -176,7 +178,7 @@ public struct LaneIconView: View {
             .foregroundStyle(tint ?? Color.accentColor)
             .frame(width: size, height: size)
             .accessibilityElement()
-            .accessibilityLabel(icon.title)
+            .accessibilityLabel(label ?? icon.title)
             .accessibilityAddTraits(.isImage)
     }
 
