@@ -235,7 +235,13 @@ enum HostSessions {
     /// running the bindings command.
     static func script(_ config: HostSessionsConfiguration, marks: Marks, statusOnly: Bool = false,
                        titles: TitleRequest? = nil) -> String {
-        var lines = [ShellQuote.quote(config.claude) + " agents --json 2>/dev/null",
+        // Claude's list is written to a file and then printed. Claude is a Node program: it makes the pipe it writes to
+        // non-blocking, and it may do so after it has returned, through a helper it left running. That setting is shared by
+        // every later command writing to the same pipe, which then fail with "Resource temporarily unavailable" whenever
+        // the reader is a moment behind, so the ledger and bindings after it arrived cut.
+        let list = "t=$(mktemp \"${TMPDIR:-/tmp}/agentsmate-list.XXXXXX\"); "
+            + ShellQuote.quote(config.claude) + " agents --json >\"$t\" 2>/dev/null; cat \"$t\"; rm -f \"$t\""
+        var lines = [list,
                      "echo; echo " + ShellQuote.quote(marks.tmux),
                      // -u: without a UTF-8 locale tmux prints the tab between fields as an underscore.
                      ShellQuote.quote(config.tmux) + " -u list-sessions -F " + ShellQuote.quote(tmuxListFormat) + " 2>/dev/null",
