@@ -840,62 +840,54 @@ final class OwnSessionIDTests: XCTestCase {
     }
 }
 
-/// A session one of another app's own lanes names is that app's: no other app lists it as a found row, whether that
-/// lane is attached, and whatever the other app's filters show. Stand-ins only; every name is made up.
+/// A session in a folder a smaller app's scope holds is that app's: the larger app lists no found row for it, whether or not
+/// the smaller app is open, so what an app lists never depends on which other apps are open. Stand-ins only.
 @MainActor
 final class FoundRowHeldByAnotherAppTests: XCTestCase {
-    private final class Peers: @unchecked Sendable {
-        let lock = NSLock()
-        var lanes: [DisplayedExport.Row] = []
-        func peers() -> AttachPeers {
-            AttachPeers(ownBundleID: "com.example.mine", runningApps: { ["com.example.other": "Other"] },
-                        export: { [self] _ in
-                            lock.withLock { DisplayedExport(app: .init(bundleID: "com.example.other"), rows: [], allAgents: lanes) }
-                        },
-                        show: { _, _ in })
-        }
-    }
+    private let big = AppScopeRegistry.Scope(bundleID: "com.example.big", paths: ["/tmp/held", "/tmp/free", "/tmp/more"])
+    private let small = AppScopeRegistry.Scope(bundleID: "com.example.small", paths: ["/tmp/held"])
 
-    private func other(_ id: String, sessionID: String? = nil, name: String? = nil, host: String? = nil) -> DisplayedExport.Row {
-        DisplayedExport.Row(title: id, laneID: id, backend: "tmux", sessionID: sessionID, sessionName: name, host: host,
-                            state: .notAttached, attached: false)
-    }
-
-    func testOnlyAnExactIdOrTmuxNameOnTheSameHostCounts() {
-        let claude = DiscoveredSession(kind: ClaudeBackgroundLaneBackend.kind, name: "Backlog", directory: "/w/x",
-                                       agentID: "1b763696")
-        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b763696")]))
-        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(
-            claude, lanes: [other("F4", sessionID: "1b763696-6a49-4751-8c5b-547c2f53529e")]), "the conversation id too")
-        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", name: "Backlog")]),
-                       "a Claude session is never matched by its name")
-        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b76")]))
-        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(claude, lanes: [other("F4", sessionID: "1b763696", host: "mini-1")]),
-                       "the same id on another Mac is another session")
-        let tmux = DiscoveredSession(kind: TmuxLaneSessions.kind, name: "cx-alpha", directory: "/w/alpha")
-        XCTAssertTrue(AgentLaneStore.namedByAnotherAppsLane(tmux, lanes: [other("A", name: "cx-alpha")]))
-        XCTAssertFalse(AgentLaneStore.namedByAnotherAppsLane(tmux, lanes: [other("A", name: "cx-alph")]))
-    }
-
-    func testAFoundSessionAnotherAppsLaneNamesIsNotListedAndGoesWhenItIsNamed() async throws {
-        let peers = Peers()
-        let found = [DiscoveredSession(kind: "fake", name: "lane-held", directory: "/tmp/held-\(UUID().uuidString)",
-                                       sessionID: "held-session"),
-                     DiscoveredSession(kind: "fake", name: "lane-free", directory: "/tmp/free-\(UUID().uuidString)",
-                                       sessionID: "free-session")]
+    private func store(own: String, peers: AttachPeers?, found: [DiscoveredSession]) -> AgentLaneStore {
         var config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: nil)
-        config.attachPeers = peers.peers()
-        let store = AgentLaneStore(configuration: config, backends: [FakeDiscoveringBackend(found: found)], statusFeed: nil,
-                                   defaults: UserDefaults(suiteName: "agentsmate-held-\(UUID().uuidString)")!)
-        defer { store.detachAll() }
-        store.sweepForDetachedSessions()
-        for _ in 0..<200 where store.detachedIDs.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(store.detachedIDs.count, 2)
+        config.attachPeers = peers
+        let scopes = [big, small]
+        config.scopeRegistry = AppScopeRegistry(ownBundleID: own, scopes: { scopes })
+        return AgentLaneStore(configuration: config, backends: [FakeDiscoveringBackend(found: found)], statusFeed: nil,
+                              defaults: UserDefaults(suiteName: "agentsmate-held-\(UUID().uuidString)")!)
+    }
 
-        peers.lock.withLock { peers.lanes = [other("theirs", sessionID: "held-session")] }
+    private let found = [DiscoveredSession(kind: "fake", name: "lane-held", directory: "/tmp/held/area", sessionID: "held-session"),
+                         DiscoveredSession(kind: "fake", name: "lane-free", directory: "/tmp/free", sessionID: "free-session")]
+
+    private func listed(_ store: AgentLaneStore) async -> [String] {
         store.sweepForDetachedSessions()
-        for _ in 0..<200 where store.detachedIDs.count > 1 { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(store.lanes.compactMap(\.sessionName), ["lane-free"], "the other app's session leaves this sidebar")
-        XCTAssertTrue(store.sessions.values.allSatisfy { !$0.isAttached }, "nothing was attached")
+        for _ in 0..<200 where store.detachedIDs.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        try? await Task.sleep(for: .milliseconds(100))
+        return store.lanes.compactMap(\.sessionName).sorted()
+    }
+
+    func testTheLargerAppListsNoFoundRowForASessionInASmallerAppsScope() async {
+        let big = store(own: "com.example.big", peers: nil, found: found)
+        defer { big.detachAll() }
+        let rows = await listed(big)
+        XCTAssertEqual(rows, ["lane-free"], "the session in the smaller app's folder is that app's")
+    }
+
+    func testTheSmallerAppListsItWhicheverAppsAreOpen() async {
+        let small = store(own: "com.example.small", peers: nil, found: found)
+        defer { small.detachAll() }
+        let rows = await listed(small)
+        XCTAssertTrue(rows.contains("lane-held"))
+    }
+
+    func testWhichOtherAppsAreOpenNeverChangesTheRows() async {
+        let none = store(own: "com.example.big", peers: nil, found: found)
+        let open = store(own: "com.example.big", peers: AttachPeers(ownBundleID: "com.example.big",
+                                                                    runningApps: { ["com.example.small": "Small"] },
+                                                                    export: { _ in nil }, show: { _, _ in }), found: found)
+        defer { none.detachAll(); open.detachAll() }
+        let a = await listed(none)
+        let b = await listed(open)
+        XCTAssertEqual(a, b)
     }
 }
