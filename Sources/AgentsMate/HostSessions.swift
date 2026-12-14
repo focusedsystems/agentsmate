@@ -131,7 +131,12 @@ enum HostSessions {
     /// one whose platform is not given, is never asked and its lanes are
     /// attached by hand.
     static func askedHosts(_ hosts: AgentHosts) -> [AgentHosts.Host] {
-        hosts.hosts.filter { ($0.role == .hub || $0.role == .lane) && $0.platform == "mac" }
+        // The hub also asks the clients: a session started on a client runs only there, so the hub reads where it runs
+        // from the client, as the client reads it from the hub. A client asks the hub and the lane hosts, not other clients.
+        let asksClients = hosts.hub?.name == hosts.selfName
+        return hosts.hosts.filter {
+            ($0.role == .hub || $0.role == .lane || ($0.role == .client && asksClients)) && $0.platform == "mac"
+        }
     }
 
     /// The frame's marks for one listing. Each carries a nonce made fresh
@@ -263,12 +268,14 @@ enum HostSessions {
     /// here when `host` is nil, else the same over ssh in batch mode. Nil
     /// for a host name ssh cannot be handed safely.
     static func command(host: String?, config: HostSessionsConfiguration, marks: Marks = Marks(),
-                        statusOnly: Bool = false, titles: TitleRequest? = nil) -> (executable: String, arguments: [String])? {
+                        statusOnly: Bool = false, titles: TitleRequest? = nil,
+                        quick: Bool = false) -> (executable: String, arguments: [String])? {
         let script = script(config, marks: marks, statusOnly: statusOnly, titles: titles)
         guard let host else { return (config.shell, ["-lc", script]) }
         guard AgentHosts.isValidName(host) else { return nil }
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(script)
-        return (config.ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(config.connectTimeout)"] + listingConnectionOptions
+        return (config.ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(quick ? min(config.connectTimeout, quickConnectTimeout) : config.connectTimeout)"]
+                            + listingConnectionOptions
                             + ["-T", "--", host, remote])
     }
 
@@ -277,6 +284,11 @@ enum HostSessions {
     /// `MaxSessions` (ten) channels; past them ssh quietly opens a new connection per command, and a host whose
     /// sshd allows a fixed number of connections (macOS runs it from launchd with 42) then refuses the listing
     /// itself, so every row on this Mac looks unattached and the hub's rows are never found.
+    /// A Mac that sleeps whenever its lid is closed: the hub asks it with this connect timeout and gives its whole answer
+    /// ``quickTimeout`` seconds, so a client that is away costs the hub three seconds in the background and nothing else.
+    static let quickConnectTimeout = 3
+    static let quickTimeout: TimeInterval = 8
+
     static let listingConnectionOptions = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/agentsmate-%C",
                                            "-o", "ControlPersist=600"]
 
@@ -403,10 +415,12 @@ enum HostSessions {
     /// Ask one host. Nil means unknown: ssh failed, timed out, or the
     /// output did not reach the end mark.
     static func list(host: String?, config: HostSessionsConfiguration, statusOnly: Bool = false,
-                     titles: TitleRequest? = nil) async -> HostSessionListing? {
+                     titles: TitleRequest? = nil, quick: Bool = false) async -> HostSessionListing? {
         let marks = Marks()
-        guard let command = command(host: host, config: config, marks: marks, statusOnly: statusOnly, titles: titles) else { return nil }
-        let timeout = statusOnly ? min(config.timeout, 10) : config.timeout
+        guard let command = command(host: host, config: config, marks: marks, statusOnly: statusOnly, titles: titles,
+                                    quick: quick) else { return nil }
+        var timeout = statusOnly ? min(config.timeout, 10) : config.timeout
+        if quick { timeout = min(timeout, quickTimeout) }
         return await Task.detached(priority: .utility) { () -> HostSessionListing? in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: command.executable)

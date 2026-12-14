@@ -67,4 +67,47 @@ final class SameRowsOnBothMacsTests: XCTestCase {
         store.add(lane, open: false)
         XCTAssertEqual(store.sessionHost(for: lane), "hub-mac")
     }
+
+    func testTheHubAsksTheClientsAndAClientDoesNot() {
+        let hub = HostSessions.askedHosts(hosts(me: "hub-mac")).map(\.name)
+        XCTAssertEqual(Set(hub), ["hub-mac", "laptop"])
+        let client = HostSessions.askedHosts(hosts(me: "laptop")).map(\.name)
+        XCTAssertEqual(Set(client), ["hub-mac"])
+    }
+
+    // MARK: A client that does not answer
+
+    func testTheHubAsksAClientWithAShortConnectTimeoutAndAnyoneElseWithTheUsualOne() throws {
+        let config = HostSessionsConfiguration(ssh: "/usr/bin/ssh", hosts: hosts(me: "hub-mac"))
+        let quick = try XCTUnwrap(HostSessions.command(host: "laptop", config: config, quick: true))
+        XCTAssertTrue(quick.arguments.contains("ConnectTimeout=3"))
+        let usual = try XCTUnwrap(HostSessions.command(host: "laptop", config: config))
+        XCTAssertTrue(usual.arguments.contains("ConnectTimeout=\(config.connectTimeout)"))
+    }
+
+    func testAClientThatDoesNotAnswerKeepsItsRowsWhereTheyWereAndEndsNothing() {
+        let store = makeStore(me: "hub-mac")
+        store.received(HostSessionListing(claude: []), from: "hub-mac", hosts: hosts(me: "hub-mac"))
+        store.received(HostSessionListing(claude: [running("bbbb2222")]), from: "laptop", hosts: hosts(me: "hub-mac"))
+        var lane = AgentLane(id: "lane-2", title: "Ares", directory: URL(fileURLWithPath: "/w/docs"), backendID: "bg")
+        lane.agentSessionID = "bbbb2222"
+        store.add(lane, open: false)
+        XCTAssertEqual(store.sessionHost(for: lane), "laptop")
+
+        store.received(nil, from: "laptop")
+        XCTAssertEqual(store.sessionHost(for: lane), "laptop", "the row stays on the client that last said it runs it")
+        XCTAssertTrue(store.unknownHosts.contains("laptop"), "so nothing is attached or ended on its word")
+        XCTAssertTrue(store.lanes.contains { $0.id == "lane-2" })
+
+        store.received(HostSessionListing(claude: [running("bbbb2222")]), from: "laptop", hosts: hosts(me: "hub-mac"))
+        XCTAssertFalse(store.unknownHosts.contains("laptop"))
+    }
+
+    func testAClientsSilenceNeverHoldsUpTheHubsOwnListing() async {
+        let config = HostSessionsConfiguration(ssh: "/bin/sleep", connectTimeout: 1, timeout: 60, hosts: hosts(me: "hub-mac"))
+        let started = Date()
+        let answer = await HostSessions.list(host: "laptop", config: config, quick: true)
+        XCTAssertNil(answer)
+        XCTAssertLessThan(Date().timeIntervalSince(started), HostSessions.quickTimeout + 5, "a client that is away costs seconds, not the full wait")
+    }
 }

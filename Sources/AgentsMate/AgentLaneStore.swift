@@ -3554,7 +3554,7 @@ public final class AgentLaneStore: ObservableObject {
         for host in asked {
             let name = host.name, local = name == hosts.selfName
             Task { @MainActor [weak self] in
-                let listing = await HostSessions.list(host: local ? nil : name, config: config)
+                let listing = await HostSessions.list(host: local ? nil : name, config: config, quick: host.role == .client)
                 self?.received(listing, from: name)
             }
         }
@@ -3576,8 +3576,9 @@ public final class AgentLaneStore: ObservableObject {
               hostAsksGoing.insert(name).inserted else { return }
         unknownHosts.remove(name)
         let local = name == hosts.selfName
+        let quick = hosts.hosts.first { $0.name == name }?.role == .client
         Task { @MainActor [weak self] in
-            let listing = await HostSessions.list(host: local ? nil : name, config: config)
+            let listing = await HostSessions.list(host: local ? nil : name, config: config, quick: quick)
             self?.received(listing, from: name)
         }
     }
@@ -3804,7 +3805,11 @@ public final class AgentLaneStore: ObservableObject {
             if listing.bindingsKnown { knownBindings[host] = listing.bindings; bindingsFailing.remove(host) } else { bindingsFailing.insert(host) }
             clearEndedSessions(listedRunningBy: host, listing: listing)
         } else {
-            hostListings[host] = nil
+            // A client that does not answer is asleep or away, not gone: the hub keeps what that client last said, so a row
+            // placed on it stays there, and marks it unknown so nothing is attached or ended on its word.
+            let away = listingHosts?.hosts.first { $0.name == host }?.role == .client
+                && listingHosts?.hub?.name == listingHosts?.selfName
+            if !(away && hostListings[host] != nil) { hostListings[host] = nil }
             unknownHosts.insert(host)
         }
         if listing != nil { requeueWaitingRows(on: host) }
