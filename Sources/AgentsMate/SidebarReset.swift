@@ -44,7 +44,7 @@ public struct SidebarResetPlan: Equatable, Sendable {
 public extension AgentLaneStore {
     /// What a reset would close and keep now.
     func sidebarResetPlan() -> SidebarResetPlan {
-        let generated = generatedRowIDs
+        let generated = generatedRowIDs.union(lanes.filter { isAppListedRow?($0) == true }.map(\.id))
         let pinned = layout.pinned
         let rows = displayOrder.filter { $0.accessory == nil }.map { lane -> SidebarResetPlan.Row in
             let session = sessions[lane.id]
