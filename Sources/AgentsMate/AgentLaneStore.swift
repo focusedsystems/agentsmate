@@ -1522,6 +1522,12 @@ public final class AgentLaneStore: ObservableObject {
     /// only come back. Rows the app hands to ``sync(lanes:)`` count already.
     public var isGeneratedRow: ((AgentLane) -> Bool)?
 
+    /// Tell the store which closable rows the app lists itself, as FleetMate's
+    /// Repos rows: a sidebar reset keeps and loads them rather than closing
+    /// them. Unlike ``isGeneratedRow``, they stay the person's to close: a
+    /// close on one Mac is shared and closes the row on every other Mac.
+    public var isAppListedRow: ((AgentLane) -> Bool)?
+
     private var syncedRowIDs: Set<AgentLane.ID> = []
 
     /// The rows the app regenerates, which are never collapsed or closed as
