@@ -94,4 +94,64 @@ final class SidebarResetTests: XCTestCase {
         XCTAssertEqual(store.lanes.map(\.id), ["a"])
         store.detachAll()
     }
+
+    // MARK: A reset that regenerates
+
+    /// Rows the app adds itself, closable as FleetMate's Repos rows are, with a found session or two of the person's.
+    private func storeWithRepoRows() -> AgentLaneStore {
+        let store = makeStore()
+        for id in ["repo:a", "repo:b", "mine"] {
+            store.add(AgentLane(id: id, title: id, backendID: "quiet", isClosable: true),
+                      focus: false, open: false, origin: .system)
+        }
+        store.selectedID = nil
+        return store
+    }
+
+    func testRowsTheRegenerateLoadedAreNeverClosed() {
+        let store = storeWithRepoRows()
+        let plan = store.sidebarResetPlan()
+        XCTAssertEqual(Set(plan.closing), ["repo:a", "repo:b", "mine"])
+
+        store.finishReset(confirmed: Set(plan.closing), regeneration: .loaded(["repo:a", "repo:b"]))
+        XCTAssertEqual(Set(store.lanes.map(\.id)), ["repo:a", "repo:b"])
+        XCTAssertNil(store.sidebarNote)
+        store.detachAll()
+    }
+
+    func testRowsTheAppMarksAsItsOwnStayAndAreNotCountedAsClosing() {
+        let store = storeWithRepoRows()
+        store.isGeneratedRow = { $0.id.hasPrefix("repo:") }
+        let plan = store.sidebarResetPlan()
+        XCTAssertEqual(plan.closing, ["mine"])
+        XCTAssertEqual(Set(plan.staying), ["repo:a", "repo:b"])
+        store.detachAll()
+    }
+
+    func testAFailedRegenerateClosesNothingAndSaysWhy() {
+        let store = storeWithRepoRows()
+        let plan = store.sidebarResetPlan()
+        store.finishReset(confirmed: Set(plan.closing), regeneration: .failed("No repositories are checked out yet."))
+        XCTAssertEqual(Set(store.lanes.map(\.id)), ["repo:a", "repo:b", "mine"])
+        XCTAssertEqual(store.sidebarNote?.isWarning, true)
+        XCTAssertTrue(store.sidebarNote?.text.contains("No rows were closed") == true)
+        store.detachAll()
+    }
+
+    func testARegenerateThatLoadedNoRowsClosesNothing() {
+        let store = storeWithRepoRows()
+        let plan = store.sidebarResetPlan()
+        store.finishReset(confirmed: Set(plan.closing), regeneration: .loaded([]))
+        XCTAssertEqual(Set(store.lanes.map(\.id)), ["repo:a", "repo:b", "mine"])
+        XCTAssertEqual(store.sidebarNote?.isWarning, true)
+        store.detachAll()
+    }
+
+    func testARegenerateThatSaysNothingClosesAsBefore() {
+        let store = storeWithRepoRows()
+        let plan = store.sidebarResetPlan()
+        store.finishReset(confirmed: Set(plan.closing), regeneration: nil)
+        XCTAssertEqual(store.lanes.map(\.id), [])
+        store.detachAll()
+    }
 }

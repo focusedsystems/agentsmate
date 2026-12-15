@@ -63,8 +63,18 @@ public extension AgentLaneStore {
     /// that is not one of them and not active. When rows would close, asks first in a sheet that says how many close
     /// and how many stay. A row that turned active while the sheet was up is kept.
     func resetSidebar(regenerate: @escaping () -> Void = {}) {
+        resetSidebar(regenerating: { regenerate(); return nil })
+    }
+
+    /// Reset the sidebar, as above, with a regenerate that says which rows it loaded. Those rows are never closed by
+    /// the reset, and any close the shared list still holds for them is forgotten, so they show on every Mac. When it
+    /// fails or loads no row, nothing is closed and the sidebar says why.
+    func resetSidebar(regenerating regenerate: @escaping () -> SidebarRegeneration?) {
         let plan = sidebarResetPlan()
-        guard !plan.closing.isEmpty else { return regenerate() }
+        guard !plan.closing.isEmpty else {
+            finishReset(confirmed: [], regeneration: regenerate())
+            return
+        }
         let closing = plan.closing.count, staying = plan.staying.count
         WindowSheet.confirm(
             "Close \(closing) \(closing == 1 ? "row" : "rows") and reset the sidebar?",
@@ -72,16 +82,53 @@ public extension AgentLaneStore {
                 + "working, waiting for you, unread, pinned or open in front of you. Closed sessions keep running; "
                 + "open one again from Open Workspace or Go to Lane.",
             button: "Close \(closing) \(closing == 1 ? "Row" : "Rows")") { [weak self] in
-                regenerate()
-                self?.closeResetRows(confirmed: Set(plan.closing))
+                self?.finishReset(confirmed: Set(plan.closing), regeneration: regenerate())
             }
     }
 
-    /// Close the confirmed rows that are still neither the app's own nor active.
-    internal func closeResetRows(confirmed: Set<AgentLane.ID>) {
-        let now = sidebarResetPlan().closing.filter(confirmed.contains)
+    /// After the regenerate: close the confirmed rows unless it failed or loaded nothing. `nil` is a regenerate that
+    /// does not say what it loaded, and closes as before.
+    internal func finishReset(confirmed: Set<AgentLane.ID>, regeneration: SidebarRegeneration?) {
+        var loaded: Set<AgentLane.ID> = []
+        switch regeneration {
+        case .failed(let message)?:
+            showNote(LaneSidebarNote(text: message + " No rows were closed.", isWarning: true))
+            return
+        case .loaded(let rows)?:
+            guard !rows.isEmpty else {
+                showNote(LaneSidebarNote(text: "Regenerating listed no rows here, so no rows were closed.", isWarning: true))
+                return
+            }
+            loaded = rows
+            forgetSharedCloses(of: rows)
+        case nil:
+            break
+        }
+        closeResetRows(confirmed: confirmed, keeping: loaded)
+    }
+
+    /// Close the confirmed rows that are still neither the app's own nor active, and none of `keeping`.
+    internal func closeResetRows(confirmed: Set<AgentLane.ID>, keeping: Set<AgentLane.ID> = []) {
+        let now = sidebarResetPlan().closing.filter { confirmed.contains($0) && !keeping.contains($0) }
         closeLanes(now, origin: .person)
     }
+
+    /// Forget the closes the shared list holds for `ids`, rows the app lists again: a close another Mac or an earlier
+    /// reset recorded would otherwise take each one away again, here and on every other Mac, for as long as the list
+    /// remembers it.
+    public func forgetSharedCloses(of ids: some Sequence<AgentLane.ID>) {
+        guard let sharedLanes else { return }
+        for id in ids { sharedLanes.reopened(id) }
+        sharedLanes.localChanged()
+    }
+}
+
+/// What a regenerate run by a sidebar reset did.
+public enum SidebarRegeneration: Equatable, Sendable {
+    /// The app's own rows it loaded, by id.
+    case loaded(Set<AgentLane.ID>)
+    /// It could not regenerate; the message says why, and the reset closes nothing.
+    case failed(String)
 }
 
 /// The menu item that resets the sidebar, for a workspaces menu. `regenerate` rebuilds the app's own rows first, as
@@ -90,20 +137,27 @@ public struct AgentSidebarResetButton: View {
     @ObservedObject var store: AgentLaneStore
     let title: String
     let help: String
-    let regenerate: () -> Void
+    let regenerate: () -> SidebarRegeneration?
 
     public init(store: AgentLaneStore, title: String = "Reset Sidebar…",
                 help: String = "Closes idle and stale rows and keeps the app's own; active, unread and pinned rows stay. "
                     + "Sessions keep running.",
                 regenerate: @escaping () -> Void = {}) {
+        self.init(store: store, title: title, help: help, regenerating: { regenerate(); return nil })
+    }
+
+    /// A reset whose regenerate says which rows it loaded: those are never closed, and when it fails or loads none,
+    /// the reset closes nothing and the sidebar says why.
+    public init(store: AgentLaneStore, title: String, help: String,
+                regenerating: @escaping () -> SidebarRegeneration?) {
         self.store = store
         self.title = title
         self.help = help
-        self.regenerate = regenerate
+        self.regenerate = regenerating
     }
 
     public var body: some View {
-        Button(title) { store.resetSidebar(regenerate: regenerate) }
+        Button(title) { store.resetSidebar(regenerating: regenerate) }
             .help(help)
     }
 }
