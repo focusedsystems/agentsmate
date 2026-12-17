@@ -117,10 +117,14 @@ public final class ChatBesideTabs: ObservableObject {
     /// ``minimumWidth`` or over ``maximumWidth``, and narrowed so the tab keeps
     /// ``tabMinimumWidth`` of `available`. A window too narrow for both still
     /// gets a usable terminal.
-    nonisolated static func columnWidth(saved: CGFloat, available: CGFloat) -> CGFloat {
+    /// `tabMinimum` is the app's own minimum for the tab, from ``SwiftUI/View/agentWindowMinimumWidth(_:window:base:showsTabs:sidebar:agentsColumn:)``:
+    /// the column leaves the tab at least that, so at the window's minimum the column is at its own minimum and
+    /// the tab gets all of its width.
+    nonisolated static func columnWidth(saved: CGFloat, available: CGFloat, tabMinimum: CGFloat = 0) -> CGFloat {
         let wanted = min(max(saved, minimumWidth), maximumWidth)
         guard available > 0 else { return wanted }
-        return max(minimumWidth, min(wanted, available - tabMinimumWidth))
+        let tabRoom = max(tabMinimumWidth, tabMinimum)
+        return max(minimumWidth, min(wanted, available - tabRoom - 1))
     }
 
     /// The chat the column shows now.

@@ -119,7 +119,7 @@ final class ChatBesideTabsTests: XCTestCase {
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 200, available: 1600), ChatBesideTabs.minimumWidth)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 520, available: 1600), 520)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 2000, available: 3000), ChatBesideTabs.maximumWidth)
-        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 1000), 1000 - ChatBesideTabs.tabMinimumWidth,
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 1000), 1000 - ChatBesideTabs.tabMinimumWidth - 1,
                        "narrowed so the tab keeps its room")
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 600), ChatBesideTabs.minimumWidth,
                        "never under a usable terminal")
@@ -389,5 +389,13 @@ final class ChatBesideTabsTests: XCTestCase {
         // A small screen: never under the floor.
         XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: 280, screen: 1200),
                        380 + 280 + 2 + ChatBesideTabs.agentsTerminalMinimumWidth)
+    }
+
+    func testAtTheWindowMinimumTheTabKeepsTheAppsOwnMinimum() {
+        // An app whose tab needs 884 points, in a window at its minimum with the chat open.
+        let available = ChatBesideTabs.windowMinimumWidth(base: 884, shown: true)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: ChatBesideTabs.defaultWidth, available: available, tabMinimum: 884),
+                       ChatBesideTabs.minimumWidth)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 500, available: 1600, tabMinimum: 884), 500)
     }
 }

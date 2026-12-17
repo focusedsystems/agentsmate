@@ -41,13 +41,15 @@ struct ChatBesideTabsModifier: ViewModifier {
     let windowKey: String
     let showAgents: () -> Void
     @State private var available: CGFloat = 0
+    @Environment(\.agentTabMinimumWidth) private var tabMinimum
     @State private var dragStart: CGFloat?
     @State private var liveWidth: CGFloat?
 
     private var isShown: Bool { chat.isShown(in: windowKey) && !store.dockVisible }
 
     private var width: CGFloat {
-        ChatBesideTabs.columnWidth(saved: liveWidth ?? chat.width(in: windowKey), available: available)
+        ChatBesideTabs.columnWidth(saved: liveWidth ?? chat.width(in: windowKey), available: available,
+                                   tabMinimum: tabMinimum)
     }
 
     func body(content: Content) -> some View {
@@ -429,6 +431,11 @@ public extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// The app's own minimum width for a tab, which the chat column beside it leaves free.
+    @Entry var agentTabMinimumWidth: CGFloat = 0
+}
+
 struct AgentWindowMinimumWidth: ViewModifier {
     @ObservedObject var store: AgentLaneStore
     @ObservedObject var chat: ChatBesideTabs
@@ -439,7 +446,10 @@ struct AgentWindowMinimumWidth: ViewModifier {
     let agentsColumn: CGFloat?
 
     func body(content: Content) -> some View {
-        content.frame(minWidth: minimum)
+        content
+            .frame(minWidth: minimum)
+            // The chat column leaves the tab this much, so at the window's minimum the tab is not squeezed.
+            .environment(\.agentTabMinimumWidth, base)
     }
 
     private var minimum: CGFloat {
