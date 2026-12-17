@@ -76,3 +76,61 @@ extension Array where Element == LaneStatus {
         return polled
     }
 }
+
+extension LaneStatus {
+    /// The lane name a wrapper gives an agent's status when it keys the lane by the app's own lane id
+    /// (`$AGENTSMATE_LANE`) rather than by its tmux session: `al-` and the id. A record under it belongs to
+    /// that row and no other, whatever its tmux session is called.
+    public static func appLaneKey(_ laneID: String) -> String { "al-" + laneID }
+}
+
+/// Whether a Codex `notify` comes from a Codex run started inside another Codex (a `codex exec` a lane's
+/// agent ran as a tool). Such a run inherits the lane's environment, so it would report under the lane's
+/// name with its own thread id and overwrite the record of the lane's own conversation.
+public enum NestedCodexRun {
+    /// One process above the notifying one: its program name and its parent.
+    public struct Process: Equatable, Sendable {
+        public var pid: Int32
+        public var parent: Int32
+        public var name: String
+        public init(pid: Int32, parent: Int32, name: String) { self.pid = pid; self.parent = parent; self.name = name }
+    }
+
+    /// Whether two Codex processes are above the notify program: the one that ran it (directly, or through a
+    /// notify wrapper of its own) and another that started that one. `notifier` is the notify program's parent;
+    /// `lookup` reads a process by pid. A chain that cannot be read is not nested.
+    public static func isNested(notifier: Int32, lookup: (Int32) -> Process?, limit: Int = 64) -> Bool {
+        var pid = notifier
+        var seen: Set<Int32> = []
+        var codexes = 0
+        for _ in 0..<limit {
+            guard pid > 1, seen.insert(pid).inserted, let process = lookup(pid) else { return false }
+            if isCodex(process.name) {
+                codexes += 1
+                if codexes == 2 { return true }
+            }
+            pid = process.parent
+        }
+        return false
+    }
+
+    /// A Codex program by its process name, as the kernel keeps it (cut to 16 characters).
+    static func isCodex(_ name: String) -> Bool {
+        let base = (name as NSString).lastPathComponent.lowercased()
+        return base == "codex" || base == "codex-exec"
+    }
+
+    #if canImport(Darwin)
+    /// This Mac's process table, one process at a time.
+    public static func systemProcess(_ pid: Int32) -> Process? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return Process(pid: pid, parent: info.kp_eproc.e_ppid, name: name)
+    }
+    #endif
+}
