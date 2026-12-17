@@ -258,6 +258,7 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
     private let sidebar: Binding<NavigationSplitViewVisibility>?
     private let trailing: Trailing?
     private let chatWindow: String
+    private let changes: AgentsToolbarChanges?
 
     /// `onSelect` runs when an app tab is chosen, the open one included, and
     /// must leave Agents mode: choosing a tab while Agents is on is how the
@@ -267,21 +268,24 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
     ///
     /// Once the app shows a chat beside its tabs (``View/agentChatBesideTabs(_:window:showAgents:)``),
     /// the toolbar ends with its toggle, read from `agent.store`. `chatWindow`
-    /// is the key the window's column was given.
+    /// is the key the window's column was given. `changes`, for an app with
+    /// Agents mode's Changes column, puts its toggle right after the chat's;
+    /// the window's search field follows both, at the trailing edge.
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                 selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
-                chatWindow: String = "main",
+                chatWindow: String = "main", changes: AgentsToolbarChanges? = nil,
                 onSelect: @escaping () -> Void = {}, @ToolbarContentBuilder trailing: () -> Trailing) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  sidebar: sidebar, chatWindow: chatWindow, onSelect: onSelect, content: trailing())
+                  sidebar: sidebar, chatWindow: chatWindow, changes: changes, onSelect: onSelect, content: trailing())
     }
 
     private init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                  selection: Binding<ID>, windowWidth: CGFloat,
-                 sidebar: Binding<NavigationSplitViewVisibility>?, chatWindow: String, onSelect: @escaping () -> Void,
-                 content: Trailing?) {
+                 sidebar: Binding<NavigationSplitViewVisibility>?, chatWindow: String, changes: AgentsToolbarChanges?,
+                 onSelect: @escaping () -> Void, content: Trailing?) {
         self.chatWindow = chatWindow
+        self.changes = changes
         self.sidebar = sidebar
         self.agent = agent
         self.history = history
@@ -327,6 +331,12 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
                                             agentsOn: agent?.isOn == true, leaveAgents: onSelect)
             }
         }
+        // The Changes column's toggle beside it, while the column can show.
+        if let changes, changes.isAvailable {
+            ToolbarItem(placement: .primaryAction) {
+                AgentChangesToggle(isOn: changes.isOn)
+            }
+        }
     }
 }
 
@@ -360,10 +370,10 @@ extension AgentsMainToolbar where Trailing == AgentsNoTrailing {
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                 selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
-                chatWindow: String = "main",
+                chatWindow: String = "main", changes: AgentsToolbarChanges? = nil,
                 onSelect: @escaping () -> Void = {}) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  sidebar: sidebar, chatWindow: chatWindow, onSelect: onSelect, content: nil)
+                  sidebar: sidebar, chatWindow: chatWindow, changes: changes, onSelect: onSelect, content: nil)
     }
 }
 
@@ -430,7 +440,9 @@ extension View {
     /// Gives the window the toolbar's chrome: the width the tab bar needs,
     /// the ranking of its items, and, when `search` is given, the search field
     /// pinned to the title bar at the width it is handed. Put the
-    /// ``AgentsMainToolbar`` in `.toolbar` on the same view.
+    /// ``AgentsMainToolbar`` in `.toolbar` on the same view, after this
+    /// modifier, so the search field stays the last item: the app's own
+    /// items, then the chat and Changes toggles, then search, in every app.
     public func agentsMainWindowChrome<Search: View>(
         windowWidth: Binding<CGFloat>,
         extraItemLabels: Set<String> = [],

@@ -62,28 +62,30 @@ public extension FocusedValues {
 }
 
 public extension View {
-    /// The Changes column as the window's trailing inspector, its toolbar
-    /// toggle ("Changes", ⌥⌘I) and its menu command's target. Whether it is
-    /// shown and how wide it is are kept per window; a new window starts as
-    /// the last one was left.
+    /// The Changes column as the window's trailing inspector, and its menu
+    /// command's target. The app keeps whether it is shown, per window, and
+    /// hands the same binding to the toolbar's toggle: ``AgentsMainToolbar``'s
+    /// `changes`, or ``AgentChangesToggle`` in an app that builds its own
+    /// toolbar. The column's width is kept per window here.
+    ///
+    /// ```swift
+    /// @SceneStorage(AgentChangesToggle.shownKey) private var changesShown = false
+    ///
+    /// content
+    ///     .agentChangesInspector(store: lanes, isPresented: $changesShown, isAvailable: inAgentsMode)
+    /// ```
     ///
     /// - Parameters:
     ///   - store: the lane store; the column follows its lane in front.
-    ///   - isAvailable: false hides the column and its toggle, for example
-    ///     outside Agents mode, without forgetting whether it was shown.
+    ///   - isPresented: whether the column is shown when it is available.
+    ///   - isAvailable: false hides the column, for example outside Agents
+    ///     mode, without forgetting whether it was shown.
     ///   - windowWidth: the window's width, for the column's first width.
     ///     Nil uses the width this view is given.
-    func agentChangesInspector(store: AgentLaneStore, isAvailable: Bool = true, windowWidth: CGFloat? = nil,
-                               options: AgentChangesOptions = AgentChangesOptions()) -> some View {
-        modifier(AgentChangesInspectorSlot(store: store, isAvailable: isAvailable, windowWidth: windowWidth,
-                                           options: options, external: nil))
-    }
-
-    /// The same, for an app that keeps whether the column is shown itself.
     func agentChangesInspector(store: AgentLaneStore, isPresented: Binding<Bool>, isAvailable: Bool = true,
                                windowWidth: CGFloat? = nil, options: AgentChangesOptions = AgentChangesOptions()) -> some View {
         modifier(AgentChangesInspectorSlot(store: store, isAvailable: isAvailable, windowWidth: windowWidth,
-                                           options: options, external: isPresented))
+                                           options: options, shown: isPresented))
     }
 }
 
@@ -102,26 +104,16 @@ public struct AgentChangesCommands: Commands {
 struct AgentChangesMenuItem: View {
     @FocusedValue(\.agentChangesShown) private var shown
 
+    /// The shortcut, claimed only while the command can act, so it never
+    /// takes ⌥⌘I from another command while there is no column to show.
+    static func shortcut(enabled: Bool) -> KeyboardShortcut? {
+        enabled ? KeyboardShortcut("i", modifiers: [.command, .option]) : nil
+    }
+
     var body: some View {
         Button(shown?.wrappedValue == true ? "Hide Changes" : "Show Changes") { shown?.wrappedValue.toggle() }
-            .keyboardShortcut("i", modifiers: [.command, .option])
+            .keyboardShortcut(Self.shortcut(enabled: shown != nil))
             .disabled(shown == nil)
-    }
-}
-
-/// The toolbar toggle on its own, for an app that lays out its toolbar itself.
-public struct AgentChangesToggle: View {
-    @Binding var isOn: Bool
-
-    public init(isOn: Binding<Bool>) { _isOn = isOn }
-
-    public var body: some View {
-        Toggle(isOn: $isOn) {
-            Label("Changes", systemImage: "plus.forwardslash.minus")
-        }
-        // The same shortcut as the menu command; whichever is reached first handles it, once.
-        .keyboardShortcut("i", modifiers: [.command, .option])
-        .help(isOn ? "Hide the lane\u{2019}s branch changes (\u{2325}\u{2318}I)" : "Show the lane\u{2019}s branch changes (\u{2325}\u{2318}I)")
     }
 }
 
@@ -130,28 +122,18 @@ struct AgentChangesInspectorSlot: ViewModifier {
     let isAvailable: Bool
     let windowWidth: CGFloat?
     let options: AgentChangesOptions
-    let external: Binding<Bool>?
+    let shown: Binding<Bool>
 
-    @SceneStorage("agentsmate.changes.shown") private var storedShown: Bool?
     @SceneStorage("agentsmate.changes.width") private var storedWidth: Double?
     @State private var measuredWidth: CGFloat = 1000
-
-    /// The last choice anywhere, which a new window starts from.
-    static let lastShownKey = "agentsmate.changes.lastShown"
-
-    private var shown: Binding<Bool> {
-        if let external { return external }
-        return Binding(get: { storedShown ?? UserDefaults.standard.bool(forKey: Self.lastShownKey) },
-                       set: { value in
-                           storedShown = value
-                           UserDefaults.standard.set(value, forKey: Self.lastShownKey)
-                       })
-    }
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { measuredWidth = $0 }
-            .inspector(isPresented: Binding(get: { isAvailable && shown.wrappedValue }, set: { shown.wrappedValue = $0 })) {
+            // Only the person closes it: while it is not available, a close
+            // from the inspector itself leaves the choice as it was.
+            .inspector(isPresented: Binding(get: { isAvailable && shown.wrappedValue },
+                                            set: { value in if isAvailable { shown.wrappedValue = value } })) {
                 AgentLaneInspectorHost(store: store, allowsRemote: true) { context in
                     AgentChangesColumn(store: store, context: context, options: options)
                 }
@@ -162,18 +144,10 @@ struct AgentChangesInspectorSlot: ViewModifier {
                     if width >= AgentChangesWidth.minimum, abs(width - CGFloat(storedWidth ?? 0)) > 1 { storedWidth = Double(width) }
                 }
             }
-            .toolbar {
-                if isAvailable {
-                    ToolbarItem(placement: .primaryAction) {
-                        AgentChangesToggle(isOn: shown)
-                    }
-                }
-            }
             .focusedSceneValue(\.agentChangesShown, isAvailable ? shown : nil)
     }
 }
 
-/// One lane's changes, here or on its Mac, with its pull request's checks.
 struct AgentChangesColumn: View {
     let store: AgentLaneStore
     let context: LaneInspectorContext

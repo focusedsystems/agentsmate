@@ -52,4 +52,11 @@ final class AgentChangesInspectorTests: XCTestCase {
         XCTAssertFalse(PullRequestChecksCache.isFresh(read, now: read.addingTimeInterval(200), notBefore: nil))
         XCTAssertFalse(PullRequestChecksCache.isFresh(read, now: read.addingTimeInterval(10), notBefore: read.addingTimeInterval(5)))
     }
+
+    func testMenuCommandClaimsItsShortcutOnlyWhileEnabled() {
+        XCTAssertNil(AgentChangesMenuItem.shortcut(enabled: false))
+        let shortcut = AgentChangesMenuItem.shortcut(enabled: true)
+        XCTAssertEqual(shortcut?.key, "i")
+        XCTAssertEqual(shortcut?.modifiers, [.command, .option])
+    }
 }
