@@ -308,6 +308,19 @@ final class CodexPaneRenameTests: XCTestCase {
         XCTAssertEqual(third, .sent)
     }
 
+    func testCodexsTipGoingAwayWhileTheBoxHoldsTextIsNotAChangeButANewMessageIs() {
+        func lines(_ text: [String]) -> ArraySlice<CodexPaneRename.Line> { text.map(CodexPaneRename.styled)[...] }
+        // As a real Codex drew them before and after the paste.
+        let before = ["› say hi", "", "• done", "  └ Tip: Use /fork to branch the current chat into a new one.", "", "  Worked for 25s", ""]
+        let after = ["› say hi", "", "• done", "", "  Worked for 25s", "", ""]
+        XCTAssertTrue(CodexPaneRename.sameAbove(lines(before), lines(after)))
+        XCTAssertTrue(CodexPaneRename.sameAbove(lines(Array(before.dropFirst(2))), lines(after)), "a line came back at the top")
+        XCTAssertFalse(CodexPaneRename.sameAbove(lines(before), lines(after.dropLast() + ["• Working"])))
+        XCTAssertFalse(CodexPaneRename.sameAbove(lines(before), lines(["› say hi", "", "• done", "  src/main.swift", "  Worked for 25s"])))
+        let wrapped = ["• done", "  └ Tip: Use /fork to branch the", "    current chat", "", "  Worked for 25s"]
+        XCTAssertTrue(CodexPaneRename.sameAbove(lines(wrapped), lines(["• done", "", "  Worked for 25s"])))
+    }
+
     func testPanesTypedIntoTogetherGetNothing() async {
         let pane = FakeCodexPane()
         pane.synchronized = true
@@ -328,7 +341,6 @@ final class CodexPaneRenameTests: XCTestCase {
             XCTAssertEqual(outcome, .waiting(.cannotType), name)
             XCTAssertEqual(pane.pastes, 0, name)
         }
-        XCTAssertFalse(CodexPaneRename.Wait.cannotType.canPass)
         let accented = FakeCodexPane()
         let outcome = await deliver(accented, "Café – Über; done;")
         XCTAssertEqual(outcome, .sent)
@@ -538,48 +550,51 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertEqual(pane.renames, 1)
     }
 
-    func testACommandCodexDoesNotTakeIsGivenUpAndNeverTypedAtEverySweep() async throws {
+    func testACommandCodexDoesNotTakeStaysQueuedAndGoesAtALaterTry() async throws {
         try writeIndex([(own, "Old")])
         box.snapshot = snapshot(holding: own)
         pane.tabsNeeded = 0
         let store = store()
         await pump(store) { store.codexBindings["a"] != nil }
         store.rename("a", to: "Not Taken")
-        await pump(store) { pane.submits == 1 && store.codexPaneWants["a"] == nil }
-        await pump(store) { false }
+        await pump(store) { store.codexPaneWants["a"]?.tries == 1 }
         XCTAssertEqual(pane.submits, 1)
-        XCTAssertEqual(pane.pastes, 1)
         XCTAssertEqual(pane.composer, "")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Not Taken", "the chat itself has the name")
         XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.notTaken.notice)
+        await pump(store) { pane.pastes > 1 }
+        XCTAssertEqual(pane.pastes, 1, "not at every sweep")
+        pane.tabsNeeded = 1
+        store.codexPaneWants["a"]?.retryAt = Date()
+        await pump(store) { pane.renames == 1 }
+        XCTAssertEqual(pane.name, "Not Taken")
+        XCTAssertEqual(pane.submits, 2, "one Tab for each paste")
+        await pump(store) { store.codexPaneWants["a"] == nil }
+        XCTAssertNil(store.codexPaneWants["a"])
+        XCTAssertNil(store.sessions["a"]?.renameNotice)
     }
 
-    func testPastesThatCannotBeSubmittedStopAfterAFewTries() async throws {
+    func testANameIsNeverDroppedHoweverOftenItCouldNotBeSubmitted() async throws {
         try writeIndex([(own, "Old")])
         box.snapshot = snapshot(holding: own)
-        // A turn starts after every paste, and is over again by the next sweep.
+        // A turn starts after every paste, and is over again by the next try.
         pane.afterPaste = { $0.turnRunning = true }
-        pane.beforeGuard = Dictionary(uniqueKeysWithValues: (0..<20).map { ($0, { (p: FakeCodexPane) in p.turnRunning = false }) })
         let store = store()
         await pump(store) { store.codexBindings["a"] != nil }
         store.rename("a", to: "Again")
-        await pump(store) { store.codexPaneWants["a"] == nil && pane.pastes > 0 }
-        await pump(store) { false }
-        XCTAssertEqual(pane.pastes, AgentLaneStore.codexPaneTries)
-        XCTAssertEqual(pane.submits, 0)
-        XCTAssertEqual(pane.composer, "")
-    }
-
-    func testANameWaitingTooLongForADaemonBackedChatIsGivenUp() async throws {
-        let store = store()
-        let session = try XCTUnwrap(store.sessions["a"])
-        store.rename("a", to: "Late")
-        store.codexPaneWants["a"] = .init(name: "Late", session: "cx-one", panePID: 100, thread: nil,
-                                          since: Date().addingTimeInterval(-AgentLaneStore.codexDaemonWait - 1))
-        store.deliverCodexPaneRename("a")
-        XCTAssertNil(store.codexPaneWants["a"], "another chat may be on screen by now")
-        XCTAssertEqual(session.renameNotice, "Rename not given to the Codex chat: type /rename in it")
-        XCTAssertEqual(pane.pastes, 0)
+        for tries in 1...5 {
+            await pump(store) { store.codexPaneWants["a"]?.tries == tries }
+            XCTAssertEqual(store.codexPaneWants["a"]?.tries, tries)
+            XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.busy.notice, "the row says why")
+            XCTAssertEqual(pane.submits, 0)
+            XCTAssertEqual(pane.composer, "")
+            if tries == 5 { pane.afterPaste = nil }
+            pane.turnRunning = false
+            store.codexPaneWants["a"]?.retryAt = Date()
+        }
+        await pump(store) { pane.renames == 1 }
+        XCTAssertEqual(pane.name, "Again")
+        XCTAssertEqual((1...7).map(AgentLaneStore.codexPaneRetry(after:)), [5, 10, 20, 40, 60, 60, 60])
     }
 
     func testADaemonClientCodexIsRenamedInItsPaneAndNothingIsWrittenForAGuessedThread() async throws {
@@ -588,8 +603,15 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         let store = store()
         await pump(store) { store.codexDaemonPanes["a"] != nil }
         XCTAssertNil(store.codexBindings["a"], "the daemon's thread is never taken for the pane's")
+        pane.turnRunning = true
         store.rename("a", to: "Through The Pane")
+        await pump(store) { store.codexPaneWants["a"] != nil && store.sessions["a"]?.renameNotice != nil }
+        XCTAssertEqual(store.sessions["a"]?.titleSync.pending, "Through The Pane", "kept, also over a restart, until it is typed")
+        XCTAssertEqual(store.sessions["a"]?.renameNotice, "Rename queued: the open Codex chat gets the name when this turn ends")
+        pane.turnRunning = false
         await pump(store) { pane.renames == 1 }
+        await pump(store) { store.sessions["a"]?.titleSync.hasPending == false }
+        XCTAssertEqual(store.sessions["a"]?.titleSync.hasPending, false)
         XCTAssertEqual(pane.name, "Through The Pane")
         XCTAssertEqual(sent.all.count, 0, "nothing written for a thread that is not known")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Old")

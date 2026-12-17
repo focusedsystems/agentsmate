@@ -4307,9 +4307,11 @@ public final class AgentLaneStore: ObservableObject {
                       now.timeIntervalSince(daemon.seenAt) <= Self.codexRenameFreshness {
                 // A client of Codex's daemon: which thread it shows is not known, so nothing is written for it.
                 // Codex's own /rename typed into its pane names whatever chat that pane shows, and Codex saves it.
-                session.titleSync.typed()
-                saveTitleSync(id)
-                codexPaneWants[id] = CodexPaneWant(name: name, session: daemon.session, panePID: daemon.panePID, thread: nil)
+                // The name stays pending, also over a restart, until it was typed.
+                let want = codexPaneWants[id]
+                if want?.name != name || want?.session != daemon.session || want?.panePID != daemon.panePID || want?.thread != nil {
+                    codexPaneWants[id] = CodexPaneWant(name: name, session: daemon.session, panePID: daemon.panePID, thread: nil)
+                }
                 deliverCodexPaneRename(id, now: now)
                 return
             } else {
@@ -4368,20 +4370,15 @@ public final class AgentLaneStore: ObservableObject {
     /// Type a name that was written to a Codex chat into the Codex open in the row's pane, as
     /// ``CodexPaneRename`` allows: only when the row is open here, the pane is still the one a look confirmed
     /// in the last ``codexPaneFreshness`` seconds, and no turn is running by the pane or by the row's status. A
-    /// newer name for the row drops it; one that cannot be typed now waits, and the row says what for. It is given
-    /// up for the open chat after ``codexPaneTries`` pastes that could not be submitted, and, where the chat is not
-    /// known (a client of Codex's daemon), after ``codexDaemonWait``: another chat may be on screen by then.
+    /// newer name for the row drops it; one that cannot be typed now stays queued, the row says what for, and it is
+    /// tried again, less often after each paste that could not be submitted (``codexPaneRetry(after:)``).
     func deliverCodexPaneRename(_ id: AgentLane.ID, now: Date = Date()) {
         guard let want = codexPaneWants[id], !codexPaneGoing.contains(id), let session = sessions[id] else { return }
         guard LaneTitleSync.same(session.customTitle, want.name) else {
             codexPaneWants[id] = nil
             return
         }
-        if want.thread == nil, now.timeIntervalSince(want.since) > Self.codexDaemonWait {
-            codexPaneWants[id] = nil
-            session.showRenameNotice(CodexPaneRename.Wait.notTaken.unsavedNotice, for: nil, kind: .waiting)
-            return
-        }
+        if let retry = want.retryAt, now < retry { return }
         guard session.isAttached else {
             session.showRenameNotice(want.thread == nil ? "Rename queued: the open Codex chat gets the name once this row is open here"
                                      : "Codex chat renamed; the open chat shows the name once this row is open here", for: nil, kind: .waiting)
@@ -4411,6 +4408,10 @@ public final class AgentLaneStore: ObservableObject {
             switch outcome {
             case .sent:
                 self.codexPaneWants[id] = nil
+                if want.thread == nil {
+                    session.titleSync.typed()
+                    self.saveTitleSync(id)
+                }
                 self.codexPaneTypedAt = Date()
                 session.clearRenameNotice(kind: .waiting)
             case .waiting(let wait), .held(let wait):
@@ -4418,12 +4419,9 @@ public final class AgentLaneStore: ObservableObject {
                 session.showRenameNotice(saved ? wait.notice : wait.unsavedNotice, for: nil, kind: .waiting)
                 if case .held = outcome {
                     self.codexPaneTypedAt = Date()
-                    self.codexPaneWants[id]?.tries += 1
-                }
-                if !wait.canPass || (self.codexPaneWants[id]?.tries ?? 0) >= Self.codexPaneTries {
-                    self.codexPaneWants[id] = nil
-                    let given = CodexPaneRename.Wait.notTaken
-                    session.showRenameNotice(saved ? given.notice : given.unsavedNotice, for: nil, kind: .waiting)
+                    let tries = want.tries + 1
+                    self.codexPaneWants[id]?.tries = tries
+                    self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(Self.codexPaneRetry(after: tries))
                 }
                 if wait == .paneChanged { self.codexLookWanted = true }
             }
@@ -6707,9 +6705,9 @@ public final class AgentLaneStore: ObservableObject {
         var session: String
         var panePID: Int32
         var thread: String?
-        var since = Date()
-        /// How many times it was pasted and could not be submitted.
+        /// How many times it was pasted and could not be submitted, and when it may be pasted again.
         var tries = 0
+        var retryAt: Date?
     }
 
     /// A pane whose Codex is a client of Codex's daemon, as a look last saw it.
@@ -6740,8 +6738,9 @@ public final class AgentLaneStore: ObservableObject {
     /// The same for typing into a pane, which names whatever chat the pane shows: shorter, as looks go on every few
     /// seconds while a name waits.
     static let codexPaneFreshness: TimeInterval = 7
-    static let codexPaneTries = 3
-    static let codexDaemonWait: TimeInterval = 300
+    /// How long after its `tries`-th paste that could not be submitted a name is pasted again: 5 s, then twice as
+    /// long each time up to a minute, so a pane is not typed into at every sweep.
+    static func codexPaneRetry(after tries: Int) -> TimeInterval { min(60, 5 * pow(2, Double(min(max(tries, 1), 5) - 1))) }
     /// How long a name written to Codex is held once Codex shows it; see ``LaneTitleSync/typed(now:holding:)``.
     static let codexNameHold: TimeInterval = LaneTitleSync.defaultHold
     /// Renames being written to Codex now, by row.

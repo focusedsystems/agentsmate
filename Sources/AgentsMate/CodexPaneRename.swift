@@ -60,20 +60,19 @@ enum CodexPaneRename {
             case .typed: "Codex chat renamed; the open chat shows the name once the text typed there is sent or cleared"
             case .vimNormal: "Codex chat renamed; the open chat shows the name once its input is back in insert mode"
             case .synchronized: "Codex chat renamed; the open chat shows the name once its panes are no longer typed into together"
-            case .noBracketedPaste, .unreadable, .cannotType, .notTaken: "Codex chat renamed; the open chat shows the name once it is reopened"
+            case .unreadable: "Codex chat renamed; the open chat shows the name once its input box can be checked, trying again"
+            case .notTaken: "Codex chat renamed; the open chat shows the name once Codex takes the command, trying again"
+            case .noBracketedPaste, .cannotType: "Codex chat renamed; the open chat shows the name once it is reopened, as it can’t be typed there"
             case .paneChanged: "Codex chat renamed; the open chat shows the name once this row’s pane is found again"
             }
         }
 
         /// The same for a chat whose name is not saved anywhere until Codex takes the command (a client of its daemon).
         var unsavedNotice: String {
-            canPass && self != .noBracketedPaste
-                ? notice.replacingOccurrences(of: "Codex chat renamed; the open chat shows the name", with: "Rename queued: the open Codex chat gets the name")
-                : "Rename not given to the Codex chat: type /rename in it"
+            self == .cannotType || self == .noBracketedPaste
+                ? "Rename not given to the Codex chat: it can’t be typed for you, so type /rename in it"
+                : notice.replacingOccurrences(of: "Codex chat renamed; the open chat shows the name", with: "Rename queued: the open Codex chat gets the name")
         }
-
-        /// Whether trying again could help: the name is given up for the open chat when not.
-        var canPass: Bool { self != .cannotType && self != .notTaken }
     }
 
     enum Outcome: Equatable, Sendable {
@@ -367,7 +366,7 @@ enum CodexPaneRename {
             after = await look()
         }
         if stillThere(after) {
-            // Codex did not take it: Tab is never sent again; the command comes back out and the name is given up here.
+            // Codex did not take it: Tab is never sent again; the command comes back out and the name waits.
             await takeBack(command, from: after, pane: pane, panePID: panePID, tmux: tmux, run: run)
             return .held(.notTaken)
         }
@@ -376,7 +375,7 @@ enum CodexPaneRename {
 
     /// What is wrong with the pane after the paste, or nil when it holds exactly the command and nothing else
     /// changed: same pane, still idle, the box on the same single row, the cursor just after the command, and every
-    /// line above the box as it was (a popup or a new message would change them).
+    /// line above the box as it was (a popup or a new message would change them), but for Codex's own tip.
     static func mismatch(before: Screen, after: Screen?, panePID: Int32, row: Int, command: String) -> Wait? {
         guard let after else { return .unreadable }
         if let wait = readiness(after, panePID: panePID), wait != .typed { return wait }
@@ -384,8 +383,28 @@ enum CodexPaneRename {
         guard box.content == .text(command) else { return .typed }
         guard after.cursorX == 2 + command.count, after.cursorY == row else { return .unreadable }
         guard row >= 1, before.lines.count == after.lines.count,
-              Array(before.lines[..<(row - 1)]) == Array(after.lines[..<(row - 1)]) else { return .unreadable }
+              sameAbove(before.lines[..<(row - 1)], after.lines[..<(row - 1)]) else { return .unreadable }
         return nil
+    }
+
+    /// Whether the conversation above the box is the same. Codex shows a tip under some finished turns and hides it
+    /// while the box holds text, which moves the lines around it: the tip and blank lines do not count, and one of
+    /// the two may show more at its top.
+    static func sameAbove(_ before: ArraySlice<Line>, _ after: ArraySlice<Line>) -> Bool {
+        func said(_ lines: ArraySlice<Line>) -> [Line] {
+            var kept: [Line] = []
+            var inTip = false
+            for line in lines {
+                let text = line.string.trimmingCharacters(in: .whitespaces)
+                if text.isEmpty { inTip = false; continue }
+                if text.hasPrefix("└ Tip: ") { inTip = true }
+                if !inTip { kept.append(line) }
+            }
+            return kept
+        }
+        let a = said(before), b = said(after)
+        let shared = min(a.count, b.count)
+        return (shared > 0 || a.count == b.count) && abs(a.count - b.count) <= 3 && Array(a.suffix(shared)) == Array(b.suffix(shared))
     }
 
     /// Take the command back out of the box, only if the box holds exactly it and the cursor is just after it:
