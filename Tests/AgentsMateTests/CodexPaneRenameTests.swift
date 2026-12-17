@@ -24,11 +24,16 @@ final class FakeCodexPane: @unchecked Sendable {
     var inMode = false
     var dialog = false
     var turnRunning = false
-    /// How many Returns the box needs before it takes the command; 0 never takes it.
-    var returnsNeeded = 1
+    var synchronized = false
+    var width = 80
+    /// How many Tabs the box needs before it takes the command; 0 never takes it.
+    var tabsNeeded = 1
     var paneExists = true
-    /// Runs just before tmux decides the n-th guarded command (0: the paste, 1: the Return, 2: taking it back).
+    /// Runs just before tmux decides the n-th guarded command (0: the paste, 1: the Tab, 2: taking it back).
     var beforeGuard: [Int: (FakeCodexPane) -> Void] = [:]
+    /// How many looks at the screen pass before a paste is drawn.
+    var slowDraws = 0
+    private var undrawn = ""
     /// Runs just after the paste lands.
     var afterPaste: ((FakeCodexPane) -> Void)?
 
@@ -38,13 +43,15 @@ final class FakeCodexPane: @unchecked Sendable {
     var log: [[String]] { lock.withLock { state.log } }
     var keysToDialog: Int { lock.withLock { state.keysToDialog } }
     var pastes: Int { log.filter { $0.contains { $0.hasPrefix("paste-buffer") } }.count }
-    var returns: Int { log.filter { $0.contains { $0.contains("Enter") } }.count }
+    var submits: Int { log.filter { $0.contains { $0.hasSuffix("Tab ; display-message -p sent") } }.count }
+    /// Keys that could accept something in a dialog: none is ever sent.
+    var returns: Int { log.filter { $0.first != "set-buffer" && $0.contains { $0.contains("Enter") || $0.contains("C-m") } }.count }
 
     var cursorX: Int { dialog ? 79 : 2 + composer.count }
     var cursorY: Int { dialog ? 6 : 2 }
 
     func screen() -> String {
-        let head = "%3\t\(panePID)\t\(inMode ? 1 : 0)\t\(command)\t1\t\(cursorX)\t\(cursorY)\n"
+        let head = "%3\t\(panePID)\t\(inMode ? 1 : 0)\t\(command)\t1\t\(cursorX)\t\(cursorY)\t\(synchronized ? 1 : 0)\t\(width)\n"
         let rule = String(repeating: "─", count: 80)
         if dialog {
             return head + "  Would you like to run the following command?\n\n  $ touch file\n\n\u{1B}[1m›\u{1B}[0m 1. Yes, proceed (y)\n  2. No (esc)\n  Press enter to confirm\n"
@@ -62,7 +69,7 @@ final class FakeCodexPane: @unchecked Sendable {
             return Int(condition[range.upperBound...].prefix { $0.isNumber })
         }
         return value("pane_pid") == Int(panePID) && condition.contains("#{==:#{pane_current_command},codex}") && command == "codex"
-            && !inMode && !dialog && value("cursor_x") == cursorX && value("cursor_y") == cursorY
+            && condition.contains("#{==:#{pane_synchronized},0}") && !synchronized && !inMode && !dialog && value("cursor_x") == cursorX && value("cursor_y") == cursorY
     }
 
     private func keys(_ action: () -> Void) {
@@ -76,13 +83,13 @@ final class FakeCodexPane: @unchecked Sendable {
             let text = lock.withLock { state.buffers.removeValue(forKey: words[b + 1]) } ?? ""
             // A dialog drops a bracketed paste whole.
             guard !dialog else { return }
-            composer += text
+            if slowDraws > 0 { undrawn += text } else { composer += text }
             afterPaste?(self)
-        } else if words.contains("Enter") {
+        } else if words.contains("Tab") {
             keys {
-                guard composer.hasPrefix("/rename "), returnsNeeded > 0 else { return }
-                returnsNeeded -= 1
-                guard returnsNeeded == 0 else { return }
+                guard composer.hasPrefix("/rename "), tabsNeeded > 0 else { return }
+                tabsNeeded -= 1
+                guard tabsNeeded == 0 else { return }
                 lock.withLock {
                     state.name = String(state.composer.dropFirst(8))
                     state.renames += 1
@@ -97,9 +104,18 @@ final class FakeCodexPane: @unchecked Sendable {
     func run(_ arguments: [String]) -> String? {
         lock.withLock { state.log.append(arguments) }
         if arguments.contains("list-panes") { return paneExists ? "%3\t\(panePID)\n" : "" }
-        if arguments.contains("display-message"), !arguments.contains("if-shell") { return paneExists ? screen() : nil }
+        if arguments.contains("display-message"), !arguments.contains("if-shell") {
+            if !undrawn.isEmpty {
+                slowDraws -= 1
+                if slowDraws <= 0 { composer += undrawn; undrawn = "" }
+            }
+            return paneExists ? screen() : nil
+        }
         if arguments.first == "set-buffer", let i = arguments.firstIndex(of: "--") {
-            lock.withLock { state.buffers[arguments[2]] = arguments[i + 1] }
+            // tmux takes a `;` ending an argument as its separator, and `\\;` as a plain one.
+            var text = arguments[i + 1]
+            if text.hasSuffix("\\;") { text = text.dropLast(2) + ";" } else if text.hasSuffix(";") { text.removeLast() }
+            lock.withLock { state.buffers[arguments[2]] = text }
             return ""
         }
         if arguments.first == "if-shell", arguments.count == 7 {
@@ -126,7 +142,7 @@ final class CodexPaneRenameTests: XCTestCase {
     }
 
     private func deliver(_ pane: FakeCodexPane, _ name: String = "New Name", busy: Bool = false) async -> CodexPaneRename.Outcome {
-        await CodexPaneRename.deliver(name: name, session: "cx-one", panePID: 100, busy: busy, tmux: "tmux", run: pane.runner, pause: noPause)
+        await CodexPaneRename.deliver(name: name, session: "cx-one", panePID: 100, busy: { busy }, tmux: "tmux", run: pane.runner, pause: noPause)
     }
 
     func testCodexsPlaceholderReadsAsAnEmptyBoxAndARunningTurnWaits() throws {
@@ -164,16 +180,17 @@ final class CodexPaneRenameTests: XCTestCase {
         XCTAssertEqual(CodexPaneRename.Wait.busy.notice, "Codex chat renamed; the open chat shows the name when this turn ends")
     }
 
-    func testAnIdleEmptyBoxTakesTheCommandAsOnePasteAndOneReturn() async {
+    func testAnIdleEmptyBoxTakesTheCommandAsOnePasteAndOneTab() async {
         let pane = FakeCodexPane()
         let outcome = await deliver(pane)
         XCTAssertEqual(outcome, .sent)
         XCTAssertEqual(pane.name, "New Name")
         XCTAssertEqual(pane.renames, 1)
         XCTAssertEqual(pane.pastes, 1)
-        XCTAssertEqual(pane.returns, 1)
+        XCTAssertEqual(pane.submits, 1)
         XCTAssertTrue(pane.log.contains { $0.contains("if-shell") && $0.contains { $0.hasPrefix("paste-buffer -p") } }, "a bracketed paste, guarded")
-        XCTAssertTrue(pane.log.contains { $0.contains("if-shell") && $0.contains { $0.contains("Enter") } }, "the Return, guarded")
+        XCTAssertTrue(pane.log.contains { $0.contains("if-shell") && $0.contains { $0.contains(" Tab ") } }, "the Tab, guarded")
+        XCTAssertEqual(pane.returns, 0, "never a Return: that is the key that accepts an approval")
     }
 
     func testARunningTurnByThePaneOrByTheRowsStatusWaitsWithNothingTyped() async {
@@ -181,7 +198,7 @@ final class CodexPaneRenameTests: XCTestCase {
         working.turnRunning = true
         let a = await deliver(working)
         XCTAssertEqual(a, .waiting(.busy))
-        XCTAssertEqual(working.pastes + working.returns, 0)
+        XCTAssertEqual(working.pastes + working.submits, 0)
         let status = FakeCodexPane()
         let b = await deliver(status, busy: true)
         XCTAssertEqual(b, .waiting(.busy))
@@ -194,7 +211,7 @@ final class CodexPaneRenameTests: XCTestCase {
             setUp(pane)
             let outcome = await deliver(pane)
             XCTAssertNotEqual(outcome, .sent)
-            XCTAssertEqual(pane.pastes + pane.returns, 0)
+            XCTAssertEqual(pane.pastes + pane.submits, 0)
             XCTAssertEqual(pane.keysToDialog, 0)
         }
     }
@@ -205,19 +222,19 @@ final class CodexPaneRenameTests: XCTestCase {
         let outcome = await deliver(pane)
         XCTAssertNotEqual(outcome, .sent)
         XCTAssertEqual(pane.keysToDialog, 0)
-        XCTAssertEqual(pane.returns, 0)
+        XCTAssertEqual(pane.submits, 0)
         XCTAssertEqual(pane.renames, 0)
         pane.dialog = false
         XCTAssertEqual(pane.composer, "", "nothing left behind")
     }
 
-    func testAnApprovalAppearingBetweenThePasteAndTheReturnGetsNoKey() async {
-        // After the paste is read back as fine, the approval takes the screen just before the Return.
+    func testAnApprovalAppearingBetweenThePasteAndTheTabGetsNoKey() async {
+        // After the paste is read back as fine, the approval takes the screen just before the Tab.
         let pane = FakeCodexPane()
         pane.beforeGuard[1] = { $0.dialog = true }
         let outcome = await deliver(pane)
         XCTAssertNotEqual(outcome, .sent)
-        XCTAssertEqual(pane.keysToDialog, 0, "the Return is held by tmux itself")
+        XCTAssertEqual(pane.keysToDialog, 0, "the Tab is held by tmux itself")
         XCTAssertEqual(pane.renames, 0)
         // And one that appears right after the paste, before it is read back.
         let early = FakeCodexPane()
@@ -225,41 +242,106 @@ final class CodexPaneRenameTests: XCTestCase {
         let second = await deliver(early)
         XCTAssertNotEqual(second, .sent)
         XCTAssertEqual(early.keysToDialog, 0)
-        XCTAssertEqual(early.returns, 0)
+        XCTAssertEqual(early.submits, 0)
     }
 
-    func testATurnStartingInBetweenSendsNoReturn() async {
+    func testATurnStartingInBetweenIsNotSubmitted() async {
         let pane = FakeCodexPane()
         pane.afterPaste = { $0.turnRunning = true }
         let outcome = await deliver(pane)
-        XCTAssertEqual(outcome, .waiting(.busy))
-        XCTAssertEqual(pane.returns, 0)
-        XCTAssertEqual(pane.composer, "/rename New Name", "not touched while a turn runs")
+        XCTAssertEqual(outcome, .held(.busy))
+        XCTAssertEqual(pane.submits, 0)
+        XCTAssertEqual(pane.composer, "", "it held exactly the command, so it was taken back out")
     }
 
-    func testTextThePersonTypesInBetweenIsNeverTouchedAndNoReturnIsSent() async {
+    func testTextThePersonTypesInBetweenIsNeverTouchedAndNothingIsSubmitted() async {
         let pane = FakeCodexPane()
         pane.afterPaste = { $0.composer += "hello" }
         let outcome = await deliver(pane)
-        XCTAssertEqual(outcome, .waiting(.typed))
-        XCTAssertEqual(pane.returns, 0)
+        XCTAssertEqual(outcome, .held(.typed))
+        XCTAssertEqual(pane.submits, 0)
         XCTAssertEqual(pane.composer, "/rename New Namehello", "the box no longer holds only the command: left as it is")
         let later = FakeCodexPane()
         later.beforeGuard[1] = { $0.composer += "x" }
         let second = await deliver(later)
         XCTAssertNotEqual(second, .sent)
-        XCTAssertEqual(later.renames, 0, "the cursor moved, so tmux held the Return")
+        XCTAssertEqual(later.renames, 0, "the cursor moved, so tmux held the Tab")
         XCTAssertEqual(later.composer, "/rename New Namex")
     }
 
-    func testASwallowedReturnIsNeverRepeatedAndTheCommandComesBackOut() async {
+    func testASwallowedTabIsNeverRepeatedAndTheCommandComesBackOut() async {
         let pane = FakeCodexPane()
-        pane.returnsNeeded = 2
+        pane.tabsNeeded = 2
         let outcome = await deliver(pane)
-        XCTAssertNotEqual(outcome, .sent)
-        XCTAssertEqual(pane.returns, 1, "at most one Return")
+        XCTAssertEqual(outcome, .held(.notTaken))
+        XCTAssertEqual(pane.submits, 1, "at most one Tab")
         XCTAssertEqual(pane.renames, 0)
         XCTAssertEqual(pane.composer, "", "the box held exactly the command, so it was taken back out")
+    }
+
+    func testTheRowsStatusTurningBusyAfterThePasteHoldsTheSubmit() async {
+        let pane = FakeCodexPane()
+        let outcome = await CodexPaneRename.deliver(name: "New Name", session: "cx-one", panePID: 100, busy: { pane.pastes > 0 },
+                                                    tmux: "tmux", run: pane.runner, pause: noPause)
+        XCTAssertEqual(outcome, .held(.busy))
+        XCTAssertEqual(pane.submits, 0)
+        XCTAssertEqual(pane.composer, "")
+    }
+
+    func testACodexSlowToDrawThePasteIsWaitedForAndOneDrawnTooLateIsTakenBackNextTime() async {
+        let slow = FakeCodexPane()
+        slow.slowDraws = 6
+        let outcome = await deliver(slow)
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(slow.name, "New Name")
+        XCTAssertEqual(slow.pastes, 1)
+        let late = FakeCodexPane()
+        late.slowDraws = CodexPaneRename.drawLooks + 2
+        let first = await deliver(late)
+        guard case .held = first else { return XCTFail("\(first)") }
+        let second = await CodexPaneRename.deliver(name: "New Name", session: "cx-one", panePID: 100, pastedBefore: true,
+                                                   tmux: "tmux", run: late.runner, pause: noPause)
+        XCTAssertEqual(second, .waiting(.typed))
+        XCTAssertEqual(late.composer, "", "the late command is taken back out")
+        XCTAssertEqual(late.submits, 0)
+        let third = await deliver(late)
+        XCTAssertEqual(third, .sent)
+    }
+
+    func testPanesTypedIntoTogetherGetNothing() async {
+        let pane = FakeCodexPane()
+        pane.synchronized = true
+        let outcome = await deliver(pane)
+        XCTAssertEqual(outcome, .waiting(.synchronized))
+        XCTAssertEqual(pane.pastes + pane.submits, 0)
+        let later = FakeCodexPane()
+        later.beforeGuard[1] = { $0.synchronized = true }
+        let second = await deliver(later)
+        XCTAssertNotEqual(second, .sent)
+        XCTAssertEqual(later.renames, 0, "tmux itself held the key")
+    }
+
+    func testANameThatCannotBeReadBackExactlyIsNeverPasted() async {
+        for name in ["日本語 Work", "Ship it \u{1F680}", "e\u{301}tude", "Fix @src", "Use $skill", String(repeating: "long ", count: 20)] {
+            let pane = FakeCodexPane()
+            let outcome = await deliver(pane, name)
+            XCTAssertEqual(outcome, .waiting(.cannotType), name)
+            XCTAssertEqual(pane.pastes, 0, name)
+        }
+        XCTAssertFalse(CodexPaneRename.Wait.cannotType.canPass)
+        let accented = FakeCodexPane()
+        let outcome = await deliver(accented, "Café – Über; done;")
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(accented.name, "Café – Über; done;", "a closing semicolon is text, not tmux's separator")
+    }
+
+    func testEveryWordingOfCodexsInterruptHintIsATurnAndAColourIsNotDimText() throws {
+        for hint in ["esc twice to interrupt", "f12 to interrupt"] {
+            let text = CodexPaneScreens.working.replacingOccurrences(of: "esc to interrupt", with: hint)
+            let shown = try screen(text)
+            XCTAssertEqual(CodexPaneRename.readiness(shown, panePID: shown.panePID), .busy, hint)
+        }
+        XCTAssertEqual(CodexPaneRename.styled("\u{1B}[38;2;2;2;2mx\u{1B}[48;5;2my\u{1B}[2mz\u{1B}[22mw").dim, [false, false, true, false])
     }
 
     func testAPaneThatIsGoneOrHoldsAnotherProcessIsNotTypedInto() async {
@@ -378,11 +460,11 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Release Work", "written where Codex reads it, at once")
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
         XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.busy.notice)
-        XCTAssertEqual(pane.pastes + pane.returns, 0, "nothing is typed while a turn runs")
+        XCTAssertEqual(pane.pastes + pane.submits, 0, "nothing is typed while a turn runs")
         // The pane shows the turn over but the row's status still says running: still nothing.
         pane.turnRunning = false
         await pump(store) { false }
-        XCTAssertEqual(pane.pastes + pane.returns, 0)
+        XCTAssertEqual(pane.pastes + pane.submits, 0)
         try report(.waitingForInput)
         await pump(store) { pane.renames == 1 }
         XCTAssertEqual(pane.name, "Release Work", "shown by the Codex already open once its turn ended")
@@ -390,7 +472,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertNil(store.codexPaneWants["a"])
         await pump(store) { false }
         XCTAssertEqual(pane.renames, 1, "never twice")
-        XCTAssertEqual(pane.returns, 1)
+        XCTAssertEqual(pane.submits, 1)
     }
 
     func testAPaneWithTextTypedWaitsSaysWhyAndGoesOnceTheBoxIsEmpty() async throws {
@@ -437,7 +519,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         store.rename("a", to: "Both Ways")
         await pump(store) { pane.renames == 1 }
         XCTAssertEqual(pane.name, "Both Ways")
-        XCTAssertEqual(pane.returns, 1)
+        XCTAssertEqual(pane.submits, 1)
     }
 
     func testANewerNameReplacesOneStillWaitingToBeTyped() async throws {
@@ -454,6 +536,50 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         await pump(store) { pane.renames >= 1 }
         XCTAssertEqual(pane.name, "Second")
         XCTAssertEqual(pane.renames, 1)
+    }
+
+    func testACommandCodexDoesNotTakeIsGivenUpAndNeverTypedAtEverySweep() async throws {
+        try writeIndex([(own, "Old")])
+        box.snapshot = snapshot(holding: own)
+        pane.tabsNeeded = 0
+        let store = store()
+        await pump(store) { store.codexBindings["a"] != nil }
+        store.rename("a", to: "Not Taken")
+        await pump(store) { pane.submits == 1 && store.codexPaneWants["a"] == nil }
+        await pump(store) { false }
+        XCTAssertEqual(pane.submits, 1)
+        XCTAssertEqual(pane.pastes, 1)
+        XCTAssertEqual(pane.composer, "")
+        XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Not Taken", "the chat itself has the name")
+        XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.notTaken.notice)
+    }
+
+    func testPastesThatCannotBeSubmittedStopAfterAFewTries() async throws {
+        try writeIndex([(own, "Old")])
+        box.snapshot = snapshot(holding: own)
+        // A turn starts after every paste, and is over again by the next sweep.
+        pane.afterPaste = { $0.turnRunning = true }
+        pane.beforeGuard = Dictionary(uniqueKeysWithValues: (0..<20).map { ($0, { (p: FakeCodexPane) in p.turnRunning = false }) })
+        let store = store()
+        await pump(store) { store.codexBindings["a"] != nil }
+        store.rename("a", to: "Again")
+        await pump(store) { store.codexPaneWants["a"] == nil && pane.pastes > 0 }
+        await pump(store) { false }
+        XCTAssertEqual(pane.pastes, AgentLaneStore.codexPaneTries)
+        XCTAssertEqual(pane.submits, 0)
+        XCTAssertEqual(pane.composer, "")
+    }
+
+    func testANameWaitingTooLongForADaemonBackedChatIsGivenUp() async throws {
+        let store = store()
+        let session = try XCTUnwrap(store.sessions["a"])
+        store.rename("a", to: "Late")
+        store.codexPaneWants["a"] = .init(name: "Late", session: "cx-one", panePID: 100, thread: nil,
+                                          since: Date().addingTimeInterval(-AgentLaneStore.codexDaemonWait - 1))
+        store.deliverCodexPaneRename("a")
+        XCTAssertNil(store.codexPaneWants["a"], "another chat may be on screen by now")
+        XCTAssertEqual(session.renameNotice, "Rename not given to the Codex chat: type /rename in it")
+        XCTAssertEqual(pane.pastes, 0)
     }
 
     func testADaemonClientCodexIsRenamedInItsPaneAndNothingIsWrittenForAGuessedThread() async throws {

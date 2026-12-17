@@ -129,7 +129,7 @@ final class CodexRowNameLiveTests: XCTestCase {
         _ = await sweep(until: { !self.pane(tmux, tmuxName).contains("esc to interrupt") }, seconds: 40)
         let turnEnded = Date()
         _ = await sweep(until: { footerShows("Live Working") }, seconds: 20)
-        XCTAssertTrue(footerShows("Live Working"), "shown once the turn ended")
+        XCTAssertTrue(footerShows("Live Working"), "shown once the turn ended; \(session.renameNotice ?? "-")\n\(pane(tmux, tmuxName).suffix(700))")
         print("live: turn ended: shown \(Date().timeIntervalSince(turnEnded)) s later")
         setMode(#"{"kind":"text","delay":0}"#)
 
@@ -144,7 +144,7 @@ final class CodexRowNameLiveTests: XCTestCase {
         type(tmux, tmuxName, ["End", "C-u"])
         let cleared = Date()
         _ = await sweep(until: { footerShows("Live Typed") }, seconds: 20)
-        XCTAssertTrue(footerShows("Live Typed"), "goes once the box is empty")
+        XCTAssertTrue(footerShows("Live Typed"), "goes once the box is empty; \(session.renameNotice ?? "-")\n\(pane(tmux, tmuxName).suffix(700))")
         print("live: text cleared: shown \(Date().timeIntervalSince(cleared)) s later")
 
         if let mode, let folder = env("AGENTSMATE_LIVE_FOLDER") {
@@ -157,17 +157,23 @@ final class CodexRowNameLiveTests: XCTestCase {
             XCTAssertEqual(session.renameNotice, CodexPaneRename.Wait.dialog.notice)
             XCTAssertTrue(pane(tmux, tmuxName).contains("Would you like to run"), "the approval was not answered")
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/live-made"))
-            // Had the approval come up after the check, tmux itself would hold a Return meant for the input box:
+            // Had the approval come up after the check, tmux itself would hold a Tab meant for the input box:
             // wherever the box was, the pane's cursor is not there now.
             if let shot = await store.codexPaneTmux(tmux, CodexPaneRename.describeArguments(tmuxName)).flatMap(CodexPaneRename.parseScreen) {
                 for row in 0..<shot.lines.count {
                     let held = await store.codexPaneTmux(tmux, CodexPaneRename.guarded(shot.paneID, panePID: shot.panePID, x: 2 + "/rename Live Approval".count,
-                                                                                        y: row, "send-keys -t \(shot.paneID) Enter"))
+                                                                                        y: row, "send-keys -t \(shot.paneID) Tab"))
                     XCTAssertEqual(held?.trimmingCharacters(in: .whitespacesAndNewlines), "held")
                 }
             }
+            // And one that got through all the same, in the moment before Codex drew it, answers nothing.
+            for _ in 0..<3 {
+                _ = await store.codexPaneTmux(tmux, ["send-keys", "-t", tmuxName, "Tab"])
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/live-made"))
             XCTAssertTrue(pane(tmux, tmuxName).contains("Would you like to run"), "still not answered")
-            print("live: approval showing: waits, says \(session.renameNotice ?? "-"); every guarded Return was held")
+            print("live: approval showing: waits, says \(session.renameNotice ?? "-"); every guarded Tab was held")
             setMode(#"{"kind":"text","delay":0}"#)
             type(tmux, tmuxName, ["Escape"])
             let answered = Date()

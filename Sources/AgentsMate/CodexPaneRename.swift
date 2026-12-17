@@ -2,19 +2,24 @@ import Foundation
 import AgentsMateStatus
 
 /// Typing Codex's own `/rename <name>` into the tmux pane a Codex row's chat is open in, so the chat already on
-/// screen shows the name. It is the route of last resort: a name goes through Codex's daemon when one runs, which
-/// cannot answer anything on screen, and this is used only for a Codex that is not reached that way.
+/// screen shows the name. The name itself is written first where Codex reads it, through Codex's daemon when one runs,
+/// but neither way reaches a Codex that holds its chat itself, and a client of the daemon does not say which chat it
+/// shows; this is for those two.
 ///
-/// Nothing is typed unless the pane is the one the row was matched to, runs Codex in front, is not in copy mode,
-/// and Codex is idle (no turn running, by the pane and by the row's status) with its input box empty (its
-/// placeholder counts as empty): no text, no approval, question, menu or popup, not in vim's normal mode. Codex
-/// asks for approval only during a turn, so an idle Codex has nothing on screen a key could answer.
+/// Nothing is typed unless the pane is the one the row was matched to, runs Codex in front, is not in copy mode, is
+/// not typed into together with other panes, and Codex is idle (no turn running, by the pane and by the row's
+/// status) with its input box empty (its placeholder counts as empty): no text, no approval, question, menu or
+/// popup, not in vim's normal mode.
 ///
-/// The command goes in as one bracketed paste, which Codex takes whole into the input box or, when a dialog has
-/// the screen, drops whole. The paste and the one Return are each sent by tmux itself only if, at that instant, the
+/// An idle Codex can still put up an approval by itself, for a subagent, after the screen was read. So the command is
+/// submitted with Tab, not Return: in its input box Codex submits with either, while its approvals and forms are
+/// answered with Return, a letter or a digit and do nothing, or only move, on Tab. No key sent here accepts anything.
+///
+/// The command goes in as one bracketed paste, which Codex takes whole into the input box or, when an approval has
+/// the screen, drops whole. The paste and the one Tab are each sent by tmux itself only if, at that instant, the
 /// pane's cursor is where the input box puts it (`if-shell -F`, which tmux decides without reading anything new
-/// from the pane in between). Return is sent at most once, and only after the screen was read again and the box
-/// held exactly the command with nothing else changed. When anything is off, no Return is sent; the command is
+/// from the pane in between). Tab is sent at most once for a paste, and only after the screen was read again and the
+/// box held exactly the command with nothing else changed. When anything is off, it is not sent; the command is
 /// taken back out only if the box holds exactly it, and otherwise nothing is touched.
 enum CodexPaneRename {
     /// What the pane is waiting for before the name can be typed.
@@ -37,6 +42,13 @@ enum CodexPaneRename {
         case paneChanged
         /// The screen could not be read, or changed in a way that is not understood.
         case unreadable
+        /// tmux types into this pane and others together, so a key sent here would reach them too.
+        case synchronized
+        /// The name cannot be typed and checked: wider than the box, in double-width characters, or one Codex
+        /// answers with a popup (`@file`, `$skill`).
+        case cannotType
+        /// Codex did not take the command.
+        case notTaken
 
         /// What the row says while its open Codex has not shown the name.
         var notice: String {
@@ -47,15 +59,29 @@ enum CodexPaneRename {
             case .dialog: "Codex chat renamed; the open chat shows the name once the question there is answered"
             case .typed: "Codex chat renamed; the open chat shows the name once the text typed there is sent or cleared"
             case .vimNormal: "Codex chat renamed; the open chat shows the name once its input is back in insert mode"
-            case .noBracketedPaste, .unreadable: "Codex chat renamed; the open chat shows the name once it is reopened"
+            case .synchronized: "Codex chat renamed; the open chat shows the name once its panes are no longer typed into together"
+            case .noBracketedPaste, .unreadable, .cannotType, .notTaken: "Codex chat renamed; the open chat shows the name once it is reopened"
             case .paneChanged: "Codex chat renamed; the open chat shows the name once this row’s pane is found again"
             }
         }
+
+        /// The same for a chat whose name is not saved anywhere until Codex takes the command (a client of its daemon).
+        var unsavedNotice: String {
+            canPass && self != .noBracketedPaste
+                ? notice.replacingOccurrences(of: "Codex chat renamed; the open chat shows the name", with: "Rename queued: the open Codex chat gets the name")
+                : "Rename not given to the Codex chat: type /rename in it"
+        }
+
+        /// Whether trying again could help: the name is given up for the open chat when not.
+        var canPass: Bool { self != .cannotType && self != .notTaken }
     }
 
     enum Outcome: Equatable, Sendable {
         case sent
+        /// Nothing was typed.
         case waiting(Wait)
+        /// The command was pasted and not submitted.
+        case held(Wait)
     }
 
     /// One line of the screen: its text, and which characters are drawn dim.
@@ -74,6 +100,8 @@ enum CodexPaneRename {
         var bracketedPaste: Bool
         var cursorX: Int
         var cursorY: Int
+        var synchronized: Bool
+        var width: Int
         var lines: [Line]
     }
 
@@ -83,7 +111,7 @@ enum CodexPaneRename {
         case text(String)
     }
 
-    static let format = "#{pane_id}\t#{pane_pid}\t#{pane_in_mode}\t#{pane_current_command}\t#{bracket_paste_flag}\t#{cursor_x}\t#{cursor_y}"
+    static let format = "#{pane_id}\t#{pane_pid}\t#{pane_in_mode}\t#{pane_current_command}\t#{bracket_paste_flag}\t#{cursor_x}\t#{cursor_y}\t#{pane_synchronized}\t#{pane_width}"
 
     /// The tmux arguments that describe `target` and print its screen with its styles, in one call.
     static func describeArguments(_ target: String) -> [String] {
@@ -95,10 +123,11 @@ enum CodexPaneRename {
         var rows = output.components(separatedBy: "\n")
         guard !rows.isEmpty else { return nil }
         let head = rows.removeFirst().components(separatedBy: "\t")
-        guard head.count == 7, head[0].hasPrefix("%"), let pid = Int32(head[1]), let x = Int(head[5]), let y = Int(head[6]) else { return nil }
+        guard head.count == 9, head[0].hasPrefix("%"), let pid = Int32(head[1]), let x = Int(head[5]), let y = Int(head[6]),
+              let width = Int(head[8]) else { return nil }
         if rows.last == "" { rows.removeLast() }
         return Screen(paneID: head[0], panePID: pid, inMode: head[2] != "0", command: head[3], bracketedPaste: head[4] == "1",
-                      cursorX: x, cursorY: y, lines: rows.map(styled))
+                      cursorX: x, cursorY: y, synchronized: head[7] != "0", width: width, lines: rows.map(styled))
     }
 
     /// A captured line with its escape sequences read: SGR 2 starts dim text, 0 (or nothing) and 22 end it.
@@ -123,10 +152,14 @@ enum CodexPaneRename {
             let final = scalars.first
             scalars = scalars.dropFirst()
             guard final == "m" else { continue }
-            for code in params.split(separator: ";", omittingEmptySubsequences: false) {
+            var codes = params.split(separator: ";", omittingEmptySubsequences: false)[...]
+            while let code = codes.popFirst() {
                 switch code {
                 case "", "0", "22": dim = false
                 case "2": dim = true
+                case "38", "48", "58":
+                    // A colour's own numbers follow: `5;n` or `2;r;g;b`.
+                    codes = codes.dropFirst(codes.first == "2" ? 4 : codes.first == "5" ? 2 : 0)
                 default: break
                 }
             }
@@ -167,9 +200,10 @@ enum CodexPaneRename {
         return (rows, .text(words))
     }
 
-    /// Whether a turn is running, as Codex draws it: its status and footer offer "esc to interrupt".
+    /// Whether a turn is running, as Codex draws it: its status and footer offer "esc to interrupt",
+    /// "esc twice to interrupt", or another key when it is remapped.
     static func showsTurn(_ screen: Screen) -> Bool {
-        screen.lines.suffix(8).contains { $0.string.contains("esc to interrupt") }
+        screen.lines.suffix(8).contains { $0.string.contains("to interrupt") }
     }
 
     /// Whether the name can be typed into the pane now, or what it waits for. `panePID` is the pane's process
@@ -178,6 +212,7 @@ enum CodexPaneRename {
         guard let screen else { return .unreadable }
         guard screen.panePID == panePID else { return .paneChanged }
         if screen.inMode { return .copyMode }
+        if screen.synchronized { return .synchronized }
         guard (screen.command as NSString).lastPathComponent == "codex" else { return .otherProgram }
         guard screen.bracketedPaste else { return .noBracketedPaste }
         if showsTurn(screen) { return .busy }
@@ -231,7 +266,8 @@ enum CodexPaneRename {
         func both(_ a: String, _ b: String) -> String { "#{&&:\(a),\(b)}" }
         return [
             "#{==:#{pane_pid},\(panePID)}", "#{==:#{pane_current_command},codex}", "#{==:#{pane_in_mode},0}",
-            "#{==:#{bracket_paste_flag},1}", "#{==:#{cursor_flag},1}", "#{==:#{cursor_x},\(x)}", "#{==:#{cursor_y},\(y)}",
+            "#{==:#{bracket_paste_flag},1}", "#{==:#{pane_synchronized},0}",
+            "#{==:#{cursor_flag},1}", "#{==:#{cursor_x},\(x)}", "#{==:#{cursor_y},\(y)}",
         ].reduce("1") { both($0, $1) }
     }
 
@@ -247,49 +283,93 @@ enum CodexPaneRename {
         LaneRename.command(format: LaneRename.slashRename, name: name)
     }
 
-    /// Bring a name to the Codex open in the pane: type `/rename <name>` and Return, only as described above.
-    /// `busy` is what the row's own status says. `pause` waits between steps (for tests).
-    static func deliver(name: String, session: String, panePID: Int32, busy: Bool = false, tmux: String, run: Run,
+    /// Whether the command can be typed into a box `width` columns wide and read back exactly: one row, one column
+    /// for each character, and no word Codex opens a popup for.
+    static func canType(_ command: String, width: Int) -> Bool {
+        let narrow = command.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .enclosingMark, .spacingMark, .format, .control, .unassigned, .privateUse: return false
+            default: return scalar.value < 0x1100 || (0x2010...0x2027).contains(scalar.value)
+            }
+        }
+        let popup = command.split(separator: " ").contains { $0.hasPrefix("@") || $0.hasPrefix("$") }
+        return narrow && !popup && command.count == command.unicodeScalars.count && command.count + 4 <= width
+    }
+
+    /// A last argument as tmux must be given it: tmux takes a `;` ending an argument as its own separator.
+    static func lastArgument(_ text: String) -> String {
+        text.hasSuffix(";") ? text.dropLast() + "\\;" : text
+    }
+
+    /// How many more looks, 0.2 s apart, Codex gets to draw what was sent.
+    static let drawLooks = 15
+
+    /// Bring a name to the Codex open in the pane: type `/rename <name>` and submit it, only as described above.
+    /// `busy` is what the row's own status says, asked before the paste and again before it is submitted.
+    /// `pastedBefore` says an earlier try pasted this same command: one Codex drew only after that try ended is
+    /// taken back out here. `pause` waits between steps (for tests).
+    static func deliver(name: String, session: String, panePID: Int32, pastedBefore: Bool = false,
+                        busy: @Sendable () async -> Bool = { false }, tmux: String, run: Run,
                         pause: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) async -> Outcome {
         guard let command = renameCommand(name) else { return .sent }
-        if busy { return .waiting(.busy) }
+        if await busy() { return .waiting(.busy) }
         guard let pane = await paneID(session: session, panePID: panePID, tmux: tmux, run: run) else { return .waiting(.paneChanged) }
         func look() async -> Screen? { await run(tmux, describeArguments(pane)).flatMap(parseScreen) }
         let before = await look()
-        if let wait = readiness(before, panePID: panePID) { return .waiting(wait) }
+        if let wait = readiness(before, panePID: panePID) {
+            if pastedBefore, wait == .typed {
+                await takeBack(command, from: before, pane: pane, panePID: panePID, tmux: tmux, run: run)
+            }
+            return .waiting(wait)
+        }
         guard let before, let box = composer(in: before), box.rows.count == 1 else { return .waiting(.unreadable) }
+        guard canType(command, width: before.width) else { return .waiting(.cannotType) }
         let row = box.rows.lowerBound
         let end = 2 + command.count
 
         // The paste, only if the cursor still sits at the start of the empty box.
         let buffer = "agentsmate-rename-\(UUID().uuidString.prefix(8))"
-        guard await run(tmux, ["set-buffer", "-b", buffer, "--", command]) != nil else { return .waiting(.unreadable) }
+        guard await run(tmux, ["set-buffer", "-b", buffer, "--", lastArgument(command)]) != nil else { return .waiting(.unreadable) }
         let pasted = await run(tmux, guarded(pane, panePID: panePID, x: 2, y: row,
                                              "paste-buffer -p -d -b \(buffer) -t \(pane)"))
-        _ = await run(tmux, ["delete-buffer", "-b", buffer])
-        guard pasted?.contains("sent") == true else { return .waiting(readiness(await look(), panePID: panePID) ?? .unreadable) }
+        guard pasted?.contains("sent") == true else {
+            _ = await run(tmux, ["delete-buffer", "-b", buffer])
+            // No answer from tmux: the paste may have gone in all the same.
+            guard pasted != nil else { return .held(.unreadable) }
+            return .waiting(readiness(await look(), panePID: panePID) ?? .unreadable)
+        }
+        // Read again, once Codex has drawn the paste (a loaded Mac takes a while): still idle, the box in the same
+        // place holding exactly the command, nothing else changed.
         await pause(0.25)
-
-        // Read again: still idle, the box in the same place holding exactly the command, nothing else changed.
-        let typed = await look()
-        let wait = mismatch(before: before, after: typed, panePID: panePID, row: row, command: command)
+        var typed = await look()
+        for _ in 0..<drawLooks where readiness(typed, panePID: panePID) == nil {
+            await pause(0.2)
+            typed = await look()
+        }
+        var wait = mismatch(before: before, after: typed, panePID: panePID, row: row, command: command)
+        if wait == nil, await busy() { wait = .busy }
         if let wait {
             await takeBack(command, from: typed, pane: pane, panePID: panePID, tmux: tmux, run: run)
-            return .waiting(wait)
+            return .held(wait)
         }
-        // The one Return, only if the cursor is still just after the command.
-        let returned = await run(tmux, guarded(pane, panePID: panePID, x: end, y: row, "send-keys -t \(pane) Enter"))
-        guard returned?.contains("sent") == true else {
+        // The one Tab, only if the cursor is still just after the command.
+        let submitted = await run(tmux, guarded(pane, panePID: panePID, x: end, y: row, "send-keys -t \(pane) Tab"))
+        guard submitted?.contains("sent") == true else {
             let now = await look()
             await takeBack(command, from: now, pane: pane, panePID: panePID, tmux: tmux, run: run)
-            return .waiting(readiness(now, panePID: panePID) ?? .unreadable)
+            return .held(readiness(now, panePID: panePID) ?? .unreadable)
         }
-        await pause(0.4)
-        let after = await look()
-        if let after, let box = composer(in: after), box.content == .text(command) {
-            // The Return did not take: it is never sent again; the command comes back out and the name waits.
+        await pause(0.25)
+        func stillThere(_ screen: Screen?) -> Bool { screen.flatMap(composer(in:))?.content == .text(command) }
+        var after = await look()
+        for _ in 0..<drawLooks where stillThere(after) {
+            await pause(0.2)
+            after = await look()
+        }
+        if stillThere(after) {
+            // Codex did not take it: Tab is never sent again; the command comes back out and the name is given up here.
             await takeBack(command, from: after, pane: pane, panePID: panePID, tmux: tmux, run: run)
-            return .waiting(.unreadable)
+            return .held(.notTaken)
         }
         return .sent
     }
@@ -311,7 +391,7 @@ enum CodexPaneRename {
     /// Take the command back out of the box, only if the box holds exactly it and the cursor is just after it:
     /// one line-kill, sent by tmux only if the cursor is still there. Anything else is left as it is.
     static func takeBack(_ command: String, from screen: Screen?, pane: String, panePID: Int32, tmux: String, run: Run) async {
-        guard let screen, screen.panePID == panePID, !showsTurn(screen), let box = composer(in: screen), box.rows.count == 1,
+        guard let screen, screen.panePID == panePID, let box = composer(in: screen), box.rows.count == 1,
               box.content == .text(command), screen.cursorX == 2 + command.count, screen.cursorY == box.rows.lowerBound else { return }
         _ = await run(tmux, guarded(pane, panePID: panePID, x: 2 + command.count, y: box.rows.lowerBound, "send-keys -t \(pane) C-u"))
     }
