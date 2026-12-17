@@ -14,6 +14,8 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
     case changeIcon, rename, automaticName, pin
     case close, stop
     case copyBranch, copyPath, copySummary, copyLastPrompt, showInFinder, copySessionName
+    /// Keep the row in the column beside the tabs (``ChatBesideTabs``), or stop keeping it there.
+    case keepBesideTabs
 
     /// The name the menu shows, for a lane in this state.
     public func title(for state: LaneMenuState) -> String {
@@ -49,6 +51,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .copyLastPrompt: "Copy Last Prompt"
         case .showInFinder: "Show in Finder"
         case .copySessionName: "Copy Session Name"
+        case .keepBesideTabs: state.isKeptBesideTabs ? "Stop Keeping Beside Tabs" : "Keep Beside Tabs"
         }
     }
 
@@ -92,6 +95,10 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
             state.keepsRunningWhenDetached
                 ? "Take the row away and close its terminal here. The agent keeps running, and the row stays away until you open it again."
                 : "Take the row away. This lane's agent ends with its terminal."
+        case .keepBesideTabs:
+            state.isKeptBesideTabs
+                ? "Let the chat beside the tabs follow the row selected in Agents again"
+                : "Show this chat beside every tab, and keep it there whichever row is selected in Agents"
         case .stop:
             state.isDetached
                 ? "End the agent's process; this row goes with it"
@@ -162,6 +169,10 @@ public struct LaneMenuState: Equatable, Sendable {
     public var canMerge = false
     /// The lane has other live sessions than the one it shows.
     public var hasOtherSessions = false
+    /// The app shows a chat beside its tabs, so the row can be kept there.
+    public var offersBesideTabs = false
+    /// The row is the one kept beside the tabs.
+    public var isKeptBesideTabs = false
 
     public init() {}
 }
@@ -186,6 +197,7 @@ public enum LaneMenuPlan {
         if s.canResume { items.append(.command(.resumeHere)) }
         if s.canTakeOver { items.append(.command(.takeOverHere)) }
         if s.canBringSession { items.append(.command(.bringSessionHere)) }
+        if s.offersBesideTabs { items.append(.command(.keepBesideTabs)) }
         items.append(.divider)
 
         items.append(.command(.message))
@@ -283,6 +295,8 @@ extension AgentLaneStore {
         state.hasAppItems = hasAppItems
         state.canMerge = !(mergeTargets[lane.id] ?? []).isEmpty
         state.hasOtherSessions = !(siblingRows[lane.id] ?? []).isEmpty
+        state.offersBesideTabs = chatBesideTabs.isAdopted
+        state.isKeptBesideTabs = chatBesideTabs.isKept(lane.id)
         return state
     }
 
@@ -350,6 +364,8 @@ extension AgentLaneStore {
         case .showInFinder:
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.currentDirectory)])
         case .copySessionName: Self.copyToPasteboard(lane.sessionName ?? lane.title)
+        case .keepBesideTabs:
+            if chatBesideTabs.isKept(lane.id) { chatBesideTabs.stopKeeping(lane.id) } else { chatBesideTabs.keep(lane.id) }
         }
     }
 
