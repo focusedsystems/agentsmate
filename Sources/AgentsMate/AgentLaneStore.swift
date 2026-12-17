@@ -4390,6 +4390,7 @@ public final class AgentLaneStore: ObservableObject {
             return
         }
         codexPaneGoing.insert(id)
+        let typedBefore = codexPaneTypedAt
         codexPaneTypedAt = Date()
         let run = codexPaneTmux
         let pause = codexPanePause
@@ -4404,6 +4405,8 @@ public final class AgentLaneStore: ObservableObject {
                                                         tmux: tmux, run: run, pause: pause)
             guard let self else { return }
             self.codexPaneGoing.remove(id)
+            // Only looked at: a rename Codex records now is the person's.
+            if case .waiting = outcome { self.codexPaneTypedAt = typedBefore }
             guard self.codexPaneWants[id] == want, let session = self.sessions[id], session.runKey == runKey else { return }
             switch outcome {
             case .sent:
