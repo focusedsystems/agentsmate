@@ -301,6 +301,27 @@ enum CodexHolders {
         return found.filter { claims[$0.value] == 1 }
     }
 
+    /// The process of the pane of `session` that holds `thread` open (the nearest pane above its holder), or nil.
+    static func panePID(holding thread: String, session: String, in snapshot: CodexHostSnapshot) -> Int32? {
+        guard let pids = snapshot.holders[thread] ?? snapshot.holders[thread.lowercased()], pids.count == 1 else { return nil }
+        let chain = ancestry(of: pids[0], in: snapshot)
+        guard let pane = chain.lazy.compactMap({ pid in snapshot.panes.first { $0.pid == pid } }).first,
+              pane.session == session else { return nil }
+        return pane.pid
+    }
+
+    /// The one pane of `session` whose interactive Codex holds no thread itself: a client of Codex's daemon,
+    /// which holds the thread for it, so the pane cannot say which one it shows. Nil when there is not exactly one.
+    static func daemonClientPane(session: String, in snapshot: CodexHostSnapshot) -> Int32? {
+        let holding = Set(snapshot.holders.values.flatMap { $0 })
+        let panes = snapshot.panes.filter { $0.session == session }.filter { pane in
+            let below = [snapshot.processes[pane.pid]].compactMap { $0 } + descendants(of: pane.pid, in: snapshot)
+            let codex = below.filter { isInteractiveCodex($0.command) && appName(for: $0.command) == nil }
+            return !codex.isEmpty && codex.allSatisfy { !holding.contains($0.pid) }
+        }
+        return panes.count == 1 ? panes[0].pid : nil
+    }
+
     /// A session name compared only by its exact characters: not empty, no control characters, so
     /// nothing in a listing can run two names together or be read as another.
     static func isPlainSessionName(_ name: String) -> Bool {
