@@ -1,12 +1,12 @@
 {
-  "originHash" : "cde52cfdc3c8a864eef4559e3e8bd8f2b8d0e720c3bfad4151ca9e96b5008c06",
+  "originHash" : "b35b6b53ecc8af8a36bcaa6608ac046f6d74f318940da07f914907da21281cb9",
   "pins" : [
     {
       "identity" : "devmate",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/focusedsystems/devmate.git",
       "state" : {
-        "revision" : "3dd0456acdc2958d006667069c20d9efcbbee932"
+        "revision" : "3eb3780172f1eb19921f71f714dd231e469d18f0"
       }
     },
     {
