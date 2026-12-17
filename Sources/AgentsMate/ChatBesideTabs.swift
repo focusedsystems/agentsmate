@@ -90,16 +90,33 @@ public final class ChatBesideTabs: ObservableObject {
         return recent.first(where: exists)
     }
 
-    /// The width the column is drawn at: the saved width, never under
-    /// ``minimumWidth`` or over ``maximumWidth``, and narrowed so the tab keeps
-    /// ``tabMinimumWidth`` of `available`. A window too narrow for both still
-    /// gets a usable terminal.
     /// A window's minimum width with the column open or closed: the app's own minimum, plus the column's
     /// minimum and its divider while it shows.
     nonisolated static func windowMinimumWidth(base: CGFloat, shown: Bool) -> CGFloat {
         shown ? base + minimumWidth + 1 : base
     }
 
+    /// The terminal's floor beside a trailing column in Agents mode.
+    nonisolated public static let agentsTerminalMinimumWidth: CGFloat = 480
+    /// About 80 columns of the terminal's text: what the terminal keeps when the screen has room for it.
+    nonisolated public static let agentsTerminalComfortableWidth: CGFloat = 660
+
+    /// A window's minimum width in Agents mode with a trailing column (such as Changes) open: the sidebar at its
+    /// widest, the terminal and the column. The terminal keeps about 80 columns when the screen has room for that,
+    /// and never less than ``agentsTerminalMinimumWidth``.
+    nonisolated static func agentsWindowMinimumWidth(base: CGFloat, sidebar: CGFloat, column: CGFloat?,
+                                                     screen: CGFloat?) -> CGFloat {
+        guard let column else { return base }
+        let fixed = sidebar + column + 2
+        let comfortable = fixed + agentsTerminalComfortableWidth
+        let terminal = screen.map { comfortable <= $0 } ?? false ? agentsTerminalComfortableWidth : agentsTerminalMinimumWidth
+        return max(base, fixed + terminal)
+    }
+
+    /// The width the column is drawn at: the saved width, never under
+    /// ``minimumWidth`` or over ``maximumWidth``, and narrowed so the tab keeps
+    /// ``tabMinimumWidth`` of `available`. A window too narrow for both still
+    /// gets a usable terminal.
     nonisolated static func columnWidth(saved: CGFloat, available: CGFloat) -> CGFloat {
         let wanted = min(max(saved, minimumWidth), maximumWidth)
         guard available > 0 else { return wanted }

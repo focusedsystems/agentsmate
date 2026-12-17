@@ -380,4 +380,14 @@ final class ChatBesideTabsTests: XCTestCase {
         XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: false), 800)
         XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: true), 800 + ChatBesideTabs.minimumWidth + 1)
     }
+
+    func testAgentsModeKeepsTheTerminalUsableBesideATrailingColumn() {
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: nil, screen: 1800), 800)
+        // Room on the screen: about 80 columns.
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: 280, screen: 1800),
+                       380 + 280 + 2 + ChatBesideTabs.agentsTerminalComfortableWidth)
+        // A small screen: never under the floor.
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: 280, screen: 1200),
+                       380 + 280 + 2 + ChatBesideTabs.agentsTerminalMinimumWidth)
+    }
 }

@@ -410,28 +410,44 @@ extension ChatBesideTabs {
 /// leaves for the tab with the chat beside it, through `leaveAgents`; on a tab it shows or hides the column. The View
 /// menu's Show Chat Beside Tabs does the same once this toggle has appeared in the window.
 public extension View {
-    /// The window's minimum width, widened by the column's own minimum while the column is open, so a window at
-    /// its narrowest grows to fit the tab and the chat rather than squeezing the tab's page into a sliver. Put it
-    /// where the window's minimum is set today, on the root view, in place of `frame(minWidth:)`; a minimum set
-    /// lower down, inside a split view, does not reach the window. Pass `showsTabs: false` while Agents mode
-    /// fills the window, where the column is not drawn.
-    func agentChatBesideTabsMinimumWidth(_ store: AgentLaneStore, window: String = "main", base: CGFloat,
-                                         showsTabs: Bool = true) -> some View {
-        modifier(ChatBesideTabsMinimumWidth(store: store, chat: store.chatBesideTabs, windowKey: window, base: base,
-                                            showsTabs: showsTabs))
+    /// The window's minimum width, widened while a column beside the main content is open, so a window at its
+    /// narrowest grows to fit rather than squeezing a page or the terminal into a sliver. Put it where the
+    /// window's minimum is set today, on the root view, in place of `frame(minWidth:)`; a minimum set lower down,
+    /// inside a split view, does not reach the window.
+    ///
+    /// - Parameters:
+    ///   - base: the app's own minimum width.
+    ///   - showsTabs: false while Agents mode fills the window, where the chat column is not drawn.
+    ///   - sidebar: the sidebar's widest, for Agents mode.
+    ///   - agentsColumn: the minimum width of the trailing column open in Agents mode, such as Changes
+    ///     (`AgentChangesWidth.minimum`), or nil while none is open. The terminal then keeps about 80 columns when
+    ///     the screen has room, and never less than 480 points.
+    func agentWindowMinimumWidth(_ store: AgentLaneStore, window: String = "main", base: CGFloat,
+                                 showsTabs: Bool = true, sidebar: CGFloat = 0, agentsColumn: CGFloat? = nil) -> some View {
+        modifier(AgentWindowMinimumWidth(store: store, chat: store.chatBesideTabs, windowKey: window, base: base,
+                                         showsTabs: showsTabs, sidebar: sidebar, agentsColumn: agentsColumn))
     }
 }
 
-struct ChatBesideTabsMinimumWidth: ViewModifier {
+struct AgentWindowMinimumWidth: ViewModifier {
     @ObservedObject var store: AgentLaneStore
     @ObservedObject var chat: ChatBesideTabs
     let windowKey: String
     let base: CGFloat
     let showsTabs: Bool
+    let sidebar: CGFloat
+    let agentsColumn: CGFloat?
 
     func body(content: Content) -> some View {
-        let shown = showsTabs && chat.isShown(in: windowKey) && !store.dockVisible
-        content.frame(minWidth: ChatBesideTabs.windowMinimumWidth(base: base, shown: shown))
+        content.frame(minWidth: minimum)
+    }
+
+    private var minimum: CGFloat {
+        if showsTabs {
+            return ChatBesideTabs.windowMinimumWidth(base: base, shown: chat.isShown(in: windowKey) && !store.dockVisible)
+        }
+        return ChatBesideTabs.agentsWindowMinimumWidth(base: base, sidebar: sidebar, column: agentsColumn,
+                                                       screen: NSScreen.main?.visibleFrame.width)
     }
 }
 
