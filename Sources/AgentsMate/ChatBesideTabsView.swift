@@ -52,10 +52,8 @@ struct ChatBesideTabsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         HStack(spacing: 0) {
-            // With the column open the tab keeps its own minimum, so a narrow window grows to fit both rather
-            // than squeezing the tab's page into a sliver.
             content
-                .frame(minWidth: isShown ? ChatBesideTabs.tabMinimumWidth : nil, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             if isShown {
                 divider
                 ChatBesideTabsColumn(store: store, chat: chat, windowKey: windowKey, showAgents: showAgents)
@@ -411,6 +409,27 @@ extension ChatBesideTabs {
 /// Pass the same `window` key as to ``SwiftUI/View/agentChatBesideTabs(_:window:showAgents:)``. In Agents mode it
 /// leaves for the tab with the chat beside it, through `leaveAgents`; on a tab it shows or hides the column. The View
 /// menu's Show Chat Beside Tabs does the same once this toggle has appeared in the window.
+public extension View {
+    /// The window's minimum width, widened by the column's own minimum while the column is open, so a window at
+    /// its narrowest grows to fit the tab and the chat rather than squeezing the tab's page into a sliver. Put it
+    /// where the window's minimum is set today, on the root view, in place of `frame(minWidth:)`; a minimum set
+    /// lower down, inside a split view, does not reach the window.
+    func agentChatBesideTabsMinimumWidth(_ store: AgentLaneStore, window: String = "main", base: CGFloat) -> some View {
+        modifier(ChatBesideTabsMinimumWidth(store: store, chat: store.chatBesideTabs, windowKey: window, base: base))
+    }
+}
+
+struct ChatBesideTabsMinimumWidth: ViewModifier {
+    @ObservedObject var store: AgentLaneStore
+    @ObservedObject var chat: ChatBesideTabs
+    let windowKey: String
+    let base: CGFloat
+
+    func body(content: Content) -> some View {
+        content.frame(minWidth: ChatBesideTabs.windowMinimumWidth(base: base, shown: chat.isShown(in: windowKey) && !store.dockVisible))
+    }
+}
+
 public struct AgentChatBesideTabsToggle: View {
     @ObservedObject private var chat: ChatBesideTabs
     private let window: String

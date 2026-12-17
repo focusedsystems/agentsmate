@@ -94,6 +94,12 @@ public final class ChatBesideTabs: ObservableObject {
     /// ``minimumWidth`` or over ``maximumWidth``, and narrowed so the tab keeps
     /// ``tabMinimumWidth`` of `available`. A window too narrow for both still
     /// gets a usable terminal.
+    /// A window's minimum width with the column open or closed: the app's own minimum, plus the column's
+    /// minimum and its divider while it shows.
+    nonisolated static func windowMinimumWidth(base: CGFloat, shown: Bool) -> CGFloat {
+        shown ? base + minimumWidth + 1 : base
+    }
+
     nonisolated static func columnWidth(saved: CGFloat, available: CGFloat) -> CGFloat {
         let wanted = min(max(saved, minimumWidth), maximumWidth)
         guard available > 0 else { return wanted }

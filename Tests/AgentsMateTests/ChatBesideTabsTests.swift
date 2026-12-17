@@ -375,4 +375,9 @@ final class ChatBesideTabsTests: XCTestCase {
         XCTAssertTrue(view === session.view && view.superview === agents, "one view, moved: nothing is made again")
         store.detachAll()
     }
+
+    func testTheWindowMinimumMakesRoomForTheColumnOnlyWhileItShows() {
+        XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: false), 800)
+        XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: true), 800 + ChatBesideTabs.minimumWidth + 1)
+    }
 }
