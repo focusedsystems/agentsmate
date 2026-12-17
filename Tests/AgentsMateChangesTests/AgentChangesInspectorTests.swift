@@ -27,12 +27,10 @@ final class AgentChangesInspectorTests: XCTestCase {
         XCTAssertNil(AgentChangesColumn.checkout(for: context(.remote("laptop"), folder: "relative"), connectionOptions: []))
     }
 
-    func testTheFirstWidthLeavesTheTerminalRoom() {
-        XCTAssertEqual(AgentChangesWidth.ideal(stored: nil, windowWidth: 1200), 480)
-        XCTAssertEqual(AgentChangesWidth.ideal(stored: 533, windowWidth: 1600), 533)
-        XCTAssertEqual(AgentChangesWidth.ideal(stored: 100, windowWidth: 1200), 480, "a width under the minimum is ignored")
-        XCTAssertEqual(AgentChangesWidth.ideal(stored: 900, windowWidth: 1000), 580, "a saved width gives way in a smaller window")
-        XCTAssertEqual(AgentChangesWidth.ideal(stored: nil, windowWidth: 600), AgentChangesWidth.minimum)
+    func testTheColumnLeavesTheListAndATerminal() {
+        XCTAssertEqual(AgentChangesWidth.reserved(listWidth: 360, screen: 1440), 1021, "80 columns where the screen has room")
+        XCTAssertEqual(AgentChangesWidth.reserved(listWidth: 360, screen: 1200), 841, "else 480 points")
+        XCTAssertEqual(AgentChangesWidth.minimum, 320)
     }
 
     func testPullRequestAddressTakesOnlyGitHubPullRequests() {
