@@ -47,7 +47,7 @@ final class RemoteStatusTests: XCTestCase {
         let store = try laptop()
         XCTAssertEqual(store.remoteStatusHost(for: store.lanes[0]), "hub-mac")
         store.receivedStatus(listing([record(.running, event: "PreToolUse")]), from: "hub-mac")
-        store.open("one")
+        store.openAction("one")
         let session = try XCTUnwrap(store.sessions["one"])
         XCTAssertTrue(session.isStarted, "a terminal is open here")
         XCTAssertEqual(session.status, .running)

@@ -8,11 +8,36 @@ extension AgentLaneStore {
     /// agent before the message goes on the clipboard instead.
     public static let messageAttachTimeout: Duration = .seconds(20)
 
-    /// Attach a lane's session here without showing it: the selection,
-    /// the keyboard and the visit history stay where they are.
-    public func attachInBackground(_ id: AgentLane.ID) {
+    /// Attach a lane's running session here without showing it: the selection,
+    /// the keyboard and the visit history stay where they are. With `.resume`
+    /// a lane that is not running is started.
+    public func attachInBackground(_ id: AgentLane.ID, intent: LaneOpenIntent = .select) {
         guard let session = sessions[id], !session.isAttached else { return }
-        start(session)
+        start(session, intent: intent)
+    }
+
+    /// Attach a lane for a message the person sent it, continuing a stopped Claude session by the same exact id, as
+    /// ``openAction(_:focus:)`` does, without showing the lane.
+    func resumeInBackground(_ id: AgentLane.ID) async {
+        guard let session = sessions[id], !session.isAttached, !deferAttach(session) else { return }
+        guard canResumeBackground(id), let backend = claudeBackend(for: session), let short = claudeRowID(session) else {
+            return attachInBackground(id, intent: .resume)
+        }
+        let claude = claudeCommand(for: session), cached = backend.liveness(of: short), fetch = claudeListForTests
+        let plan = await Task.detached {
+            let data = fetch.map { $0(claude) } ?? ClaudeSessionEnd.fetch(claude: claude)
+            return Self.openPlan(verdict: ClaudeSessionEnd.judge(data, id: short), cached: cached)
+        }.value
+        guard sessions[id] === session, !session.isAttached, claudeRowID(session) == short else { return }
+        guard plan == .resume else { return attachInBackground(id, intent: .resume) }
+        selectionAwaiting.remove(id)
+        session.resumeOnStart = false
+        session.attachOnlyLaunch = backend.resumeLaunch(for: session.lane, shortID: short, shell: AgentLaneSession.loginShell,
+                                                        stoppingBackground: false)
+        session.permitsGuardedStart = true
+        session.start(configuration: configuration, font: font)
+        session.permitsGuardedStart = false
+        if session.isAttached, session.endedSession != nil { setEndedSession(nil, on: session) }
     }
 
     /// Type `text` into a lane's agent and press Return, from anywhere. A
@@ -23,7 +48,7 @@ extension AgentLaneStore {
     public func message(_ text: String, to id: AgentLane.ID,
                         timeout: Duration = AgentLaneStore.messageAttachTimeout) async -> SendResult {
         guard let session = sessions[id], !session.isAttached else { return send(text, to: id, submit: true) }
-        attachInBackground(id)
+        await resumeInBackground(id)
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         var readySince: ContinuousClock.Instant?

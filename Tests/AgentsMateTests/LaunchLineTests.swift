@@ -90,7 +90,9 @@ final class WillStartTests: XCTestCase {
             lane.environment = ["APP_BRIEF": "/b"]
             return lane
         }
-        store.open("a", focus: false)
+        store.open("a", focus: false, origin: .person)
+        XCTAssertEqual(seen, [], "selecting a lane prepares and starts nothing")
+        store.open("a", focus: false, origin: .person, intent: .resume)
         XCTAssertEqual(seen, ["a"])
         XCTAssertEqual(store.sessions["a"]?.backend.id, "other")
         XCTAssertEqual(store.lanes[0].environment["APP_BRIEF"], "/b")

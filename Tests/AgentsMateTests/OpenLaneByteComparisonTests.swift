@@ -78,7 +78,7 @@ final class OpenLaneByteComparisonTests: XCTestCase {
             let workspace = LaneWorkspace(name: "W", lanes: [LaneWorkspace.Lane(title: "A", directory: "/tmp", backendID: "shell", id: "a")])
             s.open(workspace: workspace, origin: origin)
             XCTAssertEqual(s.lanes.map(\.id), ["a"])
-            XCTAssertFalse(s.sessions["a"]?.isAttached ?? true, "its lanes wait until shown, so nothing is recorded by the open itself")
+            XCTAssertEqual(s.sessions["a"]?.isAttached, origin == .person, "only the person's open starts the lane it shows")
             s.detachAll()
         }
     }

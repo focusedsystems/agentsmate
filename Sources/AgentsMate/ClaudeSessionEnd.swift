@@ -58,6 +58,23 @@ public enum ClaudeAttachGuard {
         return head + "exec " + claude + " attach " + id
     }
 
+    /// Shell text that goes before an attach nobody asked to start anything: `claude attach` opens a stopped session again,
+    /// so the line asks the agent's own list, in the same shell and immediately before, and ends without attaching unless
+    /// that list shows this exact id with a worker, working or blocked (what ``ClaudeSessionEnd/judge(_:id:)`` calls
+    /// running). It goes before the guard, whose loop ends any child named `agents`. A host with no `perl` to read the list
+    /// attaches nothing. What is left is the moment between the answer and the attach.
+    public static func runningCheck(claude: String, id: String) -> String {
+        claude + " agents --json 2>/dev/null | /usr/bin/perl -MJSON::PP -e " + ShellQuote.quote(checkProgram) + " " + id
+            + " || { printf '%s\\n' 'This session is not running, so nothing was started.'; exit \(notRunningStatus); }; "
+    }
+
+    /// How that line exits when it attached nothing.
+    static let notRunningStatus: Int32 = 75
+
+    static let checkProgram = "local $/; my $l = eval { decode_json(<STDIN>) }; exit 1 unless ref $l eq \"ARRAY\"; "
+        + "my @m = grep { ref $_ eq \"HASH\" && ($_->{id} // \"\") eq $ARGV[0] } @$l; "
+        + "exit(@m == 1 && ($m[0]{pid} || ($m[0]{state} // \"\") =~ /^(working|blocked)$/) ? 0 : 1);"
+
     /// A line for another host's shell, guarded there unless the caller says so, which is a backend's `keepsToOwnSession`
     /// set to false.
     public static func line(claude: String, id: String, guarded: Bool = true) -> String {

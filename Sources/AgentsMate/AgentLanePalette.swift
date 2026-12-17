@@ -66,7 +66,7 @@ struct AgentLanePalette: View {
 
     private func show(_ id: AgentLane.ID) {
         store.paletteVisible = false
-        store.openAction(id)
+        store.open(id, origin: .person)   // Go to Lane shows the row; it never starts a stopped session
     }
 }
 

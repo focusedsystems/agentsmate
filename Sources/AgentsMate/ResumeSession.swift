@@ -202,16 +202,11 @@ extension AgentLaneStore {
             lane.agentSessionID = id
         }
         lane.host = host
-        var launch: TerminalLaunch?
-        if let host {
-            launch = HostSessions.launch(.claude(id: id, host: host), lane: lane, shell: AgentLaneSession.loginShell,
-                                         config: configuration.hostSessions ?? HostSessionsConfiguration())
-            guard launch != nil else { return nil }
-        }
+        // It is said to run, so it is attached, by a line that looks again first and never starts it.
+        guard let launch = claudeAttach(id: id, host: host, lane: lane, claude: backend.claude) else { return nil }
         layout.move(lane.id, to: section)
-        guard let session = add(lane, focus: true, open: false, after: anchor, origin: origin) else { return nil }
-        session.attachOnlyLaunch = launch
-        open(lane.id, origin: origin)
+        guard add(lane, focus: true, open: false, after: anchor, origin: origin) != nil else { return nil }
+        showAttaching(lane.id, with: launch, focus: true, origin: origin)
         return lane.id
     }
 
@@ -252,7 +247,7 @@ extension AgentLaneStore {
         layout.move(lane.id, to: section)
         guard let session = add(lane, focus: true, open: false, after: origin, origin: .person) else { return nil }
         session.attachOnlyLaunch = launch
-        open(lane.id, origin: .person)
+        open(lane.id, origin: .person, intent: .resume)
         return lane.id
     }
 }

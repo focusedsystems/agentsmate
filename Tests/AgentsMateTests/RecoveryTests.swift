@@ -14,6 +14,9 @@ private struct FakeDiscoveringBackend: LaneBackend {
     func statusMatch(for lane: AgentLane) -> LaneStatusMatch { .directory(lane.path, agent: nil) }
     var canStop: Bool { true }
     func discoverSessions() async -> [DiscoveredSession] { found }
+    func attachLaunch(for lane: AgentLane, sessionName: String, shell: String) -> TerminalLaunch? {
+        found.contains { $0.name == sessionName } ? launch(for: lane, shell: shell) : nil
+    }
 }
 
 /// A row backend that knows its session's id from a file, the way a lane
@@ -404,7 +407,7 @@ final class DetachedStoreTests: XCTestCase {
 
         // The row attaches, and its wrapper records the session it picked up.
         try "7724e818\n".write(to: idFile, atomically: true, encoding: .utf8)
-        store.open("marble", focus: false)
+        store.open("marble", focus: false, origin: .system, intent: .resume)
         XCTAssertTrue(store.detachedIDs.isEmpty, "gone as the row attaches, not at the next sweep")
         store.sweepForDetachedSessions()
         try await Task.sleep(for: .milliseconds(200))
@@ -616,7 +619,7 @@ final class RestoreSnapshotTests: XCTestCase {
 final class SharedNameSessionTests: XCTestCase {
     private let json = #"""
     [{"id":"1dcc92c7","sessionId":"1dcc92c7-aaaa","name":"same","cwd":"/tmp/repo","kind":"background","state":"working"},
-     {"id":"7893df00","sessionId":"7893df00-bbbb","name":"same","cwd":"/tmp/repo","kind":"background","state":"done"},
+     {"id":"7893df00","sessionId":"7893df00-bbbb","name":"same","cwd":"/tmp/repo","kind":"background","state":"done","pid":4242},
      {"id":"ede373a7","sessionId":"ede373a7-cccc","name":"same","cwd":"/tmp/repo/wt","kind":"background","state":"blocked"},
      {"id":"0badf00d","sessionId":"0badf00d-dddd","name":"single","cwd":"/tmp/other","kind":"background","state":"done"}]
     """#

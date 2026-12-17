@@ -66,7 +66,9 @@ final class ClaudeAttachWatcher: @unchecked Sendable {
 
     /// Whether a command line is the sessions screen: the word `agents` among its first four words.
     static func isSessionsScreen(_ arguments: [String]) -> Bool {
-        words(arguments).contains("agents")
+        let words = words(arguments)
+        // `claude agents --json` prints the list and exits: what an attach line asks before it attaches, not the screen.
+        return words.contains("agents") && !words.contains("--json")
     }
 
     /// The session id a command line attaches, when it is `claude attach <id>`: the word `attach` among the first four

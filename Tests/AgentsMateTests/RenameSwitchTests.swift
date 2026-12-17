@@ -134,11 +134,11 @@ final class SwitchSiteTests: XCTestCase {
         store.add(plain, focus: false, open: false, origin: .system)
         let session = try queued(store)
         store.willStartLane = { lane in var lane = lane; lane.sessionName = "cx-first"; return lane }
-        store.open("a", focus: false, origin: .system)
+        store.open("a", focus: false, origin: .system, intent: .resume)
         XCTAssertEqual(session.titleSync.pending, "Mine", "a name it did not have is not a switch")
         store.detachAll()
         store.willStartLane = { lane in var lane = lane; lane.sessionName = "cx-second"; return lane }
-        store.open("a", focus: false, origin: .system)
+        store.open("a", focus: false, origin: .system, intent: .resume)
         XCTAssertNil(session.titleSync.pending, "another session than the row had")
     }
 

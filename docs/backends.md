@@ -187,11 +187,13 @@ A Claude row is identified by the exact session id its own terminal attached, re
 (`claude attach <id>`), whichever backend started it: a tmux wrapper row, a `ClaudeBackgroundLaneBackend` row, a bound row or a
 found row. Nothing is matched by name or folder.
 
-- **Open** (click on the button, menu, double-click, Return, Reattach, the palette) asks the agent itself, once, with
+- **Select** (a click, the arrow keys, a jump shortcut, Go to Lane, a card on Home, the lanes coming back on screen, a restore,
+  the other Mac's selection, a found session folding in) shows the row. See the section below.
+- **Resume** (the pane's button, Open and Reattach in the menus, double-click, Return, a message sent to the row) asks the agent itself, once, with
   `claude agents --json --all`. A session with a worker is attached. A stopped one, or one that is `done` with no worker, is
   continued as a background session with `claude --bg --resume <conversation id>`, and the pane attaches the id that printed.
   The row records that id, so it follows its session to a new id. If the list cannot be read, the shared list decides; if
-  neither can, the session is attached. Selecting a row, and anything automatic, never wakes a stopped session.
+  neither can, the session is attached.
 - **`/exit`, the left arrow or the session ending** ends the sessions screen Claude Code would show: the app watches the pane's
   process and every descendant, and ends a process that becomes `claude agents`. The row closes, and a fixed row the app lists
   is put away as an unattached row, with no error bar. The session keeps running and is hidden so it does not come back.
@@ -200,6 +202,27 @@ found row. Nothing is matched by name or folder.
 - **Stop Agent** ends the exact session by its id.
 - **Status** follows the agent's own list: a hook's record older than the list, for a session the list no longer shows, reads
   as ended, so a stopped session is never shown running.
+
+## Selecting a row never starts anything
+
+This holds for every backend: Claude background rows, wrapper rows, Codex rows, plain commands, an app's fixed rows, found
+rows and rows on another Mac.
+
+- `AgentLaneStore.open(_:focus:origin:intent:)` takes a `LaneOpenIntent`. The default, `.select`, attaches a row only when that
+  exact session is known to be running, with a launch that only attaches. A session that is stopped, was never started or is
+  not known yet is not started. `.resume` starts it, and only a command of the person's passes it. `attachInBackground` and
+  `openSelected` select; `reattach` resumes for the person and selects for anything else; `add` and `openNewLane` start the lane
+  for the person and only show it for the app, unless they are given an intent.
+- "Known to be running" is `runAnswer(for:)`: the tmux name a presence source lists, the session the row's Mac lists, the exact
+  id the row owns, or that id in the agent's shared list. Sharing the row's folder is not enough. A backend that does not keep
+  running when detached has nothing to attach, so its rows wait for the button.
+- A row shown before its session was known, or while it was stopped, attaches by itself when that session is seen running. A
+  row the person detached does not.
+- `claude attach <id>` opens a stopped session again, so every attach nobody asked to start anything asks
+  `claude agents --json` in the same shell first (`ClaudeAttachGuard.runningCheck`) and ends without attaching when the id is
+  not running there. `tmux attach-session` on an exact name cannot start one.
+- An unattached row's pane shows the end of its conversation, read off the main thread, what is known about the session, and one
+  button: Resume, or Start Session when there has never been one.
 
 ## Room for more
 

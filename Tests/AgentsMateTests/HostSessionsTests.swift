@@ -186,7 +186,7 @@ final class HostSessionsTargetTests: XCTestCase {
         XCTAssertTrue(line.contains("attach"), line)
         XCTAssertTrue(line.contains("7724e818"), line)
         XCTAssertFalse(line.contains("--bg"), "no fallback that starts a session")
-        XCTAssertFalse(line.contains("||"), "no fallback at all")
+        XCTAssertTrue(line.contains("exit 75"), "a session that is not running ends the line, with no fallback")
         let local = try XCTUnwrap(HostSessions.launch(.tmux(name: "repo", host: nil), lane: lane, shell: "/bin/zsh", config: config))
         XCTAssertEqual(local.arguments.last, "exec 'tmux' attach-session -t '=repo'")
         XCTAssertNil(HostSessions.launch(.tmux(name: "repo", host: "-bad"), lane: lane, shell: "/bin/zsh", config: config))

@@ -111,7 +111,7 @@ extension AgentLaneStore {
                                                       directory: lane.path, route: .local(.claudeBackground))
             session.permitsGuardedStart = true
             session.detach()
-            open(session.id, origin: .person)
+            open(session.id, origin: .person, intent: .resume)
             session.permitsGuardedStart = false
             if session.isAttached { setEndedSession(nil, on: session) } else { setEndedSession(.unconfirmed, on: session) }
         case .ended:

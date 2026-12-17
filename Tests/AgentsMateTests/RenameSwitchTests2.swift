@@ -31,7 +31,7 @@ final class AgentSwitchSendsNothingTests: XCTestCase {
         case .switchBackend: store.switchBackend("r", to: "b")
         case .prepare:
             store.willStartLane = { lane in var lane = lane; lane.backendID = "b"; return lane }
-            store.open("r", focus: false, origin: .system)
+            store.open("r", focus: false, origin: .system, intent: .resume)
         }
     }
 

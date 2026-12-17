@@ -139,6 +139,7 @@ extension AgentLaneStore {
     // MARK: The terminal ended
 
     func endedSessionTerminalEnded(_ session: AgentLaneSession) {
+        if putBackIfNotRunning(session) { return }
         if closeAfterLeavingClaude(session) { return }
         // A connection the network cut is not an ending: the row waits for its host and reattaches by itself.
         if beginNetworkReattach(session) { return }
@@ -296,7 +297,7 @@ extension AgentLaneStore {
     private func startEnded(_ session: AgentLaneSession, bound: AttachedTmuxSession?) {
         session.permitsGuardedStart = true
         session.detach()
-        open(session.id, origin: .person)
+        open(session.id, origin: .person, intent: .resume)
         session.permitsGuardedStart = false
         guard session.isAttached else { return }
         // The terminal is back: from here it is an ordinary one again, in the session it is known to be in.
