@@ -25,8 +25,6 @@ public final class ChatBesideTabs: ObservableObject {
     nonisolated public static let minimumWidth: CGFloat = 360
     /// The width the column opens at the first time.
     nonisolated public static let defaultWidth: CGFloat = 440
-    /// The widest the column is dragged to.
-    nonisolated public static let maximumWidth: CGFloat = 900
     /// The room the tab keeps beside the column, however wide it is dragged.
     nonisolated public static let tabMinimumWidth: CGFloat = 420
     /// The bar over the column's terminal: a title and a status line.
@@ -114,14 +112,14 @@ public final class ChatBesideTabs: ObservableObject {
     }
 
     /// The width the column is drawn at: the saved width, never under
-    /// ``minimumWidth`` or over ``maximumWidth``, and narrowed so the tab keeps
-    /// ``tabMinimumWidth`` of `available`. A window too narrow for both still
+    /// ``minimumWidth``, and narrowed so the tab keeps ``tabMinimumWidth`` of
+    /// `available`. There is no fixed cap, so a large display gives a wide chat. A window too narrow for both still
     /// gets a usable terminal.
     /// `tabMinimum` is the app's own minimum for the tab, from ``SwiftUI/View/agentWindowMinimumWidth(_:window:base:showsTabs:sidebar:agentsColumn:)``:
     /// the column leaves the tab at least that, so at the window's minimum the column is at its own minimum and
     /// the tab gets all of its width.
     nonisolated static func columnWidth(saved: CGFloat, available: CGFloat, tabMinimum: CGFloat = 0) -> CGFloat {
-        let wanted = min(max(saved, minimumWidth), maximumWidth)
+        let wanted = max(saved, minimumWidth)
         guard available > 0 else { return wanted }
         let tabRoom = max(tabMinimumWidth, tabMinimum)
         return max(minimumWidth, min(wanted, available - tabRoom - 1))
@@ -191,9 +189,17 @@ public final class ChatBesideTabs: ObservableObject {
 
     public func setWidth(_ width: CGFloat, in key: String = "main") {
         var state = state(key)
-        state.width = min(max(width, Self.minimumWidth), Self.maximumWidth)
+        state.width = max(width, Self.minimumWidth)
         windows[key] = state
         defaults.set(Double(state.width), forKey: prefix + key + ".width")
+    }
+
+    /// Back to ``defaultWidth``, with no width saved.
+    func resetWidth(in key: String = "main") {
+        var state = state(key)
+        state.width = Self.defaultWidth
+        windows[key] = state
+        defaults.removeObject(forKey: prefix + key + ".width")
     }
 
     // MARK: Keeping a chat

@@ -28,8 +28,10 @@ final class AgentChangesInspectorTests: XCTestCase {
     }
 
     func testTheColumnLeavesTheListAndATerminal() {
-        XCTAssertEqual(AgentChangesWidth.reserved(listWidth: 360, screen: 1440), 1021, "80 columns where the screen has room")
-        XCTAssertEqual(AgentChangesWidth.reserved(listWidth: 360, screen: 1200), 841, "else 480 points")
+        let reserved = AgentChangesWidth.reserved(listWidth: 360)
+        XCTAssertEqual(reserved, 841)
+        XCTAssertEqual(TrailingColumnWidth.defaultWidth(container: 1400, minimum: AgentChangesWidth.minimum, reserved: reserved), 558,
+                       "wide enough to read a diff in a 1400 point window")
         XCTAssertEqual(AgentChangesWidth.minimum, 320)
     }
 
