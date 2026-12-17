@@ -35,10 +35,12 @@ extension LaneRunAnswer {
 }
 
 extension LaneStatus {
-    /// Whether attaching this session joins one that runs. Claude's list keeps a finished session whose worker has been
-    /// retired, and attaching that one starts a worker again.
+    /// Whether attaching this session joins one that runs. Claude's list keeps a finished session, and one that was waiting
+    /// for an answer, after its worker has been retired, and attaching either starts a worker again. One still waiting on a
+    /// permission prompt has its worker and runs.
     var isAttachable: Bool {
-        state != .ended && !(event == ClaudeAgentsList.event && state == .done && workerRunning == false)
+        state != .ended && !(event == ClaudeAgentsList.event && [.done, .permissionRequested, .waitingForInput].contains(state)
+            && workerRunning == false)
     }
 }
 
