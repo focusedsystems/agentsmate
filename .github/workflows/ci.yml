@@ -24,7 +24,7 @@ jobs:
     env:
       # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
       AGENTSMATE_REQUIRE_TMUX: "1"
-      TMUX_VERSION: "3.8"
+      # TMUX_VERSION is set by the tmux step below, once the installed version is checked against the app's list.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,16 +38,13 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Make tmux available, at the version the app is validated against
+      - name: Make tmux available, at a version the app is validated against
         run: |
           set -euo pipefail
-          # The app attaches automatically only with a tmux it has been validated against. The version comes from the app's own list,
-          # so the workflow cannot drift from it; the script stops the job if that list is not exactly one version.
-          validated="$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/validated_tmux_version.py Sources/AgentsMate/OpenSync/AttachOnly.swift)"
-          if [ "$validated" != "$TMUX_VERSION" ]; then
-            echo "::error::This workflow installs tmux $TMUX_VERSION but the app is validated against $validated; change them together."
-            exit 1
-          fi
+          # The app attaches automatically only with a tmux it has been validated against. The versions come from the app's own list,
+          # so the workflow cannot drift from it; the script stops the job if that list is broken.
+          validated="$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/validated_tmux_version.py Sources/AgentsMate/OpenSync/AttachOnly.swift | tr '\n' ' ')"
+          echo "tmux versions the app is validated against: $validated"
           # The tests and the product look for tmux at these paths, in this order, and use the first that exists
           # (TmuxBinary.candidates). Read the order from the source and install nowhere else.
           candidates="$(sed -n 's/.*candidates = \[\(.*\)\].*/\1/p' Sources/AgentsMate/OpenSync/AttachOnly.swift | tr -d '" ' | tr ',' ' ')"
@@ -67,10 +64,15 @@ jobs:
           echo "tmux version: $version"
           echo "tmux file sha256: $hash"
           echo "package: $(brew list --versions tmux 2>/dev/null || echo 'not from brew')"
-          if [ "$version" != "tmux $TMUX_VERSION" ]; then
-            echo "::error::Expected tmux $TMUX_VERSION and found '$version' at $existing. The job stops when the version changes. To move to another version, update it in AttachOnly.testedTmuxVersions and in TMUX_VERSION in this workflow, after testing the app with that version."
-            exit 1
-          fi
+          case "$version" in
+            "tmux "*) installed="${version#tmux }" ;;
+            *) echo "::error::tmux -V at $existing answered '$version'"; exit 1 ;;
+          esac
+          # Fails unless the installed version is one the app lists. To move to another version, test the app with it, then add it
+          # to AttachOnly.testedTmuxVersions.
+          PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/validated_tmux_version.py Sources/AgentsMate/OpenSync/AttachOnly.swift "$installed"
+          # The tests check that the tmux they run is exactly this version (RunnerFactsTests).
+          echo "TMUX_VERSION=$installed" >> "$GITHUB_ENV"
 
       - name: Build
         run: |

@@ -15,10 +15,26 @@ final class AttachOnlyTmuxTests: XCTestCase {
     }
 
     private var socket = ""
+    /// The client: the binary the attach line and every attaching client run.
     private var tmux = ""
+    /// The binary that starts the private server and asks it questions. The same as `tmux` unless
+    /// `AGENTSMATE_TEST_TMUX_SERVER` names another, to try a client against an older or newer server, as right after an
+    /// upgrade while the old server keeps running.
+    private var server = ""
     private var children: [Process] = []
 
     override func setUpWithError() throws {
+        // A tmux to validate before it is installed: `AGENTSMATE_TEST_TMUX` names the client binary (and the server's,
+        // unless `AGENTSMATE_TEST_TMUX_SERVER` names another). Neither is set in CI, which tests the installed one.
+        let environment = ProcessInfo.processInfo.environment
+        if let client = environment["AGENTSMATE_TEST_TMUX"], !client.isEmpty {
+            guard FileManager.default.isExecutableFile(atPath: client) else { throw TmuxRequiredButMissing() }
+            tmux = client
+            server = environment["AGENTSMATE_TEST_TMUX_SERVER"].flatMap { $0.isEmpty ? nil : $0 } ?? client
+            guard FileManager.default.isExecutableFile(atPath: server) else { throw TmuxRequiredButMissing() }
+            socket = "agentsmate-test-\(getpid())-\(UInt32.random(in: 0..<1_000_000))"
+            return
+        }
         guard let found = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].first(where: FileManager.default.isExecutableFile) else {
             // CI sets this, so a runner without tmux fails here instead of skipping the tests that show an automatic attach
             // never touches the wrong session. A local run without tmux still skips.
@@ -26,6 +42,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
             throw XCTSkip("tmux is not installed")
         }
         tmux = found
+        server = found
         socket = "agentsmate-test-\(getpid())-\(UInt32.random(in: 0..<1_000_000))"
     }
 
@@ -37,7 +54,7 @@ final class AttachOnlyTmuxTests: XCTestCase {
     @discardableResult
     private func run(_ args: [String]) -> (status: Int32, out: String) {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: tmux)
+        p.executableURL = URL(fileURLWithPath: server)
         p.arguments = ["-u", "-f", "/dev/null", "-L", socket] + args
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = pipe

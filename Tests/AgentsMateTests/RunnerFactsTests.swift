@@ -119,6 +119,7 @@ final class RunnerFactsTests: XCTestCase {
         if required {
             if let expected = environment["TMUX_VERSION"], !expected.isEmpty {
                 XCTAssertEqual(version, "tmux \(expected)", "the installed tmux is not the version the app is validated against")
+                XCTAssertTrue(AttachOnly.testedTmuxVersions.contains(expected), "tmux \(expected) is not one the app is validated against")
             } else { XCTFail("TMUX_VERSION is not set, so the version cannot be checked") }
             XCTAssertEqual(processTERM, appTERM, "the test process must carry the TERM the app gives its terminals")
             XCTAssertTrue(ptyLine.hasSuffix("TERM=\(appTERM)"), "inside the client's pty: \(ptyLine)")

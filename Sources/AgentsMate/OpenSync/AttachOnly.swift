@@ -75,8 +75,10 @@ public enum AttachOnly {
     public static let provenKinds: Set<String> = ["tmux"]
     /// The tmux versions the attach line was tested on (every condition in it
     /// made the whole test fail, and the failure status reached the caller). Another
-    /// version is not connected automatically.
-    public static let testedTmuxVersions: [String] = ["3.8"]
+    /// version is not connected automatically. The version checked is the
+    /// server's: 3.8a was also tested as a client of a 3.8 server, which is
+    /// what runs after an upgrade until the old server ends.
+    public static let testedTmuxVersions: [String] = ["3.8", "3.8a"]
 
     static func isSafeVersion(_ v: String) -> Bool {
         !v.isEmpty && v.utf8.count <= 16 && v.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2E }
@@ -229,7 +231,7 @@ public enum AttachOnly {
     /// window. Such a client never sizes the window, even once the person selects the row: with `window-size latest` the
     /// window stays at whatever the other client made it (often about 100 by 30) and tmux draws that in a corner of a
     /// much larger pane until something else resizes it. `refresh-client -f '!ignore-size'` on that one client makes it
-    /// count at once. Measured on tmux 3.8: the window goes from the other client's size to this client's size.
+    /// count at once. Measured on tmux 3.8 and 3.8a: the window goes from the other client's size to this client's size.
     ///
     /// It only ever clears the flag, and only on the client whose terminal the attach wrote down and that still has the
     /// flag, so a terminal number that was reused by another client is left alone.
