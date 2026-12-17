@@ -13,6 +13,8 @@ let package = Package(
         .library(name: "AgentsMateUpdates", targets: ["AgentsMateUpdates"]),
         // A headless `claude -p` stream-json conversation, for chat surfaces.
         .library(name: "AgentsMateChat", targets: ["AgentsMateChat"]),
+        // The Changes column beside the terminal: the lane's branch, its files and diffs, on this Mac or another.
+        .library(name: "AgentsMateChanges", targets: ["AgentsMateChanges"]),
         // The hook and notify writer that feeds lane status.
         .executable(name: "agentsmate-status", targets: ["agentsmate-status"]),
         // The dashboard app: every agent on every Mac, across apps. build-app.sh bundles it.
@@ -22,7 +24,7 @@ let package = Package(
         // 1.12 added Metal shaders, which the Command Line Tools cannot compile.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.2"..<"1.12.0"),
         // The Development and Projects views AgentsMate.app shows over every app's repos.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "c34af83b47ac57e9236fd4cf61ca327d8b3f30f8"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "3dd0456acdc2958d006667069c20d9efcbbee932"),
     ],
     targets: [
         .target(name: "AgentsMateStatus"),
@@ -48,6 +50,15 @@ let package = Package(
                 .product(name: "DevMateUI", package: "devmate"),
             ]
         ),
+        .target(
+            name: "AgentsMateChanges",
+            dependencies: [
+                "AgentsMate",
+                .product(name: "DevMateGit", package: "devmate"),
+                .product(name: "DevMateGitHub", package: "devmate"),
+                .product(name: "DevMateUI", package: "devmate"),
+            ]
+        ),
         .executableTarget(name: "AgentsMateApp", dependencies: ["AgentsMate", "AgentsMateDevelopment", "AgentsMateStatus"],
                           exclude: ["Resources"]),
         .testTarget(name: "AgentsMateStatusTests", dependencies: ["AgentsMateStatus"]),
@@ -57,6 +68,9 @@ let package = Package(
         .testTarget(name: "AgentsMateDevelopmentTests",
                     dependencies: ["AgentsMateDevelopment", "AgentsMateStatus", .product(name: "DevMateCore", package: "devmate")]),
         .testTarget(name: "AgentsMateChatTests", dependencies: ["AgentsMateChat"]),
+        .testTarget(name: "AgentsMateChangesTests",
+                    dependencies: ["AgentsMateChanges", "AgentsMate", .product(name: "DevMateGit", package: "devmate"),
+                                   .product(name: "DevMateUI", package: "devmate")]),
     ],
     swiftLanguageModes: [.v6]
 )

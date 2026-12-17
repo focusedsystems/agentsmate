@@ -5,7 +5,8 @@ import AgentsMateStatus
 public enum LaneInspectorHost: Equatable, Sendable {
     /// On this Mac, so its folder can be read here.
     case thisMac
-    /// On another Mac, whose folders this Mac cannot read.
+    /// On another machine in the hosts registry, by its name there, which is
+    /// also the ssh alias that reaches it. Its folders are not this Mac's.
     case remote(String)
     /// Not confirmed to be this Mac.
     case unknown
@@ -21,6 +22,8 @@ public struct LaneInspectorContext: Equatable, Sendable {
     /// terminal's shell is in, else the lane's own. Nil when none is known.
     public var folder: String?
     public var host: LaneInspectorHost
+    /// The registry's platform for a remote host, such as `mac` or `windows`.
+    public var hostPlatform: String?
     public var branch: String?
     public var pullRequest: LaneRowMetadata.PullRequest?
     /// When the agent last ended a turn or stopped to ask. Changes only then,
@@ -33,16 +36,22 @@ public struct LaneInspectorContext: Equatable, Sendable {
 /// confirmed, gets a plain notice instead of the content.
 public struct AgentLaneInspectorHost<Content: View>: View {
     @ObservedObject var store: AgentLaneStore
+    let allowsRemote: Bool
     let content: (LaneInspectorContext) -> Content
 
-    public init(store: AgentLaneStore, @ViewBuilder content: @escaping (LaneInspectorContext) -> Content) {
+    /// - Parameter allowsRemote: give the content lanes on another Mac in the
+    ///   hosts registry too, for content that reads them there (over ssh) and
+    ///   never from this Mac's disk. Off, those lanes get a notice.
+    public init(store: AgentLaneStore, allowsRemote: Bool = false,
+                @ViewBuilder content: @escaping (LaneInspectorContext) -> Content) {
         self.store = store
+        self.allowsRemote = allowsRemote
         self.content = content
     }
 
     public var body: some View {
         if let session = store.selected {
-            LaneInspectorBody(store: store, session: session, content: content)
+            LaneInspectorBody(store: store, session: session, allowsRemote: allowsRemote, content: content)
         } else {
             ContentUnavailableView("No Lane in Front", systemImage: "terminal",
                                    description: Text("Choose a lane to see its changes."))
@@ -53,6 +62,7 @@ public struct AgentLaneInspectorHost<Content: View>: View {
 private struct LaneInspectorBody<Content: View>: View {
     let store: AgentLaneStore
     @ObservedObject var session: AgentLaneSession
+    let allowsRemote: Bool
     let content: (LaneInspectorContext) -> Content
     @State private var lastTurnEnd: Date?
 
@@ -62,15 +72,24 @@ private struct LaneInspectorBody<Content: View>: View {
             switch context.host {
             case .thisMac:
                 content(context)
+            case .remote where allowsRemote && !Self.isWindows(context.hostPlatform):
+                content(context)
+            case .remote(let name) where allowsRemote:
+                ContentUnavailableView("Changes Not Available", systemImage: "pc",
+                                       description: Text("\(context.title) runs on \(name), which runs Windows. Its changes are not read from there yet."))
             case .remote(let name):
                 ContentUnavailableView("Not Available for This Host", systemImage: "network",
                                        description: Text("\(context.title) runs on \(name). Its folders can only be read there."))
             case .unknown:
                 ContentUnavailableView("Not Available for This Host", systemImage: "network",
-                                       description: Text("It is not confirmed that \(context.title) runs on this Mac."))
+                                       description: Text("It is not yet known which Mac \(context.title) runs on, so its folder is not read."))
             }
         }
         .onChange(of: Self.turnEnd(of: session), initial: true) { _, end in if let end { lastTurnEnd = end } }
+    }
+
+    static func isWindows(_ platform: String?) -> Bool {
+        platform?.lowercased().hasPrefix("win") ?? false
     }
 
     static func turnEnd(of session: AgentLaneSession) -> Date? {
@@ -81,17 +100,52 @@ private struct LaneInspectorBody<Content: View>: View {
 
 extension AgentLaneStore {
     func inspectorContext(for session: AgentLaneSession, turnEndedAt: Date?) -> LaneInspectorContext {
-        let host: LaneInspectorHost
-        switch runPlace(of: session.lane) {
-        case .thisMac: host = .thisMac
-        case .host(let name): host = .remote(name)
-        case .unknown: host = .unknown
-        }
+        let registry = inspectorRegistry
+        let host = inspectorHost(for: session, registry: registry)
+        var platform: String?
+        if case .remote(let name) = host { platform = registry?.hosts.first { $0.name == name }?.platform }
         let reported = session.record?.directory.flatMap { $0.isEmpty ? nil : $0 }
         let folder = reported ?? (session.isStarted ? session.currentDirectory : session.lane.path)
         return LaneInspectorContext(
             laneID: session.id, title: session.title, folder: folder.isEmpty ? nil : folder, host: host,
-            branch: session.rowMetadata.branch, pullRequest: session.rowMetadata.pullRequest, turnEndedAt: turnEndedAt)
+            hostPlatform: platform, branch: session.rowMetadata.branch, pullRequest: session.rowMetadata.pullRequest, turnEndedAt: turnEndedAt)
+    }
+}
+
+extension AgentLaneStore {
+    var inspectorRegistry: AgentHosts? { agentHosts ?? listingHosts ?? AgentHosts.loadCached() }
+
+    /// Where an inspector should read the lane from. A remote host is only
+    /// ever a name the hosts registry lists, which is the ssh alias every Mac
+    /// uses for it; any other name, or a place that cannot be confirmed, is
+    /// unknown, and an unknown place is never read as this Mac.
+    func inspectorHost(for session: AgentLaneSession, registry: AgentHosts?) -> LaneInspectorHost {
+        func remote(_ name: String) -> LaneInspectorHost {
+            guard AgentHosts.isValidName(name), registry?.hosts.contains(where: { $0.name == name }) == true else { return .unknown }
+            return .remote(name)
+        }
+        func place(_ name: String) -> LaneInspectorHost { isThisMac(name) ? .thisMac : remote(name) }
+        // A row found running on the hub is the hub's, whatever the lane says.
+        if hubFoundRowIDs.contains(session.id) {
+            guard let host = hubFoundHost(of: session.id) else { return .unknown }
+            return place(host)
+        }
+        switch runPlace(of: session.lane) {
+        case .host(let name):
+            return place(name)
+        case .thisMac:
+            // A Claude background lane the hub started reaches a client with no host. The listing knows it runs
+            // on the hub; reading this Mac's copy of the same path would show another checkout.
+            if backends[session.lane.backendID] is ClaudeBackgroundLaneBackend, session.lane.host == nil,
+               let host = sessionHost(for: session.lane), !isThisMac(host) {
+                return remote(host)
+            }
+            return .thisMac
+        case .unknown:
+            // What the hosts' listings say, once they have answered.
+            if let host = sessionHost(for: session.lane) { return place(host) }
+            return .unknown
+        }
     }
 }
 
