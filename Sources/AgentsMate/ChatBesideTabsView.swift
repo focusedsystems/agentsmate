@@ -413,9 +413,12 @@ public extension View {
     /// The window's minimum width, widened by the column's own minimum while the column is open, so a window at
     /// its narrowest grows to fit the tab and the chat rather than squeezing the tab's page into a sliver. Put it
     /// where the window's minimum is set today, on the root view, in place of `frame(minWidth:)`; a minimum set
-    /// lower down, inside a split view, does not reach the window.
-    func agentChatBesideTabsMinimumWidth(_ store: AgentLaneStore, window: String = "main", base: CGFloat) -> some View {
-        modifier(ChatBesideTabsMinimumWidth(store: store, chat: store.chatBesideTabs, windowKey: window, base: base))
+    /// lower down, inside a split view, does not reach the window. Pass `showsTabs: false` while Agents mode
+    /// fills the window, where the column is not drawn.
+    func agentChatBesideTabsMinimumWidth(_ store: AgentLaneStore, window: String = "main", base: CGFloat,
+                                         showsTabs: Bool = true) -> some View {
+        modifier(ChatBesideTabsMinimumWidth(store: store, chat: store.chatBesideTabs, windowKey: window, base: base,
+                                            showsTabs: showsTabs))
     }
 }
 
@@ -424,9 +427,11 @@ struct ChatBesideTabsMinimumWidth: ViewModifier {
     @ObservedObject var chat: ChatBesideTabs
     let windowKey: String
     let base: CGFloat
+    let showsTabs: Bool
 
     func body(content: Content) -> some View {
-        content.frame(minWidth: ChatBesideTabs.windowMinimumWidth(base: base, shown: chat.isShown(in: windowKey) && !store.dockVisible))
+        let shown = showsTabs && chat.isShown(in: windowKey) && !store.dockVisible
+        content.frame(minWidth: ChatBesideTabs.windowMinimumWidth(base: base, shown: shown))
     }
 }
 
