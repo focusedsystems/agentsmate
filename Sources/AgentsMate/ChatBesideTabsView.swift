@@ -57,42 +57,50 @@ struct ChatBesideTabsModifier: ViewModifier {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if isShown {
-                divider
+                Divider()
+                    .frame(width: 1)
                 ChatBesideTabsColumn(store: store, chat: chat, windowKey: windowKey, showAgents: showAgents)
                     .frame(width: width)
                     .transition(.move(edge: .trailing))
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+        .overlay(alignment: .trailing) {
+            if isShown {
+                handle
+                    .frame(width: TrailingColumnWidth.handleWidth)
+                    .frame(maxHeight: .infinity)
+                    .offset(x: -(width + 0.5) + TrailingColumnWidth.handleWidth / 2)
+            }
+        }
         .background(WindowProbe { chat.adopt(window: windowKey, window: $0) })
     }
 
-    /// The system separator, the same line as under the column's header, with a wider grab area.
-    private var divider: some View {
-        Divider()
-            .frame(width: 1)
-            .contentShape(Rectangle().inset(by: -3))
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        let start = dragStart ?? width
-                        dragStart = start
-                        liveWidth = start - value.translation.width
-                    }
-                    .onEnded { _ in
-                        chat.setWidth(width, in: windowKey)
-                        liveWidth = nil
-                        dragStart = nil
-                    }
-            )
+    /// The same divider as ``SwiftUI/View/trailingColumn(isPresented:minimum:reserved:label:windowWidth:appKey:column:)``
+    /// has, so the chat and Changes columns drag alike. Only the end of a drag is saved.
+    private var handle: some View {
+        let current = width
+        return ColumnResizeHandle(
+            changed: { delta in
+                let start = dragStart ?? current
+                dragStart = start
+                liveWidth = start + delta
+            },
+            ended: {
+                if liveWidth != nil { chat.setWidth(width, in: windowKey) }
+                liveWidth = nil
+                dragStart = nil
+            },
+            reset: { chat.resetWidth(in: windowKey) })
             .accessibilityElement()
             .accessibilityLabel("Chat column divider")
-            .accessibilityValue("\(Int(width)) points wide")
+            .accessibilityValue("\(Int(current)) points wide")
             .accessibilityAdjustableAction { direction in
                 let step: CGFloat = direction == .increment ? 40 : -40
-                chat.setWidth(width + step, in: windowKey)
+                chat.setWidth(ChatBesideTabs.columnWidth(saved: current + step, available: available, tabMinimum: tabMinimum),
+                              in: windowKey)
             }
+            .help("Drag to resize. Double-click for the default width.")
     }
 }
 

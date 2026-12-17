@@ -45,9 +45,9 @@ public struct AgentChangesOptions {
 /// a usable terminal (``terminalMinimum``) beside it.
 public enum AgentChangesWidth {
     public static let minimum: CGFloat = 320
-    /// The narrowest the terminal is left, and about 80 columns where the screen has room for them.
+    /// The narrowest the terminal is left, by default and by a drag. The window minimum `agentWindowMinimumWidth`
+    /// sets can leave more; how the rest is shared is the person's choice.
     public static let terminalMinimum: CGFloat = 480
-    public static let terminalComfortable: CGFloat = 660
     /// The per-window key apps need not touch: the slot keeps it.
     static let windowKey = "agentsmate.changes.columnWidth"
     /// The app's last dragged width, which a new window starts from. Widths
@@ -55,13 +55,9 @@ public enum AgentChangesWidth {
     static let appKey = "agentsmate.changes.lastColumnWidth"
 
     /// What the column leaves the rest of the window: the lane list at its
-    /// width, the divider and the terminal, at 80 columns when the screen has
-    /// room for those beside the column's minimum, else at 480 points. This
-    /// matches the window minimum `agentWindowMinimumWidth` sets.
-    public static func reserved(listWidth: CGFloat, screen: CGFloat? = NSScreen.main?.visibleFrame.width) -> CGFloat {
-        let roomy = listWidth + 1 + terminalComfortable + 1 + minimum
-        let terminal = (screen ?? 0) >= roomy ? terminalComfortable : terminalMinimum
-        return listWidth + 1 + terminal
+    /// width, the divider and the terminal's minimum.
+    public static func reserved(listWidth: CGFloat) -> CGFloat {
+        listWidth + 1 + terminalMinimum
     }
 }
 

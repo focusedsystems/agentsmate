@@ -33,11 +33,36 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
 
     public weak var processDelegate: AgentProcessTerminalViewDelegate?
 
+    /// The least time between two sizes sent to the program while the view is being resized.
+    static let resizeInterval: TimeInterval = 0.1
+    private var lastResizeSent: TimeInterval = -.infinity
+    private var resizeIsPending = false
+
+    /// A single resize reaches the program at once. While a divider or window
+    /// edge is dragged the grid changes at every column crossed, and a program
+    /// such as tmux redraws everything each time, so sizes go out at most once
+    /// per ``resizeInterval``. The last one is always sent, read from the view
+    /// when it goes, so the program cannot be left at a size passed on the way.
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         guard process.running else { return }
+        processDelegate?.sizeChanged(source: self, newCols: newCols, newRows: newRows)
+        guard !resizeIsPending else { return }
+        let wait = lastResizeSent + Self.resizeInterval - ProcessInfo.processInfo.systemUptime
+        guard wait > 0 else { return sendSize() }
+        resizeIsPending = true
+        // The main queue runs during a live resize or drag too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            self.resizeIsPending = false
+            self.sendSize()
+        }
+    }
+
+    private func sendSize() {
+        guard process.running else { return }
+        lastResizeSent = ProcessInfo.processInfo.systemUptime
         var size = getWindowSize()
         _ = PseudoTerminalHelpers.setWinSize(masterPtyDescriptor: process.childfd, windowSize: &size)
-        processDelegate?.sizeChanged(source: self, newCols: newCols, newRows: newRows)
     }
 
     public func clipboardCopy(source: TerminalView, content: Data) {
