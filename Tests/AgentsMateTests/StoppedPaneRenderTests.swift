@@ -25,7 +25,7 @@ final class StoppedPaneRenderTests: XCTestCase {
             (.agent, "Done. The list is in **plan.md**:\n\n1. Fence bed, left\n2. Fence bed, right\n3. Tomatoes, twice\n\nI did not change the schedule for next week, because the forecast is not out yet."),
         ]
         let full = StoppedConversation(lines: said.enumerated().map {
-            .init(id: $0.offset, speaker: $0.element.0, text: (try? AttributedString(markdown: $0.element.1, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString($0.element.1))
+            .init(id: $0.offset, speaker: $0.element.0, text: StoppedConversation.formatted($0.element.1))
         }, modified: Date(timeIntervalSinceNow: -3 * 3600))
         for (state, name) in [(LaneRunState.stopped, "stopped"), (.unknown, "checking")] {
             for (conversation, kind) in [(full, "transcript"), (nil, "empty")] {

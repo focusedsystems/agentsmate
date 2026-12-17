@@ -137,6 +137,7 @@ struct LaneStoppedPane: View {
                             .foregroundStyle(.secondary)
                         Text(line.text)
                             .textSelection(.enabled)
+                            .help(StoppedConversation.destinations(in: line.text))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .accessibilityElement(children: .combine)
@@ -147,6 +148,10 @@ struct LaneStoppedPane: View {
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.bottom)
+        .environment(\.openURL, OpenURLAction { url in
+            StoppedConversation.openLink(url)
+            return .handled
+        })
         .accessibilityLabel("Last conversation")
     }
 
@@ -203,15 +208,44 @@ struct StoppedConversation: Equatable, Sendable {
         await Task.detached(priority: .userInitiated) {
             guard let path = path(of: source),
                   let tail = LaneTranscript.tail(path: path, bytes: window, keepsConversation: true) else { return StoppedConversation() }
-            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             let lines = tail.conversation.enumerated().map { index, entry in
                 Line(id: index, speaker: entry.speaker,
-                     text: entry.speaker == .agent ? (try? AttributedString(markdown: entry.text, options: options)) ?? AttributedString(entry.text)
-                        : AttributedString(entry.text))
+                     text: entry.speaker == .agent ? formatted(entry.text) : AttributedString(entry.text))
             }
             let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
             return StoppedConversation(lines: lines, modified: modified)
         }.value
+    }
+
+    /// An agent's Markdown as text to draw. What a conversation holds is not trusted: only emphasis and code survive, and a
+    /// link only when ``TerminalLinks/opensInSystem(_:)`` lets the terminal open it too. An image keeps its words alone.
+    static func formatted(_ markdown: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return AttributedString(markdown) }
+        var text = AttributedString()
+        for run in parsed.runs {
+            var kept = AttributeContainer()
+            kept.inlinePresentationIntent = run.inlinePresentationIntent
+            if let link = run.link, TerminalLinks.opensInSystem(link) { kept.link = link }
+            text += AttributedString(String(parsed[run.range].characters), attributes: kept)
+        }
+        return text
+    }
+
+    /// Where the links whose words are not their address go, one per line; empty when there are none.
+    static func destinations(in text: AttributedString) -> String {
+        text.runs[\.link].compactMap { link, range in
+            guard let link else { return nil }
+            let label = String(text[range].characters)
+            return label == link.absoluteString ? nil : "\(label): \(link.absoluteString)"
+        }.joined(separator: "\n")
+    }
+
+    /// Open a link of a conversation as the terminal opens one, or nothing when it may not be opened.
+    @MainActor
+    static func openLink(_ url: URL, open: (URL) -> Void = { AgentsMateRouting.open($0) }) {
+        guard TerminalLinks.opensInSystem(url) else { return }
+        open(url)
     }
 
     private static func path(of source: Source) -> String? {
