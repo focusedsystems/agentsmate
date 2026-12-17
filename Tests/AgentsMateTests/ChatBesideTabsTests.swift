@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 @testable import AgentsMate
 
 /// The chat beside the tabs: which chat it shows, who hosts a terminal when two windows want it, what is saved, and
@@ -199,6 +200,24 @@ final class ChatBesideTabsTests: XCTestCase {
         chat.toggleFromCommand(in: "main")
         XCTAssertFalse(chat.isShown(in: "main"), "on a tab it hides")
         XCTAssertEqual(left, 1)
+        store.detachAll()
+    }
+
+    /// The toggle an app with its own toolbar uses draws nothing until the app has the column, then the shared one.
+    func testThePublicToggleAppearsOnlyInAnAppThatHasTheColumn() {
+        let store = makeStore()
+        var left = 0
+        let view = NSHostingView(rootView: AgentChatBesideTabsToggle(store: store, isInAgents: true) { left += 1 })
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.fittingSize.width, 0, "no column yet: no toggle")
+        store.chatBesideTabs.adopt(window: "main", window: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(view.fittingSize.width, 0)
+        XCTAssertEqual(store.chatBesideTabs.agentsExits["main"]?.isOn, true, "it tells menu commands how to leave Agents")
+        store.chatBesideTabs.toggleFromCommand(in: "main")
+        XCTAssertEqual(left, 1)
+        XCTAssertTrue(store.chatBesideTabs.isShown(in: "main"))
         store.detachAll()
     }
 

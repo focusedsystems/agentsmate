@@ -398,6 +398,38 @@ extension ChatBesideTabs {
     }
 }
 
+/// The chat column's toolbar toggle, for an app that lays out its own toolbar
+/// instead of using ``AgentsMainToolbar`` (which adds this itself once the app
+/// has put the column in a window).
+///
+/// ```swift
+/// ToolbarItem { AgentChatBesideTabsToggle(store: store, isInAgents: agentsMode) { agentsMode = false } }
+/// ```
+///
+/// Pass the same `window` key as to ``SwiftUI/View/agentChatBesideTabs(_:window:showAgents:)``. In Agents mode it
+/// leaves for the tab with the chat beside it, through `leaveAgents`; on a tab it shows or hides the column. The View
+/// menu's Show Chat Beside Tabs does the same once this toggle has appeared in the window.
+public struct AgentChatBesideTabsToggle: View {
+    @ObservedObject private var chat: ChatBesideTabs
+    private let window: String
+    private let isInAgents: Bool
+    private let leaveAgents: () -> Void
+
+    public init(store: AgentLaneStore, window: String = "main", isInAgents: Bool, leaveAgents: @escaping () -> Void) {
+        self.chat = store.chatBesideTabs
+        self.window = window
+        self.isInAgents = isInAgents
+        self.leaveAgents = leaveAgents
+    }
+
+    public var body: some View {
+        if chat.isAdopted {
+            ChatBesideTabsToolbarToggle(chat: chat, windowKey: window, agentsOn: isInAgents,
+                                        leaveAgents: leaveAgents)
+        }
+    }
+}
+
 /// The toolbar's toggle. ``AgentsMainToolbar`` adds it once the app has put
 /// the column in a window.
 struct ChatBesideTabsToolbarToggle: View {
