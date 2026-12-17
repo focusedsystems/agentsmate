@@ -53,6 +53,8 @@ final class CodexRowNameTests: XCTestCase {
         let store = AgentLaneStore(configuration: config, backends: [backend], statusFeed: LaneStatusFeed(directory: statusDir),
                                    defaults: UserDefaults(suiteName: "agentsmate-codexrow-\(UUID().uuidString)")!)
         store.bringSession.startsTerminals = false
+        store.codexPaneTmux = FakeCodexPane().runner
+        store.codexPanePause = { _ in }
         store.transcripts.environment = ["CODEX_HOME": home.path]
         let box = self.box
         store.codexHolderReader = { box.ask($0) }
@@ -244,7 +246,7 @@ final class CodexRowNameTests: XCTestCase {
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Cyber Work")
     }
 
-    func testARenameReachesTheChatWithinSecondsWhileTheAgentIsBusy() async throws {
+    func testARenameIsWrittenToTheChatWithinSecondsWhileTheAgentIsBusy() async throws {
         try writeIndex([(own, "Before")])
         box.snapshot = pane(own, session: "cx-pulse")
         let store = try store(records: [LaneStatus(agent: "codex", state: .running, lane: LaneStatus.appLaneKey("a"),
@@ -258,7 +260,9 @@ final class CodexRowNameTests: XCTestCase {
         }
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Renamed While Busy")
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
-        XCTAssertNil(store.sessions["a"]?.renameNotice)
+        // The Codex already open shows it once the turn ends: nothing is typed into a running turn.
+        await pump(store, until: { store.sessions["a"]?.renameNotice != nil })
+        XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.busy.notice)
     }
 
     // MARK: Another Mac
@@ -271,7 +275,7 @@ final class CodexRowNameTests: XCTestCase {
         XCTAssertEqual(sent.all.count, 0)
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Elsewhere")
         XCTAssertEqual(store.sessions["a"]?.renameNotice,
-                       "Rename not sent: this Codex chat runs on another Mac, so it keeps its own name there")
+                       "Rename queued: the Mac this Codex chat runs on gives it the name")
     }
 
     func testARemoteRowFindsItsRecordByLaneIdInThatMacsAnswer() throws {

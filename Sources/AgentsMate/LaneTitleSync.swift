@@ -79,6 +79,13 @@ struct LaneTitleSync: Equatable {
     var isAwaiting: Bool { awaiting != nil }
     /// The name held after the agent showed it, while the hold lasts.
     var heldName: String? { holding?.name }
+    /// When the current hold began (holds last ``defaultHold``), or nil when no name is held.
+    var holdStarted: Date? { holding.map { $0.until.addingTimeInterval(-Self.defaultHold) } }
+    static let defaultHold: TimeInterval = 90
+    /// The person named the chat themselves: the held name stops being held.
+    mutating func endHold() {
+        holding = nil
+    }
 
     /// The agent already shows the name waiting here (whoever gave it to it): nothing needs sending, and the
     /// name is settled.

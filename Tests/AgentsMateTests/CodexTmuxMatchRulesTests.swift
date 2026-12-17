@@ -70,6 +70,8 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         suite = UserDefaults(suiteName: "agentsmate-codexrules-\(UUID().uuidString)")!
         let store = AgentLaneStore(configuration: config, backends: backends, statusFeed: nil, defaults: suite)
         store.bringSession.startsTerminals = false
+        store.codexPaneTmux = FakeCodexPane().runner
+        store.codexPanePause = { _ in }
         for (id, session, program) in rows {
             var lane = AgentLane(id: id, title: session, directory: URL(fileURLWithPath: "/w/\(id)"), backendID: "codex-\(program)", isClosable: true)
             lane.sessionName = session
@@ -258,6 +260,8 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
                                               CommandLaneBackend.tmuxLane(id: "other", displayName: "Other", command: "claude-remote", statusAgent: "claude", tmuxSessions: sessions)],
                                    statusFeed: nil, defaults: UserDefaults(suiteName: "agentsmate-codexrules2-\(UUID().uuidString)")!)
         store.bringSession.startsTerminals = false
+        store.codexPaneTmux = FakeCodexPane().runner
+        store.codexPanePause = { _ in }
         for (id, backend) in [("a", "codex"), ("b", "other")] {
             var lane = AgentLane(id: id, title: id, directory: URL(fileURLWithPath: "/w/\(id)"), backendID: backend, isClosable: true)
             lane.sessionName = "cx-one"
@@ -652,6 +656,8 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         fourth.setName("a", to: "Newer")
         sync(fourth)
         sync(third)
+        // The newer name is to go to the chat here, which asks for a fresh look first.
+        try match(third, now: t0)
         try read(third, "Real", times: 2, now: t0)
         XCTAssertEqual(third.sessions["a"]?.customTitle, "Newer", "a newer title that arrived first is kept")
     }
@@ -681,9 +687,9 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(session.titleSync.pending, "Mine")
         try match(store, thread: a1, now: Date())
         try? await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(sent.all.map(\.thread), [a1], "sent once, busy or not, to the thread just seen")
+        XCTAssertEqual(sent.all.map(\.thread), [a1], "written once, busy or not, to the thread just seen")
         XCTAssertFalse(session.titleSync.hasPending)
-        XCTAssertNil(session.renameNotice)
+        XCTAssertEqual(session.renameNotice, CodexPaneRename.Wait.busy.notice, "and typed into the open chat only after its turn")
     }
 
     // MARK: The title logic
@@ -712,7 +718,7 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let cases: [(String, LaneState, CodexHostSnapshot?, String?)] = [
             ("look failed", .running, nil, "Rename queued: couldn’t see which Codex chat this row holds, trying again"),
             ("no chat open", .running, CodexHostSnapshot(), "Rename queued: no Codex chat is open in this row’s tmux session yet"),
-            ("found while asking permission", .permissionRequested, held(a1, session: "cx-one", pane: 100), nil),
+            ("found while asking permission", .permissionRequested, held(a1, session: "cx-one", pane: 100), CodexPaneRename.Wait.busy.notice),
         ]
         for (name, state, snapshot, notice) in cases {
             let store = store()

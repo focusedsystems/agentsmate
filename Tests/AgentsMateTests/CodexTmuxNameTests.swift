@@ -101,6 +101,8 @@ final class CodexTmuxNameTests: XCTestCase {
         let store = AgentLaneStore(configuration: config, backends: [backend], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: "agentsmate-codextmux-\(UUID().uuidString)")!)
         store.bringSession.startsTerminals = false
+        store.codexPaneTmux = FakeCodexPane().runner
+        store.codexPanePause = { _ in }
         for row in rows {
             var lane = AgentLane(id: row.id, title: row.session, directory: URL(fileURLWithPath: "/w/\(row.id)"), backendID: "codex", isClosable: true)
             lane.sessionName = row.session
@@ -215,7 +217,7 @@ final class CodexTmuxNameTests: XCTestCase {
         XCTAssertNil(store.codexBindings["a"])
     }
 
-    func testASidebarNameIsWrittenToTheHeldThreadAndHeldAgainstATitleCodexMakesJustAfter() async throws {
+    func testASidebarNameIsWrittenToTheHeldThreadAndANamedChatsLaterTitleIsThePersons() async throws {
         try writeIndex([(t1, "Old Codex name")])
         box.snapshot = snapshot([(t1, "cx-one", 100, "/bin/codex")])
         let store = store()
@@ -228,14 +230,11 @@ final class CodexTmuxNameTests: XCTestCase {
                        "written to the thread the pane holds, with nothing typed")
         XCTAssertFalse(store.sessions["a"]?.titleSync.hasPending ?? true)
         XCTAssertEqual(store.sessions["a"]?.titleSync.acknowledged, "Mine", "Codex shows it")
-        // A title Codex makes up just after is its own, not the person's: the row keeps its name and Codex gets it again.
-        try writeIndex([(t1, "Old Codex name"), (t1, "Mine"), (t1, "Generated Title")])
+        // The chat had a name before, so Codex makes none up for it: a different title after is the person's, at once.
+        XCTAssertNil(store.sessions["a"]?.titleSync.heldName)
+        try writeIndex([(t1, "Old Codex name"), (t1, "Mine"), (t1, "Renamed In Codex")])
         await pump(store, times: 4)
-        XCTAssertEqual(store.sessions["a"]?.customTitle, "Mine")
-        XCTAssertEqual(SessionTitle.codexNames(in: home.appendingPathComponent("session_index.jsonl"))[t1], "Mine")
-        // Once the hold is over, a different title is a name the person gave it in Codex, and the row follows.
-        let later = Date().addingTimeInterval(AgentLaneStore.codexNameHold + 5)
-        for _ in 0..<2 { store.adopt(sessionTitle: "Renamed In Codex", for: "a", now: later) }
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed In Codex")
+        XCTAssertEqual(SessionTitle.codexNames(in: home.appendingPathComponent("session_index.jsonl"))[t1], "Renamed In Codex")
     }
 }
