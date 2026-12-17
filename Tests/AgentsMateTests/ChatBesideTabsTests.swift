@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 @testable import AgentsMate
 
 /// The chat beside the tabs: which chat it shows, who hosts a terminal when two windows want it, what is saved, and
@@ -118,7 +119,7 @@ final class ChatBesideTabsTests: XCTestCase {
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 200, available: 1600), ChatBesideTabs.minimumWidth)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 520, available: 1600), 520)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 2000, available: 3000), ChatBesideTabs.maximumWidth)
-        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 1000), 1000 - ChatBesideTabs.tabMinimumWidth,
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 1000), 1000 - ChatBesideTabs.tabMinimumWidth - 1,
                        "narrowed so the tab keeps its room")
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 600), ChatBesideTabs.minimumWidth,
                        "never under a usable terminal")
@@ -199,6 +200,24 @@ final class ChatBesideTabsTests: XCTestCase {
         chat.toggleFromCommand(in: "main")
         XCTAssertFalse(chat.isShown(in: "main"), "on a tab it hides")
         XCTAssertEqual(left, 1)
+        store.detachAll()
+    }
+
+    /// The toggle an app with its own toolbar uses draws nothing until the app has the column, then the shared one.
+    func testThePublicToggleAppearsOnlyInAnAppThatHasTheColumn() {
+        let store = makeStore()
+        var left = 0
+        let view = NSHostingView(rootView: AgentChatBesideTabsToggle(store: store, isInAgents: true) { left += 1 })
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.fittingSize.width, 0, "no column yet: no toggle")
+        store.chatBesideTabs.adopt(window: "main", window: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(view.fittingSize.width, 0)
+        XCTAssertEqual(store.chatBesideTabs.agentsExits["main"]?.isOn, true, "it tells menu commands how to leave Agents")
+        store.chatBesideTabs.toggleFromCommand(in: "main")
+        XCTAssertEqual(left, 1)
+        XCTAssertTrue(store.chatBesideTabs.isShown(in: "main"))
         store.detachAll()
     }
 
@@ -355,5 +374,28 @@ final class ChatBesideTabsTests: XCTestCase {
         agents.claim(explicit: false)
         XCTAssertTrue(view === session.view && view.superview === agents, "one view, moved: nothing is made again")
         store.detachAll()
+    }
+
+    func testTheWindowMinimumMakesRoomForTheColumnOnlyWhileItShows() {
+        XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: false), 800)
+        XCTAssertEqual(ChatBesideTabs.windowMinimumWidth(base: 800, shown: true), 800 + ChatBesideTabs.minimumWidth + 1)
+    }
+
+    func testAgentsModeKeepsTheTerminalUsableBesideATrailingColumn() {
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: nil, screen: 1800), 800)
+        // Room on the screen: about 80 columns.
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: 280, screen: 1800),
+                       380 + 280 + 2 + ChatBesideTabs.agentsTerminalComfortableWidth)
+        // A small screen: never under the floor.
+        XCTAssertEqual(ChatBesideTabs.agentsWindowMinimumWidth(base: 800, sidebar: 380, column: 280, screen: 1200),
+                       380 + 280 + 2 + ChatBesideTabs.agentsTerminalMinimumWidth)
+    }
+
+    func testAtTheWindowMinimumTheTabKeepsTheAppsOwnMinimum() {
+        // An app whose tab needs 884 points, in a window at its minimum with the chat open.
+        let available = ChatBesideTabs.windowMinimumWidth(base: 884, shown: true)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: ChatBesideTabs.defaultWidth, available: available, tabMinimum: 884),
+                       ChatBesideTabs.minimumWidth)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 500, available: 1600, tabMinimum: 884), 500)
     }
 }
