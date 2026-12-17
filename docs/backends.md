@@ -214,7 +214,9 @@ rows and rows on another Mac.
   `openSelected` select; `reattach` resumes for the person and selects for anything else; `add` and `openNewLane` start the lane
   for the person and only show it for the app, unless they are given an intent.
 - "Known to be running" is `runAnswer(for:)`: the tmux name a presence source lists, the session the row's Mac lists, the exact
-  id the row owns, or that id in the agent's shared list. Sharing the row's folder is not enough. A backend that does not keep
+  id the row owns, or that id in the agent's shared list. Sharing the row's folder is not enough. A Claude session the list
+  calls `done` or `blocked` is running only while a worker runs it (`status` or `pid` is set): one waiting on a permission
+  prompt attaches, one whose worker has been retired shows Resume. A backend that does not keep
   running when detached has nothing to attach, so its rows wait for the button.
 - A row shown before its session was known, or while it was stopped, attaches by itself when that session is seen running. A
   row the person detached does not.

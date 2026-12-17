@@ -293,10 +293,11 @@ final class SelectNeverStartsTests: XCTestCase {
     func testTheAttachLineLooksAgainAndNeverWakesASessionThatStoppedInBetween() throws {
         let other = #"{"id": "bbbb2222", "state": "working", "pid": 9}"#
         for running in [#"{"id": "aaaa1111", "state": "working", "name": "a } { b"}"#, #"{"id": "aaaa1111", "state": "done", "pid": 7}"#,
-                        #"{"id": "aaaa1111", "state": "blocked"}"#] {
+                        #"{"id": "aaaa1111", "state": "blocked", "status": "waiting for permission"}"#] {
             XCTAssertEqual(try runAttach(list: "[\(other),\n \(running)]"), "agents --json\nattach aaaa1111\n", running)
         }
-        for over in ["[\(other)]", "[]", "", "not a list", #"[{"id": "aaaa1111", "state": "stopped"}]"#, #"[{"id": "aaaa1111", "state": "done"}]"#] {
+        for over in ["[\(other)]", "[]", "", "not a list", #"[{"id": "aaaa1111", "state": "stopped"}]"#, #"[{"id": "aaaa1111", "state": "done"}]"#,
+                     #"[{"id": "aaaa1111", "state": "blocked"}]"#] {
             XCTAssertEqual(try runAttach(list: over), "agents --json\n", over)
         }
     }
@@ -339,6 +340,43 @@ final class SelectNeverStartsTests: XCTestCase {
         store.open("claude", origin: .person)
         XCTAssertTrue(starts.isEmpty, "\(starts)")
         XCTAssertEqual(store.sessions["claude"]?.runState, .stopped)
+    }
+
+    func testABlockedSessionAttachesOnlyWhileItsWorkerRuns() throws {
+        for (worker, attaches) in [(false, false), (true, true)] {
+            starts = []
+            let store = makeStore()
+            var entry: [String: Any] = ["id": "aaaa1111", "kind": "background", "state": "blocked", "name": "x", "cwd": "/w/docs", "sessionId": full]
+            if worker { entry["status"] = "waiting for permission"; entry["pid"] = 4242 }
+            try JSONSerialization.data(withJSONObject: [entry]).write(to: cache)
+            add(store, "claude", "bg", short: "aaaa1111")
+            store.open("claude", origin: .person)
+            XCTAssertEqual(starts.map(\.id), attaches ? ["claude"] : [], "worker \(worker)")
+            XCTAssertEqual(store.sessions["claude"]?.runState, attaches ? .running : .stopped, "worker \(worker)")
+            if attaches { XCTAssertTrue(starts.first?.line.contains("attach 'aaaa1111'") ?? false, "\(starts)") }
+            store.detachAll()
+        }
+    }
+
+    func testTheShellCheckCallsABlockedSessionWithNoWorkerStopped() throws {
+        func check(_ entry: [String: Any]) throws -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+            process.arguments = ["-MJSON::PP", "-e", ClaudeAttachGuard.checkProgram, "aaaa1111"]
+            let input = Pipe()
+            process.standardInput = input
+            try process.run()
+            input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: [entry]))
+            try input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        let base: [String: Any] = ["id": "aaaa1111", "kind": "background", "state": "blocked"]
+        XCTAssertEqual(try check(base), 1, "no worker: stopped, nothing is attached")
+        XCTAssertEqual(try check(base.merging(["status": "waiting for permission"]) { $1 }), 0, "a worker waits on a prompt: running")
+        XCTAssertEqual(try check(base.merging(["pid": 4242]) { $1 }), 0)
+        XCTAssertEqual(try check(["id": "aaaa1111", "kind": "background", "state": "working"]), 0)
+        XCTAssertEqual(try check(["id": "aaaa1111", "kind": "background", "state": "done"]), 1)
     }
 
     func testTheWatcherLeavesTheListQuestionAlone() {

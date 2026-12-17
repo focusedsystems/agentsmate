@@ -73,7 +73,7 @@ public enum ClaudeAttachGuard {
 
     static let checkProgram = "local $/; my $l = eval { decode_json(<STDIN>) }; exit 1 unless ref $l eq \"ARRAY\"; "
         + "my @m = grep { ref $_ eq \"HASH\" && ($_->{id} // \"\") eq $ARGV[0] } @$l; "
-        + "exit(@m == 1 && ($m[0]{pid} || ($m[0]{state} // \"\") =~ /^(working|blocked)$/) ? 0 : 1);"
+        + "exit(@m == 1 && ($m[0]{pid} || defined $m[0]{status} || ($m[0]{state} // \"\") eq \"working\") ? 0 : 1);"
 
     /// A line for another host's shell, guarded there unless the caller says so, which is a backend's `keepsToOwnSession`
     /// set to false.
