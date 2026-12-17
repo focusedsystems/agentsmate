@@ -52,8 +52,10 @@ struct ChatBesideTabsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         HStack(spacing: 0) {
+            // With the column open the tab keeps its own minimum, so a narrow window grows to fit both rather
+            // than squeezing the tab's page into a sliver.
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: isShown ? ChatBesideTabs.tabMinimumWidth : nil, maxWidth: .infinity, maxHeight: .infinity)
             if isShown {
                 divider
                 ChatBesideTabsColumn(store: store, chat: chat, windowKey: windowKey, showAgents: showAgents)
