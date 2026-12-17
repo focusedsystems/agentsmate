@@ -483,7 +483,7 @@ struct ActivityIndex {
         let host = host.lowercased()
         var record = conversation.flatMap { bySession[Key(host: host, name: $0)] }
         if record == nil {
-            let names = [session, lane.map { "al-" + $0 }].compactMap { $0 }
+            let names = [session, lane.map(LaneStatus.appLaneKey)].compactMap { $0 }
             record = names.compactMap { records[Key(host: host, name: $0)] }.max { $0.updatedAt < $1.updatedAt }
             if let found = record, let conversation, let id = found.sessionID, !id.isEmpty, id.lowercased() != conversation { record = nil }
         }

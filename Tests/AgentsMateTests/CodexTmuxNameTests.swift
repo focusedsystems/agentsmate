@@ -185,14 +185,15 @@ final class CodexTmuxNameTests: XCTestCase {
         XCTAssertNil(store.sessions["a"]?.sessionTitle)
     }
 
-    func testARowWithItsOwnThreadIdFromStatusKeepsThatPath() async throws {
+    func testARowTakesTheThreadItsPaneHoldsNotTheOneItsRecordNames() async throws {
+        // The record is a nested `codex exec` the lane's agent ran: same lane name, its own thread.
         try writeIndex([(t1, "From the holder"), (t2, "From the record")])
         box.snapshot = snapshot([(t1, "cx-one", 100, "/bin/codex")])
         let store = store()
         store.sessions["a"]?.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one",
                                                        sessionID: t2, event: "agent-turn-complete"))
         await pump(store, times: 3)
-        XCTAssertEqual(store.sessions["a"]?.sessionTitle, "From the record")
+        XCTAssertEqual(store.sessions["a"]?.sessionTitle, "From the holder")
     }
 
     func testTheLookIsSpacedOut() async throws {
@@ -214,21 +215,27 @@ final class CodexTmuxNameTests: XCTestCase {
         XCTAssertNil(store.codexBindings["a"])
     }
 
-    func testAWaitingSidebarNameIsKeptUntilCodexShowsIt() async throws {
+    func testASidebarNameIsWrittenToTheHeldThreadAndHeldAgainstATitleCodexMakesJustAfter() async throws {
         try writeIndex([(t1, "Old Codex name")])
         box.snapshot = snapshot([(t1, "cx-one", 100, "/bin/codex")])
         let store = store()
         await pump(store)
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Old Codex name")
         store.rename("a", to: "Mine")
-        await pump(store, times: 3)
-        XCTAssertEqual(store.sessions["a"]?.customTitle, "Mine", "an old title never replaces a waiting name")
-        XCTAssertEqual(store.sessions["a"]?.titleSync.pending, "Mine", "and it stays waiting, untouched")
-        try writeIndex([(t1, "Old Codex name"), (t1, "Mine")])
-        await pump(store, times: 3)
-        XCTAssertFalse(store.sessions["a"]?.titleSync.hasPending ?? true, "Codex took it")
-        try writeIndex([(t1, "Old Codex name"), (t1, "Mine"), (t1, "Later in Codex")])
-        await pump(store, times: 3)
-        XCTAssertEqual(store.sessions["a"]?.customTitle, "Later in Codex")
+        await pump(store, times: 4)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Mine")
+        XCTAssertEqual(SessionTitle.codexNames(in: home.appendingPathComponent("session_index.jsonl"))[t1], "Mine",
+                       "written to the thread the pane holds, with nothing typed")
+        XCTAssertFalse(store.sessions["a"]?.titleSync.hasPending ?? true)
+        XCTAssertEqual(store.sessions["a"]?.titleSync.acknowledged, "Mine", "Codex shows it")
+        // A title Codex makes up just after is its own, not the person's: the row keeps its name and Codex gets it again.
+        try writeIndex([(t1, "Old Codex name"), (t1, "Mine"), (t1, "Generated Title")])
+        await pump(store, times: 4)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Mine")
+        XCTAssertEqual(SessionTitle.codexNames(in: home.appendingPathComponent("session_index.jsonl"))[t1], "Mine")
+        // Once the hold is over, a different title is a name the person gave it in Codex, and the row follows.
+        let later = Date().addingTimeInterval(AgentLaneStore.codexNameHold + 5)
+        for _ in 0..<2 { store.adopt(sessionTitle: "Renamed In Codex", for: "a", now: later) }
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed In Codex")
     }
 }
