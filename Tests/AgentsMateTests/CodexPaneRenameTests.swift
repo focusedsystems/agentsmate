@@ -550,6 +550,19 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertEqual(pane.renames, 1)
     }
 
+    func testANameThatCannotBeTypedStaysQueuedSaysWhyAndIsLookedAtOnlyNowAndThen() async throws {
+        try writeIndex([(own, "Old")])
+        box.snapshot = snapshot(holding: own)
+        let store = store()
+        await pump(store) { store.codexBindings["a"] != nil }
+        store.rename("a", to: "日本語")
+        await pump(store) { store.sessions["a"]?.renameNotice == CodexPaneRename.Wait.cannotType.notice }
+        XCTAssertEqual(store.sessions["a"]?.renameNotice, "Codex chat renamed; the open chat shows the name once it is reopened, as it can’t be typed there")
+        XCTAssertEqual(store.codexPaneWants["a"]?.name, "日本語", "still queued")
+        XCTAssertGreaterThan(store.codexPaneWants["a"]?.retryAt ?? .distantPast, Date().addingTimeInterval(50))
+        XCTAssertEqual(pane.pastes, 0)
+    }
+
     func testACommandCodexDoesNotTakeStaysQueuedAndGoesAtALaterTry() async throws {
         try writeIndex([(own, "Old")])
         box.snapshot = snapshot(holding: own)

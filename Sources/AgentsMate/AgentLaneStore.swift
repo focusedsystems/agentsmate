@@ -4426,6 +4426,8 @@ public final class AgentLaneStore: ObservableObject {
                     self.codexPaneWants[id]?.tries = tries
                     self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(Self.codexPaneRetry(after: tries))
                 }
+                // A name that can't be typed there is looked at again only once a minute: the pane may widen.
+                if wait == .cannotType { self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(60) }
                 if wait == .paneChanged { self.codexLookWanted = true }
             }
         }
@@ -6847,7 +6849,9 @@ public final class AgentLaneStore: ObservableObject {
             guard let named = codexRecordThreads[id], named.at > (codexLookAt ?? .distantPast) else { return false }
             return codexBindings[id]?.thread.lowercased() != named.thread.lowercased()
         }
-        let typing = codexPaneWants.keys.contains { rows[$0] != nil && sessions[$0]?.isAttached == true }
+        let typing = codexPaneWants.contains { id, want in
+            rows[id] != nil && sessions[id]?.isAttached == true && (want.retryAt ?? .distantPast) <= now
+        }
         if moved || codexLookWanted || typing { interval = min(interval, Self.codexRecheckInterval) }
         guard !findingCodexThreads, now.timeIntervalSince(codexLookAt ?? .distantPast) >= interval else { return Set(rows.keys) }
         codexLookWanted = false
