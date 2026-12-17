@@ -294,8 +294,14 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// start a new session) or attach another session of the same name.
     @Published var endedSession: EndedSessionState?
     var permitsGuardedStart = false
+    /// What is known about the row's session while it is not attached here, for the pane to say. Nil until it was looked at.
+    @Published var runState: LaneRunState?
     /// The route of the launch this terminal started with, so a Claude pane that only printed a refusal is told from an attach.
     var launchedRoute: PasteRoute?
+    /// The launch looks whether its session runs before it attaches.
+    var launchChecksRunning = false
+    /// The person asked to continue the lane, so when that look finds its session over, the backend's own launch runs.
+    var startsIfNotRunning = false
     /// The Claude background session id this row's ended pane was attached to, kept for Reattach.
     var claudeEndedID: String?
     /// The person detached from the session inside this terminal (`/exit`, the left arrow): the terminal's watcher ended the
@@ -776,6 +782,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         }
         resumeOnStart = false
         launchedRoute = launch.route
+        launchChecksRunning = launch.arguments.last?.contains(ClaudeAttachGuard.checkProgram) ?? false
         var env = Self.scrubbed(ProcessInfo.processInfo.environment)
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
@@ -892,6 +899,15 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         view.removeInputHandling()
         if isStarted { hasExited = true }
         showsCodexLock = false
+    }
+
+    /// Make the row one that was never attached here, with a terminal nothing has run in.
+    func putBack() {
+        detach()
+        view = AgentTerminalView(frame: view.frame)
+        isStarted = false
+        hasExited = false
+        generation += 1
     }
 
     // MARK: AgentProcessTerminalViewDelegate

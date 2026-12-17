@@ -25,12 +25,14 @@ final class SyncedSelectionStoreTests: XCTestCase {
         XCTAssertFalse(store.sessions["r"]?.isStarted ?? true)
     }
 
-    func testThePersonChoosingTheSameLaneOpensItNormally() {
+    func testThePersonChoosingTheSameLaneShowsItAndResumeOpensIt() {
         let store = makeStore()
         store.selectedID = "r"
         XCTAssertFalse(store.sessions["r"]?.isAttached ?? true)
-        store.open("r")
-        XCTAssertTrue(store.sessions["r"]?.isAttached ?? false, "the person selecting a lane themselves opens it")
+        store.open("r", origin: .person)
+        XCTAssertFalse(store.sessions["r"]?.isStarted ?? true, "selecting a lane that is not running starts nothing")
+        store.openAction("r")
+        XCTAssertTrue(store.sessions["r"]?.isAttached ?? false)
         XCTAssertFalse(store.sessions["s"]?.isStarted ?? true)
         store.detachAll()
     }

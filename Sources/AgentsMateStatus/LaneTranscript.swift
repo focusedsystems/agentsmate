@@ -57,6 +57,23 @@ public struct LaneTranscript: Equatable, Sendable {
     /// Whether the agent's last reply ends on a question to the person.
     public var endsOnQuestion: Bool { question != nil }
 
+    /// One thing said in the conversation.
+    public struct Entry: Equatable, Sendable {
+        public enum Speaker: Equatable, Sendable { case person, agent }
+        public var speaker: Speaker
+        public var text: String
+        public init(speaker: Speaker, text: String) {
+            self.speaker = speaker
+            self.text = text
+        }
+    }
+    /// The prompts and replies in the order they were said, oldest first, when ``keepsConversation`` is on.
+    public private(set) var conversation: [Entry] = []
+    /// Keep ``conversation``: for showing a stopped lane's last exchange. Off, so the readers behind every row hold no more.
+    public let keepsConversation: Bool
+
+    static let conversationLimit = 60
+    static let entryLength = 12_000
     static let promptLimit = 20
     static let promptLength = 4000
     static let replyLength = 64 * 1024
@@ -78,14 +95,15 @@ public struct LaneTranscript: Equatable, Sendable {
     /// A reader for `path`. A file read for the first time is read from
     /// `window` bytes before its end, so a long conversation costs only its
     /// tail; pass nil to read everything.
-    public init(path: String, window: UInt64? = 1024 * 1024) {
+    public init(path: String, window: UInt64? = 1024 * 1024, keepsConversation: Bool = false) {
         self.path = path
         self.window = window
+        self.keepsConversation = keepsConversation
     }
 
     /// The last `bytes` of a conversation, read once.
-    public static func tail(path: String, bytes: UInt64 = 256 * 1024) -> LaneTranscript? {
-        var transcript = LaneTranscript(path: path, window: bytes)
+    public static func tail(path: String, bytes: UInt64 = 256 * 1024, keepsConversation: Bool = false) -> LaneTranscript? {
+        var transcript = LaneTranscript(path: path, window: bytes, keepsConversation: keepsConversation)
         guard transcript.update() else { return nil }
         return transcript
     }
@@ -114,7 +132,7 @@ public struct LaneTranscript: Equatable, Sendable {
         let fileInode = UInt64(info.st_ino)
         let fileModified = Self.modified(info)
         if started, inode != fileInode || fileSize < offset {
-            self = LaneTranscript(path: path, window: window)
+            self = LaneTranscript(path: path, window: window, keepsConversation: keepsConversation)
         }
         inode = fileInode
         size = fileSize
@@ -345,12 +363,25 @@ public struct LaneTranscript: Equatable, Sendable {
         // Command echoes, notices and other tagged inserts are not typed prompts.
         guard !trimmed.isEmpty, !trimmed.hasPrefix("<") else { return }
         awaySummary = nil
+        said(.person, trimmed)
         prompts.append(String(trimmed.prefix(Self.promptLength)))
         if prompts.count > Self.promptLimit { prompts.removeFirst(prompts.count - Self.promptLimit) }
     }
 
+    private mutating func said(_ speaker: Entry.Speaker, _ text: String) {
+        guard keepsConversation else { return }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let entry = Entry(speaker: speaker, text: text.count > Self.entryLength ? String(text.prefix(Self.entryLength)) + "…" : text)
+        // Codex writes the same reply as an event and as a response item.
+        guard conversation.last != entry else { return }
+        conversation.append(entry)
+        if conversation.count > Self.conversationLimit { conversation.removeFirst(conversation.count - Self.conversationLimit) }
+    }
+
     private mutating func reply(_ text: String) {
         awaySummary = nil
+        said(.agent, text)
         lastReply = text.count > Self.replyLength ? String(text.suffix(Self.replyLength)) : text
         replyIsLast = true
         for link in Self.pullRequestLinks(in: text) where !pullRequestLinks.contains(link) {

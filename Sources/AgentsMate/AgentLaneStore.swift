@@ -587,8 +587,11 @@ public final class AgentLaneStore: ObservableObject {
         return x != .unknown && x == y
     }
 
-    /// Start a lane's process, letting the app prepare it first.
-    func start(_ session: AgentLaneSession) {
+    /// Attach a lane's running session, or with `.resume` start its process, letting the app prepare it first. Left at its
+    /// default it starts nothing: a session not known to be running stays as it is (see ``LaneOpenIntent``).
+    func start(_ session: AgentLaneSession, intent: LaneOpenIntent = .select) {
+        guard intent == .resume else { return attachIfRunning(session) }
+        selectionAwaiting.remove(session.id)
         if hubFoundRowIDs.contains(session.id) {
             // A session on the hub is only ever attached by its exact id or name there. If the hub does
             // not list it any more, nothing is started in its place.
@@ -619,6 +622,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         if !session.isAttached, session.attachOnlyLaunch == nil, let launch = boundSessionLaunch(for: session) {
             session.attachOnlyLaunch = launch
+            session.startsIfNotRunning = true
         }
         session.start(configuration: configuration, font: font)
     }
@@ -643,7 +647,7 @@ public final class AgentLaneStore: ObservableObject {
     /// its exact short id on its host.
     private func isLive(_ owned: DetachedSessions.OwnedSession) -> Bool {
         let live = { (records: [LaneStatus]) in
-            records.contains { $0.agentID == owned.agentID && $0.state != .ended }
+            records.contains { $0.agentID == owned.agentID && $0.isAttachable }
         }
         if let host = owned.host { return hostListings[host].map { live($0.claude) } ?? false }
         if let local = localListing, live(local.claude) { return true }
@@ -720,10 +724,14 @@ public final class AgentLaneStore: ObservableObject {
             MainActor.assumeIsolated {
                 self?.apply(records)
                 self?.resurfaceAndReconcile()
+                self?.attachAwaitingSelections()
             }
         }
         presenceSubscription = statusFeed?.$presence.sink { [weak self] presence in
-            MainActor.assumeIsolated { self?.apply(presence: presence) }
+            MainActor.assumeIsolated {
+                self?.apply(presence: presence)
+                self?.attachAwaitingSelections()
+            }
         }
         presenceAnsweredSubscription = statusFeed?.$presenceAnswered.sink { [weak self] answered in
             MainActor.assumeIsolated {
@@ -1215,14 +1223,14 @@ public final class AgentLaneStore: ObservableObject {
     /// Add a lane the person opened, and open it.
     @discardableResult
     public func add(_ lane: AgentLane, focus: Bool = true, open shouldOpen: Bool = true,
-                    after anchor: AgentLane.ID? = nil, origin: LaneChangeOrigin) -> AgentLaneSession? {
-        add(lane, focus: focus, open: shouldOpen, after: anchor, keepingVariant: false, origin: origin)
+                    after anchor: AgentLane.ID? = nil, origin: LaneChangeOrigin, intent: LaneOpenIntent? = nil) -> AgentLaneSession? {
+        add(lane, focus: focus, open: shouldOpen, after: anchor, keepingVariant: false, origin: origin, intent: intent)
     }
 
     /// `keepingVariant` leaves the lane's variant as given: the caller has
     /// already chosen one that no session can have.
     func add(_ lane: AgentLane, focus: Bool, open shouldOpen: Bool, after anchor: AgentLane.ID?,
-             keepingVariant: Bool, origin: LaneChangeOrigin) -> AgentLaneSession? {
+             keepingVariant: Bool, origin: LaneChangeOrigin, intent: LaneOpenIntent? = nil) -> AgentLaneSession? {
         var lane = lane
         if !keepingVariant, sessions[lane.id] == nil, lane.isClosable, lane.sessionName == nil, lane.agentSessionID == nil,
            sharesBackendSession(of: lane) {
@@ -1248,7 +1256,8 @@ public final class AgentLaneStore: ObservableObject {
             if !detachedIDs.contains(lane.id) { reconcileDetached() }
         }
         // A lane added without opening waits as a bookmark until first shown.
-        if shouldOpen { open(lane.id, focus: focus, origin: origin) }
+        // A lane the person adds is started, as they asked. One the app adds by itself is only shown, unless it says otherwise.
+        if shouldOpen { open(lane.id, focus: focus, origin: origin, intent: intent ?? (origin == .person ? .resume : .select)) }
         return sessions[lane.id]
     }
 
@@ -1354,7 +1363,11 @@ public final class AgentLaneStore: ObservableObject {
             if first == nil { first = id }
             if saved.selected == true { chosen = id }
         }
-        if let pick = chosen ?? first, selected?.lane.isClosable != true { selectedID = pick }
+        if let pick = chosen ?? first, selected?.lane.isClosable != true {
+            selectedID = pick
+            // Opening a workspace from the menu starts the lane it shows; a restore at launch starts nothing.
+            if origin == .person { openAction(pick) }
+        }
     }
 
     /// Add one saved lane without showing it, returning its id, or nil when
@@ -1499,7 +1512,8 @@ public final class AgentLaneStore: ObservableObject {
         // Moving a row to the place it already runs, by another name for it, is not
         // another session; a move that cannot be confirmed as that is.
         if !samePlace(was, lanes[index]) { rowSessionChanged(id) }
-        if shouldReattach, session.isAttached { reattach(id, origin: .system) }
+        // Run On is the person's command, so the lane starts on the Mac they chose.
+        if shouldReattach, session.isAttached { reattach(id, origin: .system, intent: .resume) }
     }
 
     /// When this Mac last changed how its lanes are laid out, to the second.
@@ -1925,6 +1939,7 @@ public final class AgentLaneStore: ObservableObject {
         guard let index = lanes.firstIndex(where: { $0.id == id }), lanes[index].isClosable else { return }
         restoredPending.remove(id)
         launchReattachPending.remove(id)
+        selectionAwaiting.remove(id)
         reattachWaiting.removeValue(forKey: id)
         sessions[id]?.detach()
         sessions.removeValue(forKey: id)
@@ -3031,6 +3046,8 @@ public final class AgentLaneStore: ObservableObject {
     public func adopt(_ id: AgentLane.ID, into section: String?, attach: Bool = true) {
         guard detachedIDs.contains(id), let index = lanes.firstIndex(where: { $0.id == id }),
               let session = sessions[id] else { return }
+        // Asked while the row is still a found one, whose exact session the sweep names.
+        let answer = attach && !session.isAttached ? runAnswer(for: session) : nil
         detachedIDs.remove(id)
         var lane = lanes[index]
         lane.isClosable = true
@@ -3044,7 +3061,13 @@ public final class AgentLaneStore: ObservableObject {
         lanes[index] = lane
         session.update(lane: lane)
         layout.move(id, to: section)
-        if attach { attachInBackground(id) }
+        if case .running(let launch)? = answer {
+            reattachQuietly(id, with: launch)
+        } else if answer != nil {
+            // Ended since it was found: kept as a stopped row, and saved as one.
+            restoredPending.insert(id)
+            selectionAwaiting.insert(id)
+        }
         objectWillChange.send()
     }
 
@@ -3173,7 +3196,12 @@ public final class AgentLaneStore: ObservableObject {
                   let attach = session.backend.attachLaunch(for: session.lane, sessionName: name,
                                                             shell: AgentLaneSession.loginShell) {
             attachOnly(id, with: attach, focus: focus)
-        } else if effectiveHostSessions != nil {
+        } else if case .running(let launch) = runAnswer(for: session) {
+            attachOnly(id, with: launch, focus: focus)
+        } else {
+            // Attached by itself if its session turns out to be running, or starts running later.
+            if session.endedSession == nil { selectionAwaiting.insert(id) }
+            guard effectiveHostSessions != nil else { return }
             launchAttachPending = id
             attachPendingFromHosts()
         }
@@ -3223,6 +3251,7 @@ public final class AgentLaneStore: ObservableObject {
     func reattachOpenLanes() {
         enterPass()
         defer { leavePass() }
+        attachAwaitingSelections()
         queueUnconsideredRows()
         guard !launchReattachPending.isEmpty else { return }
         if statusFeed == nil, effectiveHostSessions == nil, listingHosts == nil, discovered.isEmpty {
@@ -3231,8 +3260,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         // A row that has just appeared is matched against what the presence sources last listed, so a session that
         // was already running is attached now and not let go as unlisted.
-        let fed = statusFeed?.presence ?? []
-        let listed = presenceAnswered ? (fed.isEmpty ? (lastPresence ?? []) : fed) : []
+        let listed = listedPresence
         if !listed.isEmpty { apply(presence: listed) }
         for id in launchReattachPending.sorted() {
             guard let session = sessions[id], lanes.contains(where: { $0.id == id }),
@@ -3308,7 +3336,7 @@ public final class AgentLaneStore: ObservableObject {
     /// The attach of a tmux row whose session name is the one its backend derives for it (the folder's name and its
     /// prefix, with the variant), when this Mac's presence lists exactly that name with an agent running in it.
     /// Nothing that matches by folder: another session in the same folder is not this row's.
-    private func derivedNameAttach(for session: AgentLaneSession, presence: [LanePresence]) -> TerminalLaunch? {
+    func derivedNameAttach(for session: AgentLaneSession, presence: [LanePresence]) -> TerminalLaunch? {
         guard session.backend.keepsRunningWhenDetached, session.lane.host == nil,
               let name = session.backend.sessionName(for: session.lane), TmuxLaneSessions.isValidSessionName(name),
               presence.contains(where: { $0.name == name && $0.hasAgent != false }) else { return nil }
@@ -3316,7 +3344,7 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     /// Whether a host will not answer for now: it was asked and failed, or it is never asked.
-    private func hostIsSettled(_ host: String) -> Bool {
+    func hostIsSettled(_ host: String) -> Bool {
         let asked = listingHosts.map { HostSessions.askedHosts($0).contains { $0.name == host } } ?? false
         return unknownHosts.contains(host) || !asked
     }
@@ -3410,6 +3438,7 @@ public final class AgentLaneStore: ObservableObject {
         // Another app on this Mac holds this session's terminal: this row shows it running and attaches nothing.
         if deferAttach(session) { return }
         session.resumeOnStart = false
+        session.startsIfNotRunning = false
         session.attachOnlyLaunch = launch
         session.start(configuration: configuration, font: font)
     }
@@ -3417,13 +3446,25 @@ public final class AgentLaneStore: ObservableObject {
     private func attachOnly(_ id: AgentLane.ID, with launch: TerminalLaunch, focus: Bool) {
         guard let session = sessions[id] else { return }
         if deferAttach(session) { return }
-        session.resumeOnStart = false
-        session.attachOnlyLaunch = launch
         // Reattaching what was open at launch is not the person working in it.
         let before = suppressOwnerClaim
         suppressOwnerClaim = true
-        open(id, focus: focus, origin: .system)
+        showAttaching(id, with: launch, focus: focus, origin: .system)
         suppressOwnerClaim = before
+    }
+
+    /// Show a lane, attaching it with `launch`, which only attaches a session known to be running.
+    func showAttaching(_ id: AgentLane.ID, with launch: TerminalLaunch, focus: Bool, origin: LaneChangeOrigin) {
+        guard let session = sessions[id] else { return }
+        let starting = !session.isAttached
+        if starting, session.endedSession == nil, !deferAttach(session) {
+            session.resumeOnStart = false
+            session.startsIfNotRunning = false
+            session.attachOnlyLaunch = launch
+            session.start(configuration: configuration, font: font)
+        }
+        open(id, focus: focus, origin: origin)
+        if starting, session.isAttached, !detachedIDs.contains(id) { claimAfterAttach() }
     }
 
     // MARK: Sessions found on the hub
@@ -3511,7 +3552,7 @@ public final class AgentLaneStore: ObservableObject {
               let listing = hostListings[host] else { return nil }
         let target: HostAttachTarget
         if found.session.kind == ClaudeBackgroundLaneBackend.kind, let id = found.session.agentID,
-           listing.claude.contains(where: { $0.agentID == id && $0.state != .ended }) {
+           listing.claude.contains(where: { $0.agentID == id && $0.isAttachable }) {
             target = .claude(id: id, host: host)
         } else if found.session.kind == TmuxLaneSessions.kind, listing.tmux.contains(found.session.name) {
             target = .tmux(name: found.session.name, host: host)
@@ -3531,6 +3572,9 @@ public final class AgentLaneStore: ObservableObject {
     /// The lane launch shows, waiting for its host to answer so its session
     /// can be attached. Cleared when anything else opens a lane.
     @Published private(set) var launchAttachPending: AgentLane.ID?
+    /// Rows shown without being attached, because their session was not known to be running. Each attaches by itself, and
+    /// only attaches, once its exact session is seen running. A row leaves when it attaches, ends or is put away.
+    var selectionAwaiting: Set<AgentLane.ID> = []
     private(set) var listingHosts: AgentHosts?
 
     /// What this Mac had running, when the app gives no hosts registry: the
@@ -4647,7 +4691,8 @@ public final class AgentLaneStore: ObservableObject {
     @discardableResult
     public func openNewLane(in directory: URL? = nil, backendID: String? = nil, focus: Bool = true,
                             open shouldOpen: Bool = true, section: String? = nil,
-                            followsAgentChoice: Bool = true, separate: Bool = false, origin: LaneChangeOrigin) -> AgentLaneSession? {
+                            followsAgentChoice: Bool = true, separate: Bool = false, origin: LaneChangeOrigin,
+                            intent: LaneOpenIntent? = nil) -> AgentLaneSession? {
         let directory = directory.map(Self.canonicalFolder)
         let id = followsAgentChoice ? newSessionPlan(preferring: backendID, in: directory).backendID
             : backendID ?? configuredNewLaneBackendID
@@ -4667,7 +4712,7 @@ public final class AgentLaneStore: ObservableObject {
             }
             keepsVariant = true
         }
-        return add(lane, focus: focus, open: shouldOpen, after: nil, keepingVariant: keepsVariant, origin: origin)
+        return add(lane, focus: focus, open: shouldOpen, after: nil, keepingVariant: keepsVariant, origin: origin, intent: intent)
     }
 
     /// What happens at launch, as Settings says: reopen the lanes open at
@@ -5110,7 +5155,7 @@ public final class AgentLaneStore: ObservableObject {
             rowSessionChanged(id)
             apply(statusFeed?.records ?? [])
         }
-        open(id, origin: .person)
+        open(id, origin: .person, intent: .resume)
     }
 
     /// Reopen the selected lane as the `index`th choice (zero-based).
@@ -5157,7 +5202,7 @@ public final class AgentLaneStore: ObservableObject {
         session.update(lane: lanes[index])
         session.update(backend: backend)
         rowSessionChanged(id)
-        if wasAttached { reattach(id, origin: .system) }
+        if wasAttached { reattach(id, origin: .system, intent: .resume) }
         apply(statusFeed?.records ?? [])
     }
 
@@ -5244,9 +5289,12 @@ public final class AgentLaneStore: ObservableObject {
             || besideTabsShown.contains(id)
     }
 
-    /// Show a lane, attaching it the first time or after it ended. Opening a
-    /// lane that is already attached only shows it.
-    public func open(_ id: AgentLane.ID, focus: Bool = true, origin: LaneChangeOrigin) {
+    /// Show a lane. With `.select`, the default, its session is attached only when that exact session is known to be
+    /// running: one that is stopped, was never started or is not known yet is shown as it is, and attaches by itself once it
+    /// is seen running. With `.resume` a lane that is not attached is started. Opening an attached lane only shows it.
+    ///
+    /// A button or command that opens a session calls ``openAction(_:focus:)``, which also asks the agent itself first.
+    public func open(_ id: AgentLane.ID, focus: Bool = true, origin: LaneChangeOrigin, intent: LaneOpenIntent = .select) {
         guard let session = sessions[id] else { return }
         launchAttachPending = nil
         showingHome = false
@@ -5267,16 +5315,17 @@ public final class AgentLaneStore: ObservableObject {
         }
         let starting = !session.isAttached
         if !suppressOwnerClaim { claimOwnership(of: session) }
-        start(session)
+        start(session, intent: intent)
         if focus { session.wantsFocus = true }
         updateShown()
-        if starting, !detachedIDs.contains(id) { claimAfterAttach() }
+        if starting, session.isAttached, !detachedIDs.contains(id) { claimAfterAttach() }
         if origin == .person {
             cancelNetworkReattach(id)
             noteSharedSelectionChange()
             // The person has taken the view: an earlier automatic attach no longer has a say in closing it.
             automaticViewOperations.removeValue(forKey: id)
-            openLaneCoordinator?.personOpened(id); openLaneCoordinator?.personSelected(id)
+            if session.isAttached { openLaneCoordinator?.personOpened(id) }
+            openLaneCoordinator?.personSelected(id)
         }
     }
 
@@ -5613,6 +5662,7 @@ public final class AgentLaneStore: ObservableObject {
     public func detach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
         guard let session = sessions[id], session.isAttached else { return }
         automaticViewOperations.removeValue(forKey: id)
+        selectionAwaiting.remove(id)
         session.detach()
         if origin == .person {
             openLaneCoordinator?.personClosed(id)
@@ -5627,16 +5677,19 @@ public final class AgentLaneStore: ObservableObject {
         objectWillChange.send()
     }
 
-    public func reattach(_ id: AgentLane.ID, origin: LaneChangeOrigin) {
+    /// The person's Reattach: attach the lane's session again, continuing it when it is stopped. Any other caller only
+    /// attaches a running session, unless it passes `.resume` for something the person asked for.
+    public func reattach(_ id: AgentLane.ID, origin: LaneChangeOrigin, intent: LaneOpenIntent? = nil) {
         guard let session = sessions[id] else { return }
         if session.endedSession != nil { return reattachEnded(session, origin: origin) }
         // One action for a Claude background row: its running session is attached, and its stopped one resumes by the same
         // exact id. Only the person's command resumes; nothing automatic wakes a stopped session.
+        let intent = intent ?? (origin == .person ? .resume : .select)
         if origin == .person, session.attachOnlyLaunch == nil, canResumeBackground(id) {
             return openClaudeRow(id, focus: true, restart: true)
         }
         session.detach()
-        open(id, origin: origin)
+        open(id, origin: origin, intent: intent)
     }
 
     /// End the lane's session, not just the terminal here. Its conversation
@@ -5749,6 +5802,7 @@ public final class AgentLaneStore: ObservableObject {
         sessions.removeValue(forKey: id)
         forgetEndedSession(id)
         reattachAwaiting.remove(id)
+        selectionAwaiting.remove(id)
         makeSession(for: lanes[index])
         apply(statusFeed?.records ?? [])
         objectWillChange.send()
@@ -5763,6 +5817,7 @@ public final class AgentLaneStore: ObservableObject {
         if hidingSessions { hideSessions(of: closed, backend: backends[closed.backendID]) }
         restoredPending.remove(id)
         launchReattachPending.remove(id)
+        selectionAwaiting.remove(id)
         reattachWaiting.removeValue(forKey: id)
         forgetEndedSession(id)
         if !detachedIDs.contains(id) { sharedLanes?.closed(id) }
@@ -6174,7 +6229,7 @@ public final class AgentLaneStore: ObservableObject {
         }
         if !stoppingBackground, !forced, isBackgroundLive(id) {
             // Running after all: attach it rather than do nothing.
-            open(id, origin: .person)
+            open(id, origin: .person, intent: .resume)
             return
         }
         let launch = backend.resumeLaunch(for: session.lane, shortID: short, shell: AgentLaneSession.loginShell,
@@ -6184,7 +6239,7 @@ public final class AgentLaneStore: ObservableObject {
         session.attachOnlyLaunch = launch
         // The person's own command may start a row whose pane ended; nothing automatic may.
         session.permitsGuardedStart = true
-        open(id, origin: .person)
+        open(id, origin: .person, intent: .resume)
         session.permitsGuardedStart = false
         if session.isAttached, session.endedSession != nil { setEndedSession(nil, on: session) }
     }
@@ -6222,7 +6277,7 @@ public final class AgentLaneStore: ObservableObject {
         session.resumeOnStart = false
         session.attachOnlyLaunch = launch
         session.permitsGuardedStart = true
-        open(id, origin: .person)
+        open(id, origin: .person, intent: .resume)
         session.permitsGuardedStart = false
         if session.isAttached, session.endedSession != nil { setEndedSession(nil, on: session) }
     }
@@ -6267,7 +6322,7 @@ public final class AgentLaneStore: ObservableObject {
             resumeBackground(id, stoppingBackground: false, forced: true)
         case .attach:
             if restart { session.detach() }
-            open(id, focus: focus, origin: .person)
+            open(id, focus: focus, origin: .person, intent: .resume)
         }
     }
 
@@ -6282,7 +6337,7 @@ public final class AgentLaneStore: ObservableObject {
         if !session.isAttached, session.attachOnlyLaunch == nil, canResumeBackground(id) {
             return openClaudeRow(id, focus: focus, restart: false)
         }
-        open(id, focus: focus, origin: .person)
+        open(id, focus: focus, origin: .person, intent: .resume)
     }
 
     /// Tell each Claude background backend which row holds which id.
@@ -6308,7 +6363,7 @@ public final class AgentLaneStore: ObservableObject {
     /// How many running rows share the "nothing attached" warning when it holds for all of them; 0 when it does not.
     @Published public private(set) var orphanSummaryCount = 0
 
-    private var lastPresence: [LanePresence]?
+    var lastPresence: [LanePresence]?
 
     /// A row running in tmux, as the presence sources list it: its session is a tmux session, so a Claude background
     /// session that shares its name or folder is a session of its own, never this row's, whatever the row saved.
@@ -6838,7 +6893,7 @@ public final class AgentLaneStore: ObservableObject {
         return true
     }
 
-    private func updateShown() {
+    func updateShown() {
         for (id, session) in sessions {
             session.isSelected = id == selectedID || id == splitID
             // With several rows selected the detail pane shows how many, not a terminal.

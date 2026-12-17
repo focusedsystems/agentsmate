@@ -151,8 +151,8 @@ final class EveryClaudeAttachIsGuardedTests: XCTestCase {
         let launch = try XCTUnwrap(HostSessions.launch(.claude(id: "f4eced18", host: nil), lane: AgentLane(id: "x", title: "X", directory: URL(fileURLWithPath: "/w"), backendID: "bg"),
                                                        shell: "/bin/zsh", config: HostSessionsConfiguration()))
         let line = try XCTUnwrap(launch.arguments.last)
-        XCTAssertTrue(line.hasPrefix(ClaudeAttachGuard.watchMarker), line)
-        XCTAssertTrue(line.hasSuffix("attach 'f4eced18'"), line)
+        XCTAssertTrue(line.hasSuffix(ClaudeAttachGuard.watchMarker + "exec 'claude' attach 'f4eced18'"), line)
+        XCTAssertTrue(line.hasPrefix("'claude' agents --json"), "it looks whether the session runs first")
         XCTAssertTrue(launch.watchesClaudeAttach)
     }
 

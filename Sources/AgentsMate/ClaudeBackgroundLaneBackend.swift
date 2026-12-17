@@ -194,6 +194,12 @@ public struct ClaudeBackgroundLaneBackend: LaneBackend {
         return records.contains { $0.agentID == id && $0.state != .ended } ? .live : .stopped
     }
 
+    /// Whether the shared list shows `id` in a state an attach leaves as it is, see ``AgentsMateStatus/LaneStatus/isAttachable``.
+    func isAttachable(_ id: String) -> Bool {
+        guard let data = try? Data(contentsOf: agentsListCache) else { return false }
+        return ClaudeAgentsList.parse(data, includeInteractive: false).contains { $0.agentID == id && $0.isAttachable }
+    }
+
     /// What the shared list showed running, and when it was written.
     public struct ListedLive: Equatable, Sendable {
         public var ids: Set<String>

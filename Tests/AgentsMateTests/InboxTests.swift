@@ -61,7 +61,7 @@ final class InboxStoreTests: XCTestCase {
         let store = makeStore()
         store.sync(lanes: [lane("a"), lane("b")])
         XCTAssertEqual(store.selectedID, "a")
-        store.attachInBackground("b")
+        store.attachInBackground("b", intent: .resume)
         let b = store.sessions["b"]!
         XCTAssertTrue(b.isAttached)
         XCTAssertFalse(b.wantsFocus)

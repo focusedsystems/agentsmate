@@ -488,14 +488,14 @@ enum HostSessions {
         let bindingApplies = DetachedSessions.runsClaude(backend)
         if bindingApplies, let bound = listing.bindings[config.bindingKey(lane)] {
             let found = live.filter { $0.agentID == bound }
-            if found.count == 1, let id = found[0].agentID { return .claude(id: id, host: remoteHost) }
+            if found.count == 1, found[0].isAttachable, let id = found[0].agentID { return .claude(id: id, host: remoteHost) }
             // Bound to a session the host no longer lists: nothing to attach.
             return nil
         }
         // A row that knows its session's short id attaches that one only.
         if backend is ClaudeBackgroundLaneBackend, let held = lane.agentSessionID, isValidAgentID(held) {
             let found = live.filter { $0.agentID == held }
-            if found.count == 1 { return .claude(id: held, host: remoteHost) }
+            if found.count == 1, found[0].isAttachable { return .claude(id: held, host: remoteHost) }
             return nil
         }
         let name = backend.sessionName(for: lane)
@@ -504,7 +504,7 @@ enum HostSessions {
             let found = live.filter { record in
                 record.lane == name && record.directory.map(LaneStatusMatch.normalizedPath) == folder
             }
-            if found.count == 1, let id = found[0].agentID { return .claude(id: id, host: remoteHost) }
+            if found.count == 1, found[0].isAttachable, let id = found[0].agentID { return .claude(id: id, host: remoteHost) }
             return nil
         }
         if let name, TmuxLaneSessions.isValidSessionName(name), listing.tmux.contains(name) {
@@ -524,7 +524,8 @@ enum HostSessions {
         case .claude(let id, let on):
             guard isValidAgentID(id) else { return nil }
             // This Mac's terminal watches the process itself; another host's shell has to carry its own guard.
-            attach = ClaudeAttachGuard.line(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id), mode: on == nil ? .app : .shell)
+            attach = ClaudeAttachGuard.runningCheck(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id))
+                + ClaudeAttachGuard.line(claude: ShellQuote.quote(config.claude), id: ShellQuote.quote(id), mode: on == nil ? .app : .shell)
             host = on
         case .tmux(let name, let on):
             guard TmuxLaneSessions.isValidSessionName(name) else { return nil }

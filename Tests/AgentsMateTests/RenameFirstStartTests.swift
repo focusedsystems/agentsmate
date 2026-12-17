@@ -39,7 +39,7 @@ final class RenameFirstStartTests: XCTestCase {
         XCTAssertEqual(session.titleSync.pending, "Mine")
         let binding = session.renameBinding
         routeToAnotherMac(store)
-        store.open("r", focus: false, origin: .system)
+        store.open("r", focus: false, origin: .system, intent: .resume)
         XCTAssertEqual(store.lanes[0].backendID, "remote", "the preparation did change what the row runs")
         XCTAssertEqual(store.lanes[0].host, "mac-b")
         XCTAssertNotNil(session.backend.renameCommand, "and the new agent supports renames")
@@ -68,7 +68,7 @@ final class RenameFirstStartTests: XCTestCase {
             }
             store.rename("r", to: "Mine")
             if proof == .startedAndDetached {
-                store.open("r", focus: false, origin: .system)
+                store.open("r", focus: false, origin: .system, intent: .resume)
                 XCTAssertEqual(session.titleSync.pending, "Mine", "an ordinary first start changes nothing")
                 store.detachAll()
                 XCTAssertNil(session.record, "nothing was recorded for it")
@@ -82,7 +82,7 @@ final class RenameFirstStartTests: XCTestCase {
             }
             XCTAssertEqual(session.titleSync.pending, "Mine", "\(proof): queued before the switch")
             routeToAnotherMac(store)
-            store.open("r", focus: false, origin: .system)
+            store.open("r", focus: false, origin: .system, intent: .resume)
             XCTAssertNil(session.titleSync.pending, "\(proof): a row that had a session is switched, so its queued name is dropped")
             XCTAssertNil(session.titleSync.acknowledged, "\(proof)")
         }
@@ -94,11 +94,11 @@ final class RenameFirstStartTests: XCTestCase {
         store.rename("r", to: "Mine")
         let session = try XCTUnwrap(store.sessions["r"])
         store.willStartLane = { lane in var lane = lane; lane.sessionName = "wrapper-one"; return lane }
-        store.open("r", focus: false, origin: .system)
+        store.open("r", focus: false, origin: .system, intent: .resume)
         XCTAssertEqual(session.titleSync.pending, "Mine", "a name the row did not have yet is not a switch")
         store.detachAll()
         store.willStartLane = { lane in var lane = lane; lane.sessionName = "wrapper-two"; return lane }
-        store.open("r", focus: false, origin: .system)
+        store.open("r", focus: false, origin: .system, intent: .resume)
         XCTAssertNil(session.titleSync.pending, "another session than the row had, with a nil record")
     }
 }

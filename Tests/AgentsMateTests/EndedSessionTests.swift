@@ -560,7 +560,7 @@ final class EndedSessionStoreTests: XCTestCase {
             switch change {
             case .reattached:
                 r.store.setEndedSession(nil, on: r.session!)
-                r.store.open("a", origin: .person)
+                r.store.open("a", origin: .person, intent: .resume)
             case .moved:
                 r.store.setHost("a", to: "another-mac", reattach: false)
             case .renamedToAnotherSession:
@@ -786,7 +786,7 @@ final class EndedSessionStoreTests: XCTestCase {
         r.store.clearEndedSession(r.session!)
         XCTAssertNil(r.session?.endedSession)
         XCTAssertEqual(r.defaults.stringArray(forKey: r.store.keys.endedSessions) ?? [], [])
-        r.store.open("a", origin: .person)
+        r.store.open("a", origin: .person, intent: .resume)
         XCTAssertEqual(r.starts.count, 1, "an ordinary row starts as it always did")
     }
 

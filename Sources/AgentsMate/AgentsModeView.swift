@@ -863,8 +863,6 @@ struct LaneTerminalPane: View {
                 TerminalHost(session: session, store: store, place: place)
                     .id("\(session.id)#\(session.generation)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.launchAttachPending == session.id {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let other = session.openElsewhere, session.endedSession == nil {
                 // Another app on this Mac has the terminal: one terminal per session per Mac. Opening brings that app
                 // forward at this row; nothing is attached here.
@@ -882,23 +880,8 @@ struct LaneTerminalPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .contain)
             } else {
-                // Nothing runs for this lane yet: say so and offer to start
-                // it, rather than a spinner that never ends.
-                VStack(spacing: 10) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.secondary)
-                    Text(session.title).font(.title3)
-                    Text("Not attached").foregroundStyle(.secondary)
-                    // A row whose session ended starts nothing here: its own bar below reattaches exactly that session.
-                    if session.endedSession == nil {
-                        Button("Start Session") { store.openAction(session.id) }
-                            .keyboardShortcut(.defaultAction)
-                            .controlSize(.large)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityElement(children: .contain)
+                // Not attached: what it last said, read only, and Resume. Showing it starts nothing.
+                LaneStoppedPane(session: session, store: store)
             }
             if let way = store.endedAgentWayOut(for: session) {
                 Divider()

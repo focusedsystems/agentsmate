@@ -482,8 +482,8 @@ rows and rows for sessions on the hub. Every app does this, with no setting:
   takes no focus and claims no ownership, so what shows stays All Agents or
   the selected lane (`launchShows`). It never resumes, creates, stops or
   renames anything.
-- A session that has ended stays an inactive row and nothing starts; clicking
-  it later starts a new one.
+- A session that has ended stays an inactive row and nothing starts, not even
+  when it is clicked; its pane's Resume continues it.
 - A host that has not answered is waited for, and one that never does leaves
   its lanes inactive.
 - A lane on any other backend, such as a Codex lane that is not in tmux, is

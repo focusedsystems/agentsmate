@@ -49,8 +49,10 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         store.open("a", origin: .system)
         XCTAssertTrue(coordinator.replica.queue.isEmpty, "restore, sync and auto-open are not the person")
         store.open("a", origin: .person)
-        XCTAssertTrue(kinds.contains("open:t-alpha"))
         XCTAssertTrue(kinds.contains("select:t-alpha"))
+        XCTAssertFalse(kinds.contains("open:t-alpha"), "a stopped lane that was only selected is not an open one")
+        store.openAction("a")
+        XCTAssertTrue(kinds.contains("open:t-alpha"))
         let before = coordinator.replica.queue.count
         store.close("b", origin: .system)
         store.detach("a", origin: .system)
@@ -58,7 +60,7 @@ final class StoreOpenLaneHooksTests: XCTestCase {
     }
 
     func testTheMenuAndShortcutCommandsArePersonOrigin() async {
-        store.open("a", origin: .person)
+        store.openAction("a")
         await coordinator.waitUntilIdle()
         store.perform(.close, on: store.sessions["a"]!, openWindow: nil)
         await coordinator.waitUntilIdle()
@@ -66,7 +68,7 @@ final class StoreOpenLaneHooksTests: XCTestCase {
     }
 
     func testStopAgentRecordsTheLaneAsNoLongerOpen() async {
-        store.open("a", origin: .person)
+        store.openAction("a")
         await coordinator.waitUntilIdle()
         let key = OpenLaneKey(kind: "tmux", host: "hub-mac", session: "t-alpha")!
         XCTAssertNotNil(coordinator.replica.effective.lane(key))
@@ -145,9 +147,10 @@ final class StoreOpenLaneHooksTests: XCTestCase {
         coordinator.personOpened("L-none")      // no such lane: records nothing, keeps the queue empty
         let before = coordinator.replica.queue.count
         store.cycle(by: 3)
-        let opens = coordinator.replica.queue.dropFirst(before).filter { $0.kind == .open }.map { $0.key.session ?? "" }
+        let opens = coordinator.replica.queue.dropFirst(before).filter { $0.kind == .select }.map { $0.key.session ?? "" }
+        XCTAssertFalse(coordinator.replica.queue.contains { $0.kind == .open }, "and nothing is started")
         XCTAssertEqual(store.selectedID, store.displayOrder[(store.displayOrder.firstIndex { $0.id == "a" }! + 3) % store.displayOrder.count].id)
-        XCTAssertEqual(opens.count, 1, "exactly one open is recorded")
+        XCTAssertEqual(opens.count, 1, "exactly one choice is recorded")
         XCTAssertEqual(opens, [store.openLaneKey(forLane: store.selectedID ?? "")?.session ?? "?"], "and it is the lane landed on")
     }
 
