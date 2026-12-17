@@ -14,7 +14,7 @@ public struct AgentLaneShortcutsSection: View {
 
     public var body: some View {
         Section {
-            ForEach(LaneShortcutAction.allCases) { action in
+            ForEach(LaneShortcutAction.allCases.filter { $0 != .chatBesideTabs || store.chatBesideTabs.isAdopted }) { action in
                 LabeledContent(action.title) {
                     ShortcutRecorderButton(
                         binding: store.shortcuts.binding(for: action),

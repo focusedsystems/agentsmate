@@ -459,6 +459,16 @@ public final class AgentLaneStore: ObservableObject {
     @Published public internal(set) var lanesHaveKeyboard = false
     let keyboard = LaneKeyboardTracker()
 
+    /// The rows a column beside the tabs draws now (``ChatBesideTabs``): on screen, so seen, as the selected row is
+    /// while the lanes show.
+    var besideTabsShown: Set<AgentLane.ID> = [] {
+        didSet { if besideTabsShown != oldValue { updateShown() } }
+    }
+    /// Which view has each session's terminal, across windows and places.
+    let terminalHosting = TerminalHosting()
+    /// The chat beside the tabs. Made the first time something asks for it.
+    public private(set) lazy var chatBesideTabs = ChatBesideTabs(store: self, defaults: defaults, prefix: keys.prefix)
+
     /// Whether the lanes are on screen; set by the view that shows them.
     public var isShowing = false {
         didSet {
@@ -5138,6 +5148,7 @@ public final class AgentLaneStore: ObservableObject {
         noteHeldElsewhere(session)
         session.isSelected = id == selectedID || id == splitID
         session.isShown = isShowing && !isHomeShown && multiSelection.count < 2 && session.isSelected
+            || besideTabsShown.contains(id)
     }
 
     /// Show a lane, attaching it the first time or after it ended. Opening a
@@ -6635,6 +6646,7 @@ public final class AgentLaneStore: ObservableObject {
             session.isSelected = id == selectedID || id == splitID
             // With several rows selected the detail pane shows how many, not a terminal.
             session.isShown = isShowing && !isHomeShown && multiSelection.count < 2 && session.isSelected
+                || besideTabsShown.contains(id)
             if session.isShown { notifier?.clear(id) }
         }
     }

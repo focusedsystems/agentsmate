@@ -634,6 +634,8 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             ForEach(store.accessoryLanes) { lane in
                 if let accessory = lane.accessory { AgentAccessoryLaneButton(store: store, lane: lane, accessory: accessory) }
             }
+            // Keep Beside Tabs for the selected row, only in an app that shows a chat beside its tabs.
+            ChatBesideTabsKeepButton(store: store, chat: store.chatBesideTabs)
             NewSessionMenuButton(store: store, group: { store.newSessionGroupForSelection },
                                  help: "Start a \(labels.laneNoun): open a workspace, or pick an agent and a folder",
                                  label: "New \(labels.laneNoun.capitalized)")
@@ -803,6 +805,8 @@ public extension AgentsModeView where Accessory == EmptyView {
 struct LaneTerminalPane: View {
     @ObservedObject var session: AgentLaneSession
     let store: AgentLaneStore
+    /// Agents mode, or the column beside the tabs.
+    var place: TerminalPlace = .agents
 
     /// What the bar under an ended terminal says. A row an app asked to close when its session ends says only what is known
     /// about that session; any other row keeps the text it always had.
@@ -856,7 +860,7 @@ struct LaneTerminalPane: View {
             }
             BringSessionBanner(session: session, flow: store.bringSession, store: store)
             if session.isStarted {
-                TerminalHost(session: session, store: store)
+                TerminalHost(session: session, store: store, place: place)
                     .id("\(session.id)#\(session.generation)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.launchAttachPending == session.id {
@@ -1545,6 +1549,13 @@ final class TerminalContainer: NSView {
             })
         }
         store?.keyboard.watch(window)
+        if window == nil {
+            releaseHosting()
+        } else if place == .column || placeholder != nil, let session, session.view.superview !== self {
+            // A column claims once it is in a window, where it can tell whether the holder is in the same one; so
+            // does a host that was turned away before it had a window.
+            claim(explicit: false)
+        }
         focusIfWanted()
     }
 
@@ -1565,6 +1576,8 @@ final class TerminalContainer: NSView {
               !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               window.childWindows?.contains(where: { $0.isVisible }) != true else { return }
         if let text = window.firstResponder as? NSText, text.isFieldEditor { return }
+        // The column beside a tab gives the keyboard back only to its own terminal: the tab keeps it otherwise.
+        if place == .column, lastFocused !== view { return }
         var target: NSResponder = view
         if let last = lastFocused, last !== window {
             if let v = last as? NSView {
@@ -1574,6 +1587,82 @@ final class TerminalContainer: NSView {
         if window.firstResponder !== target { window.makeFirstResponder(target) }
         store?.updateLanesHaveKeyboard()
     }
+
+    // MARK: Hosting
+
+    /// Agents mode or the column beside the tabs.
+    var place: TerminalPlace = .agents
+    private var placeholder: NSView?
+
+    /// Take the session's terminal if no other window should keep it, else
+    /// show a placeholder with Show Here. `explicit` is the person's Show Here.
+    func claim(explicit: Bool) {
+        guard let session else { return }
+        let hosting = store?.terminalHosting
+        if let hosting, !explicit, !hosting.mayTake(session.id, host: self, place: place) {
+            showPlaceholder()
+            hosting.wait(session.id, host: self)
+            return
+        }
+        attachView()
+        hosting?.took(session.id, host: self, place: place, explicit: explicit)
+        if explicit {
+            session.wantsFocus = true
+            focusIfWanted()
+        }
+    }
+
+    /// A host that was turned away tries again: the holder has gone.
+    func retake() {
+        guard let session, session.view.superview !== self else { return }
+        claim(explicit: false)
+    }
+
+    /// Another host took the terminal: say where it went, and wait for it.
+    func lostView() {
+        guard let session, session.view.superview !== self else { return }
+        if window != nil { showPlaceholder() }
+        store?.terminalHosting.wait(session.id, host: self)
+    }
+
+    /// This host no longer shows the session.
+    func releaseHosting() {
+        guard let session else { return }
+        store?.terminalHosting.release(session.id, host: self)
+    }
+
+    private func attachView() {
+        guard let session else { return }
+        placeholder = nil
+        subviews.forEach { $0.removeFromSuperview() }
+        session.view.removeFromSuperview()
+        session.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(session.view)
+        NSLayoutConstraint.activate([
+            session.view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            session.view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: AgentTerminalView.hiddenScrollerWidth),
+            session.view.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            session.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        focusIfWanted()
+    }
+
+    private func showPlaceholder() {
+        guard let session, placeholder == nil else { return }
+        if session.view.superview === self { session.view.removeFromSuperview() }
+        let view = NSHostingView(rootView: ShownElsewhereView(title: session.title) { [weak self] in
+            self?.claim(explicit: true)
+        })
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: leadingAnchor), view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            view.topAnchor.constraint(equalTo: topAnchor), view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        placeholder = view
+    }
+
+    var showsPlaceholder: Bool { placeholder != nil }
 
     func focusIfWanted() {
         guard let session, session.wantsFocus, let window else { return }
@@ -1591,34 +1680,59 @@ final class TerminalContainer: NSView {
 struct TerminalHost: NSViewRepresentable {
     @ObservedObject var session: AgentLaneSession
     let store: AgentLaneStore
+    /// Agents mode, or the column beside the tabs (``ChatBesideTabs``).
+    var place: TerminalPlace = .agents
 
     func makeNSView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
         container.wantsLayer = true
         container.layer?.masksToBounds = true
         container.store = store
-        attach(to: container)
+        container.place = place
+        container.session = session
+        // Agents takes the view at once, as it always has. A column waits until it is in a window, so it can tell
+        // whether the holder is in the same one.
+        if place == .agents { container.claim(explicit: false) }
         return container
     }
 
     func updateNSView(_ container: TerminalContainer, context: Context) {
-        if session.view.superview !== container { attach(to: container) }
+        if container.session !== session {
+            container.releaseHosting()
+            container.session = session
+        }
+        if session.view.superview !== container, container.place == .agents || container.window != nil {
+            container.claim(explicit: false)
+        }
         container.focusIfWanted()
     }
 
-    private func attach(to container: TerminalContainer) {
-        container.session = session
-        container.subviews.forEach { $0.removeFromSuperview() }
-        session.view.removeFromSuperview()
-        session.view.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(session.view)
-        NSLayoutConstraint.activate([
-            session.view.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-            session.view.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: AgentTerminalView.hiddenScrollerWidth),
-            session.view.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
-            session.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        container.focusIfWanted()
+    static func dismantleNSView(_ container: TerminalContainer, coordinator: ()) {
+        container.releaseHosting()
+    }
+}
+
+/// What a host shows while another window has the session's terminal.
+struct ShownElsewhereView: View {
+    let title: String
+    let showHere: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "macwindow.on.rectangle")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Shown in Another Window").font(.headline)
+            Text(title).foregroundStyle(.secondary).lineLimit(1)
+            Button("Show Here", action: showHere)
+                .controlSize(.large)
+                .help("Move \(title)'s terminal into this window. The other window shows this note instead.")
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+        .accessibilityElement(children: .contain)
     }
 }
 

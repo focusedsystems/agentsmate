@@ -56,6 +56,8 @@ public struct AgentLaneCommands: Commands {
                 allAgentsButton
                 Divider()
             }
+            // Only once the app shows a chat beside its tabs.
+            ChatBesideTabsMenuItem(store: store, chat: store.chatBesideTabs)
         }
         CommandMenu(menuTitle) {
             // The only binding of ⇧⌘A: the switcher's Agents segment carries none.

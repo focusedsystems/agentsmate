@@ -6,6 +6,8 @@ public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identif
     case next, previous, clear, newLane, closeLane, closeKeepRunning, stopAgent, split, maximize, togglePanel
     case biggerFont, smallerFont, resetFont, jumpToUnread, goToLane, messageAgent, back, forward, reattach, home, takeOverHere, openInOwnerApp, openWorkspace
     case reopenSameAgent, reopenClaudeRemote, reopenCodexRemote, reopenClaudeDirect, reopenCodexDirect
+    /// The chat beside the tabs (``ChatBesideTabs``): offered only in an app that has put it in a window.
+    case chatBesideTabs
 
     /// The kind of Reopen As choice this action picks.
     public var reopenKind: LaneReopenChoice.Kind? {
@@ -51,6 +53,7 @@ public enum LaneShortcutAction: String, CaseIterable, Codable, Sendable, Identif
         case .reopenCodexRemote: "Reopen As Codex (remote)"
         case .reopenClaudeDirect: "Reopen As Claude (direct)"
         case .reopenCodexDirect: "Reopen As Codex (direct)"
+        case .chatBesideTabs: "Show Chat Beside Tabs"
         }
     }
 
@@ -205,6 +208,9 @@ public struct LaneShortcutBindings: Codable, Equatable, Sendable {
         .reopenCodexRemote: .init("x", command: true, shift: true),
         .reopenClaudeDirect: .init("c", command: true, shift: true, option: true),
         .reopenCodexDirect: .init("x", command: true, shift: true, option: true),
+        // ⌃⌘J, beside the apps' ⌘J for Agents: the chat comes along to the tab. ⌥⌘0, the usual inspector key, is
+        // taken in the apps, and ⌃⌘J is free in every app, here and in the system.
+        .chatBesideTabs: .init("j", command: true, control: true),
     ]
 
     private enum CodingKeys: String, CodingKey { case overrides }

@@ -257,24 +257,31 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
     private let onSelect: () -> Void
     private let sidebar: Binding<NavigationSplitViewVisibility>?
     private let trailing: Trailing?
+    private let chatWindow: String
 
     /// `onSelect` runs when an app tab is chosen, the open one included, and
     /// must leave Agents mode: choosing a tab while Agents is on is how the
     /// person leaves it. `sidebar`, when the app has one, adds the toggle
     /// that leads the toolbar while the sidebar is collapsed (the one that
     /// leads an open sidebar is ``View/agentsSidebarToggle(_:)``).
+    ///
+    /// Once the app shows a chat beside its tabs (``View/agentChatBesideTabs(_:window:showAgents:)``),
+    /// the toolbar ends with its toggle, read from `agent.store`. `chatWindow`
+    /// is the key the window's column was given.
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                 selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
+                chatWindow: String = "main",
                 onSelect: @escaping () -> Void = {}, @ToolbarContentBuilder trailing: () -> Trailing) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  sidebar: sidebar, onSelect: onSelect, content: trailing())
+                  sidebar: sidebar, chatWindow: chatWindow, onSelect: onSelect, content: trailing())
     }
 
     private init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                  selection: Binding<ID>, windowWidth: CGFloat,
-                 sidebar: Binding<NavigationSplitViewVisibility>?, onSelect: @escaping () -> Void,
+                 sidebar: Binding<NavigationSplitViewVisibility>?, chatWindow: String, onSelect: @escaping () -> Void,
                  content: Trailing?) {
+        self.chatWindow = chatWindow
         self.sidebar = sidebar
         self.agent = agent
         self.history = history
@@ -313,6 +320,13 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
         // Push every trailing control to the window's right edge.
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if let trailing { trailing }
+        // The chat beside the tabs, in the same place in every app, once the app has the column.
+        if let store = agent?.store, store.chatBesideTabs.isAdopted {
+            ToolbarItem(placement: .primaryAction) {
+                ChatBesideTabsToolbarToggle(chat: store.chatBesideTabs, windowKey: chatWindow,
+                                            agentsOn: agent?.isOn == true, leaveAgents: onSelect)
+            }
+        }
     }
 }
 
@@ -346,9 +360,10 @@ extension AgentsMainToolbar where Trailing == AgentsNoTrailing {
     public init(agent: AgentsToolbarAgent?, history: AgentsToolbarHistory, tabs: [CollapsingTab<ID>],
                 selection: Binding<ID>, windowWidth: CGFloat,
                 sidebar: Binding<NavigationSplitViewVisibility>? = nil,
+                chatWindow: String = "main",
                 onSelect: @escaping () -> Void = {}) {
         self.init(agent: agent, history: history, tabs: tabs, selection: selection, windowWidth: windowWidth,
-                  sidebar: sidebar, onSelect: onSelect, content: nil)
+                  sidebar: sidebar, chatWindow: chatWindow, onSelect: onSelect, content: nil)
     }
 }
 
