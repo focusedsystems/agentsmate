@@ -6674,6 +6674,13 @@ public final class AgentLaneStore: ObservableObject {
                 if session.titleSync != before { saveTitleSync(id) }
             }
         }
+        // A row whose record names another thread than the one just bound drops that record now, not at the next
+        // status change.
+        let disagreeing = asked.keys.contains { id in
+            guard let bound = codexBindings[id], bound.confirmedAt == now, let named = sessions[id]?.record?.sessionID else { return false }
+            return named.lowercased() != bound.thread.lowercased()
+        }
+        if disagreeing, let records = statusFeed?.records { apply(records) }
         // A rename waiting for this look goes now, to the thread the look has just confirmed; one whose row has
         // no thread says so.
         for (id, ask) in asked where current[id]?.ask == ask && sessions[id]?.titleSync.hasPending == true {
