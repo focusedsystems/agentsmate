@@ -57,7 +57,22 @@ final class ChatBesideTabsHarnessTests: XCTestCase {
             own.draw(in: place(terminal.convert(terminal.bounds, to: view)))
             NSGraphicsContext.restoreGraphicsState()
         }
-        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        // A window draws its background under everything; cacheDisplay does not, so a translucent pixel (the separator is
+        // `separatorColor`, about 10% white or black) would stay transparent and a viewer would show it as a hard line.
+        let flat = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: rep.pixelsWide, pixelsHigh: rep.pixelsHigh,
+                                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        flat.size = rep.size
+        let flatContext = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: flat))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = flatContext
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            NSRect(origin: .zero, size: rep.size).fill()
+        }
+        rep.draw(in: NSRect(origin: .zero, size: rep.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        let data = try XCTUnwrap(flat.representation(using: .png, properties: [:]))
         try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
     }
 
@@ -65,8 +80,12 @@ final class ChatBesideTabsHarnessTests: XCTestCase {
         guard let dir = ProcessInfo.processInfo.environment["AGENTSMATE_CHATCOLUMN_DIR"] else {
             throw XCTSkip("set AGENTSMATE_CHATCOLUMN_DIR to draw the chat column")
         }
-        tmux = try XCTUnwrap(["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
-            .first(where: FileManager.default.isExecutableFile))
+        // `AGENTSMATE_TEST_TMUX` names a tmux to try before it is installed, as AttachOnlyTmuxTests does.
+        if let named = ProcessInfo.processInfo.environment["AGENTSMATE_TEST_TMUX"], !named.isEmpty {
+            tmux = try XCTUnwrap(FileManager.default.isExecutableFile(atPath: named) ? named : nil, "no tmux at \(named)")
+        } else {
+            tmux = try XCTUnwrap(TmuxBinary.candidates.first(where: FileManager.default.isExecutableFile))
+        }
         socket = "agentsmate-beside-\(getpid())"
         tmuxSession = "beside-harness-\(UInt32.random(in: 0..<1_000_000))"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -155,7 +174,8 @@ final class ChatBesideTabsHarnessTests: XCTestCase {
         let sizes = (try? String(contentsOf: resizeLog, encoding: .utf8)) ?? ""
         let widths = sizes.split(separator: "\n").compactMap { Int($0.split(separator: "x").first ?? "") }
         XCTAssertFalse(widths.contains { $0 < 30 }, "no tiny size on the way: \(sizes)")
-        try "column \(columnWidth) cols, agents \(agentsWidth) cols\nresizes:\n\(sizes)"
+        let version = tmuxRun(["display-message", "-p", "-t", "=\(tmuxSession):", "#{version}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        try "tmux \(tmux), server version \(version)\ncolumn \(columnWidth) cols, agents \(agentsWidth) cols\nresizes:\n\(sizes)"
             .write(to: URL(fileURLWithPath: dir).appendingPathComponent("rehost.txt"), atomically: true, encoding: .utf8)
     }
 }

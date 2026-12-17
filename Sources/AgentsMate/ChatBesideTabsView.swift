@@ -65,10 +65,9 @@ struct ChatBesideTabsModifier: ViewModifier {
         .background(WindowProbe { chat.adopt(window: windowKey, window: $0) })
     }
 
-    /// A one-point separator with a wider grab area, as the dock's own.
+    /// The system separator, the same line as under the column's header, with a wider grab area.
     private var divider: some View {
-        Rectangle()
-            .fill(Color(nsColor: .separatorColor))
+        Divider()
             .frame(width: 1)
             .contentShape(Rectangle().inset(by: -3))
             .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
@@ -233,6 +232,8 @@ struct ChatBesideTabsHeader: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(statusText)
+                    // A borderless menu draws its title this far in from its edge, so the status starts where the title does.
+                    .padding(.leading, ChatBesideTabs.menuTitleInset)
             }
         }
     }

@@ -31,6 +31,9 @@ public final class ChatBesideTabs: ObservableObject {
     nonisolated public static let tabMinimumWidth: CGFloat = 420
     /// The bar over the column's terminal: a title and a status line.
     nonisolated static let headerHeight: CGFloat = 40
+    /// How far in from its edge a borderless menu draws its title (measured on macOS 27); the header's status line is
+    /// moved in by the same amount so the two lines start together.
+    nonisolated static let menuTitleInset: CGFloat = 3
     /// How many chats the fallback remembers.
     static let recentLimit = 20
 
