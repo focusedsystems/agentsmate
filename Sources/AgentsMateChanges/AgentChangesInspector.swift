@@ -40,18 +40,28 @@ public struct AgentChangesOptions {
     }
 }
 
-/// The column's width: about 40 percent of the window until the person drags
-/// it, never more than leaves the terminal a usable width.
+/// The column's width. It opens at about 40 percent of the window, and the
+/// person drags it anywhere from ``minimum`` to what leaves the lane list and
+/// a usable terminal (``terminalMinimum``) beside it.
 public enum AgentChangesWidth {
-    public static let minimum: CGFloat = 280
-    public static let maximum: CGFloat = 900
-    /// The narrowest the terminal is left when the column opens at its ideal width.
-    static let terminalRoom: CGFloat = 420
+    public static let minimum: CGFloat = 320
+    /// The narrowest the terminal is left, and about 80 columns where the screen has room for them.
+    public static let terminalMinimum: CGFloat = 480
+    public static let terminalComfortable: CGFloat = 660
+    /// The per-window key apps need not touch: the slot keeps it.
+    static let windowKey = "agentsmate.changes.columnWidth"
+    /// The app's last dragged width, which a new window starts from. Widths
+    /// saved under earlier keys by layout passes are not read.
+    static let appKey = "agentsmate.changes.lastColumnWidth"
 
-    public static func ideal(stored: Double?, windowWidth: CGFloat) -> CGFloat {
-        let room = max(minimum, windowWidth - terminalRoom)
-        if let stored, stored >= Double(minimum) { return min(CGFloat(stored), maximum, room) }
-        return min(760, room, max(360, (windowWidth * 0.4).rounded()))
+    /// What the column leaves the rest of the window: the lane list at its
+    /// width, the divider and the terminal, at 80 columns when the screen has
+    /// room for those beside the column's minimum, else at 480 points. This
+    /// matches the window minimum `agentWindowMinimumWidth` sets.
+    public static func reserved(listWidth: CGFloat, screen: CGFloat? = NSScreen.main?.visibleFrame.width) -> CGFloat {
+        let roomy = listWidth + 1 + terminalComfortable + 1 + minimum
+        let terminal = (screen ?? 0) >= roomy ? terminalComfortable : terminalMinimum
+        return listWidth + 1 + terminal
     }
 }
 
@@ -66,7 +76,8 @@ public extension View {
     /// command's target. The app keeps whether it is shown, per window, and
     /// hands the same binding to the toolbar's toggle: ``AgentsMainToolbar``'s
     /// `changes`, or ``AgentChangesToggle`` in an app that builds its own
-    /// toolbar. The column's width is kept per window here.
+    /// toolbar. The column is a resizable trailing column: put it on the view
+    /// that holds the lane list and terminal, the window's root in a dock app.
     ///
     /// ```swift
     /// @SceneStorage(AgentChangesToggle.shownKey) private var changesShown = false
@@ -80,12 +91,14 @@ public extension View {
     ///   - isPresented: whether the column is shown when it is available.
     ///   - isAvailable: false hides the column, for example outside Agents
     ///     mode, without forgetting whether it was shown.
-    ///   - windowWidth: the window's width, for the column's first width.
-    ///     Nil uses the width this view is given.
+    ///   - windowWidth: unused; the column measures the view it is put on.
+    ///   - listWidth: the width of the lane list beside the terminal, which the
+    ///     column never covers. Nil reads the dock's (``AgentLaneDock``).
     func agentChangesInspector(store: AgentLaneStore, isPresented: Binding<Bool>, isAvailable: Bool = true,
-                               windowWidth: CGFloat? = nil, options: AgentChangesOptions = AgentChangesOptions()) -> some View {
+                               windowWidth: CGFloat? = nil, listWidth: CGFloat? = nil,
+                               options: AgentChangesOptions = AgentChangesOptions()) -> some View {
         modifier(AgentChangesInspectorSlot(store: store, isAvailable: isAvailable, windowWidth: windowWidth,
-                                           options: options, shown: isPresented))
+                                           options: options, shown: isPresented, listWidth: listWidth))
     }
 }
 
@@ -123,25 +136,24 @@ struct AgentChangesInspectorSlot: ViewModifier {
     let windowWidth: CGFloat?
     let options: AgentChangesOptions
     let shown: Binding<Bool>
+    let listWidth: CGFloat?
 
-    @SceneStorage("agentsmate.changes.width") private var storedWidth: Double?
-    @State private var measuredWidth: CGFloat = 1000
+    @SceneStorage(AgentChangesWidth.windowKey) private var columnWidth: Double = 0
+
+    /// The lane list's width: the app's, else the dock's as it was last left.
+    private var list: CGFloat {
+        if let listWidth { return listWidth }
+        let saved = UserDefaults.standard.double(forKey: store.keys.dockListWidth)
+        return max(CGFloat(saved), store.sidebarMinimumWidth)
+    }
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { measuredWidth = $0 }
-            // Only the person closes it: while it is not available, a close
-            // from the inspector itself leaves the choice as it was.
-            .inspector(isPresented: Binding(get: { isAvailable && shown.wrappedValue },
-                                            set: { value in if isAvailable { shown.wrappedValue = value } })) {
+            .trailingColumn(isPresented: isAvailable && shown.wrappedValue, minimum: AgentChangesWidth.minimum,
+                            reserved: AgentChangesWidth.reserved(listWidth: list), label: "Changes",
+                            windowWidth: $columnWidth, appKey: AgentChangesWidth.appKey) {
                 AgentLaneInspectorHost(store: store, allowsRemote: true) { context in
                     AgentChangesColumn(store: store, context: context, options: options)
-                }
-                .inspectorColumnWidth(min: AgentChangesWidth.minimum,
-                                      ideal: AgentChangesWidth.ideal(stored: storedWidth, windowWidth: windowWidth ?? measuredWidth),
-                                      max: AgentChangesWidth.maximum)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                    if width >= AgentChangesWidth.minimum, abs(width - CGFloat(storedWidth ?? 0)) > 1 { storedWidth = Double(width) }
                 }
             }
             .focusedSceneValue(\.agentChangesShown, isAvailable ? shown : nil)

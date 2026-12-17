@@ -70,7 +70,10 @@ case "claude":
 case "codex":
     var rest = Array(args.dropFirst())
     guard let payload = rest.popLast() else { break }
-    if let status = StatusEvents.codex(notifyPayload: Data(payload.utf8), lane: tmuxLane()) {
+    // A Codex run that another Codex started as a tool inherits the lane's environment, and would report its
+    // own thread under the lane's name in place of the lane's own conversation. It writes nothing.
+    if !NestedCodexRun.isNested(notifier: getppid(), lookup: NestedCodexRun.systemProcess),
+       let status = StatusEvents.codex(notifyPayload: Data(payload.utf8), lane: tmuxLane()) {
         try? directory.write(status)
     }
     if rest.first == "--then", rest.count > 1 {
