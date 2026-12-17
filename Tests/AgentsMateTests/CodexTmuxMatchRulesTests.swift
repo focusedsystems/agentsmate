@@ -140,7 +140,8 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let store = store()
         store.sessions["a"]?.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one",
                                                        sessionID: a2, event: "agent-turn-complete"))
-        await pump(store, times: 3)
+        let deadline = Date().addingTimeInterval(5)
+        while store.sessions["a"]?.customTitle != "Name", Date() < deadline { await pump(store, times: 1) }
         XCTAssertEqual(box.programs.count, 1)
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Name")
     }

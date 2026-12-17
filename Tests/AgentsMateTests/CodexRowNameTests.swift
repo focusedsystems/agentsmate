@@ -82,6 +82,12 @@ final class CodexRowNameTests: XCTestCase {
         }
     }
 
+    /// Pumps until `done` holds or five seconds pass: a look runs off the main actor and a title needs two reads.
+    private func pump(_ store: AgentLaneStore, until done: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !done(), Date() < deadline { await pump(store, times: 1) }
+    }
+
     private func codexRecord(lane: String, thread: String, message: String = "done") -> LaneStatus {
         LaneStatus(agent: "codex", state: .done, lane: lane, directory: "/w/pulse", sessionID: thread,
                    message: message, event: "agent-turn-complete")
@@ -97,7 +103,7 @@ final class CodexRowNameTests: XCTestCase {
                               records: [codexRecord(lane: LaneStatus.appLaneKey(id), thread: own)])
         // A copy made before app-made names were recorded: only its form says so.
         store.setName(id, to: "Status Page 2")
-        await pump(store)
+        await pump(store, until: { store.sessions[id]?.customTitle == "Pulse Freshness" })
         XCTAssertEqual(store.sessions[id]?.record?.sessionID, own, "its record is found under the app's lane id")
         XCTAssertEqual(store.codexBindings[id]?.thread, own, "a row named by its backend is matched to its pane's chat")
         XCTAssertEqual(store.sessions[id]?.customTitle, "Pulse Freshness")
@@ -109,7 +115,7 @@ final class CodexRowNameTests: XCTestCase {
         box.snapshot = pane(own, session: "cx-repo")
         let store = try store(id: id, folder: "/w/repo", sessionName: "cx-repo",
                               records: [codexRecord(lane: LaneStatus.appLaneKey(id), thread: own)])
-        await pump(store)
+        await pump(store, until: { store.sessions[id]?.customTitle == "Repo Chat" })
         XCTAssertEqual(store.sessions[id]?.record?.sessionID, own)
         XCTAssertEqual(store.sessions[id]?.customTitle, "Repo Chat")
     }
@@ -118,7 +124,7 @@ final class CodexRowNameTests: XCTestCase {
         try writeIndex([(own, "The Lane's Chat"), (nested, "A Summary Run")])
         box.snapshot = pane(own, session: "cx-pulse")
         let store = try store(records: [codexRecord(lane: LaneStatus.appLaneKey("a"), thread: nested, message: #"{"summary":"x"}"#)])
-        await pump(store)
+        await pump(store, until: { store.sessions["a"]?.customTitle == "The Lane's Chat" && store.sessions["a"]?.record == nil })
         XCTAssertEqual(store.sessions["a"]?.customTitle, "The Lane's Chat")
         XCTAssertNil(store.sessions["a"]?.record, "a record about another thread than the pane's says nothing about the row")
         store.rename("a", to: "Typed Name")
@@ -170,7 +176,7 @@ final class CodexRowNameTests: XCTestCase {
         box.snapshot = pane(own, session: "cx-pulse")
         let store = try store()
         store.setAppMadeName("a", to: "Pulse Work 2")
-        await pump(store)
+        await pump(store, until: { store.sessions["a"]?.customTitle == "Chat Title" })
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Chat Title")
         XCTAssertNil(store.appMadeNames["a"], "the mark goes with the name")
         XCTAssertEqual(sent.all.count, 0, "an app-made name is never sent")
@@ -183,7 +189,7 @@ final class CodexRowNameTests: XCTestCase {
         store.setAppMadeName("a", to: "Pulse Work 2")
         store.rename("a", to: "My Own Name")
         XCTAssertNil(store.appMadeNames["a"], "a rename by the person clears the mark")
-        await pump(store)
+        await pump(store, until: { SessionTitle.codexNames(in: self.index)[own] == "My Own Name" })
         XCTAssertEqual(store.sessions["a"]?.customTitle, "My Own Name")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "My Own Name")
     }
@@ -221,7 +227,7 @@ final class CodexRowNameTests: XCTestCase {
         let session = try XCTUnwrap(store.sessions["a"])
         session.titleSync = LaneTitleSync(pending: "Jenkins Work")
         session.showRenameNotice("Rename queued: it applies when the agent next runs here", for: nil, kind: .waiting)
-        await pump(store)
+        await pump(store, until: { !session.titleSync.hasPending })
         XCTAssertFalse(session.titleSync.hasPending)
         XCTAssertNil(session.renameNotice)
         XCTAssertEqual(sent.all.count, 0, "nothing needed sending")
@@ -233,7 +239,7 @@ final class CodexRowNameTests: XCTestCase {
         let store = try store()
         store.setName("a", to: "Cyber Work")
         store.sessions["a"]?.titleSync = LaneTitleSync(pending: "Cyber Work")
-        await pump(store)
+        await pump(store, until: { SessionTitle.codexNames(in: self.index)[own] == "Cyber Work" })
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Cyber Work")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Cyber Work")
     }
@@ -243,7 +249,7 @@ final class CodexRowNameTests: XCTestCase {
         box.snapshot = pane(own, session: "cx-pulse")
         let store = try store(records: [LaneStatus(agent: "codex", state: .running, lane: LaneStatus.appLaneKey("a"),
                                                    directory: "/w/pulse", sessionID: own, event: "agent-turn-complete")])
-        await pump(store, times: 2)
+        await pump(store, until: { store.codexBindings["a"] != nil })
         store.sessions["a"]?.markStartedForTests()
         let started = Date()
         store.rename("a", to: "Renamed While Busy")
