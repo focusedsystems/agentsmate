@@ -118,7 +118,7 @@ final class ChatBesideTabsTests: XCTestCase {
     func testWidthStaysUsableForTheTerminalAndTheTab() {
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 200, available: 1600), ChatBesideTabs.minimumWidth)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 520, available: 1600), 520)
-        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 2000, available: 3000), ChatBesideTabs.maximumWidth)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 2000, available: 3000), 2000, "no fixed cap on a large display")
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 1000), 1000 - ChatBesideTabs.tabMinimumWidth - 1,
                        "narrowed so the tab keeps its room")
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 700, available: 600), ChatBesideTabs.minimumWidth,

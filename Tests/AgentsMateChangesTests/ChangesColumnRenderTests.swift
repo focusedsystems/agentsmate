@@ -36,7 +36,35 @@ final class ChangesColumnRenderTests: XCTestCase {
         settle(host, seconds: 1)
         XCTAssertEqual(state.windowWidth, 500, accuracy: 1)
         try png(host).write(to: URL(fileURLWithPath: out).appendingPathComponent("changes-1600-dragged-500.png"))
+
+        // The split between the file list and the detail under it, dragged through the window's own event path.
+        let list = try XCTUnwrap(scrollViews(in: host).max { $0.convert($0.bounds, to: nil).maxY < $1.convert($1.bounds, to: nil).maxY })
+        func listHeight() -> CGFloat { list.convert(list.bounds, to: nil).height }
+        let before = listHeight()
+        let splitY = list.convert(list.bounds, to: nil).minY - 4
+        let splitX = host.bounds.width - 250
+        func send(_ type: NSEvent.EventType, _ y: CGFloat) {
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: splitX, y: y), modifierFlags: [],
+                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            settle(host, seconds: 0.03)
+        }
+        send(.leftMouseDown, splitY)
+        var heights: [CGFloat] = []
+        for step in 1...15 { send(.leftMouseDragged, splitY - CGFloat(step) * 10); heights.append(listHeight()) }
+        let tallest = listHeight()
+        for step in 1...25 { send(.leftMouseDragged, splitY - 150 + CGFloat(step) * 10) }
+        send(.leftMouseUp, splitY + 100)
+        settle(host, seconds: 0.5)
+        print("COLUMN-DRAG split before=\(before) tallest=\(tallest) after=\(listHeight()) steps=\(heights)")
+        try png(host).write(to: URL(fileURLWithPath: out).appendingPathComponent("changes-1600-split-dragged.png"))
+        XCTAssertEqual(tallest, before + 150, accuracy: 12, "dragged down")
+        XCTAssertEqual(listHeight(), before - 100, accuracy: 12, "and back up in the same drag")
         model.stop()
+    }
+
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews(in:))
     }
 
     final class Box: ObservableObject { @Published var windowWidth: Double = 0 }
