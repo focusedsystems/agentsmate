@@ -128,28 +128,49 @@ class FreshnessTests(unittest.TestCase):
 
 
 class ValidatedVersionTests(unittest.TestCase):
-    def test_the_real_source_names_exactly_one_version(self):
+    def test_the_real_source_names_valid_versions(self):
         with open(os.path.join(ROOT, "Sources", "AgentsMate", "OpenSync", "AttachOnly.swift")) as handle:
-            self.assertRegex(validated.validated_version(handle.read()), r"^\d+(\.\d+)*[a-z]?$")
+            versions = validated.validated_versions(handle.read())
+        self.assertTrue(versions)
+        for version in versions:
+            self.assertRegex(version, r"^\d+(\.\d+)*[a-z]?$")
 
     def test_one_version(self):
-        self.assertEqual(validated.validated_version('public static let testedTmuxVersions: [String] = ["3.8"]'), "3.8")
+        self.assertEqual(validated.validated_versions('public static let testedTmuxVersions: [String] = ["3.8"]'), ["3.8"])
 
-    def test_a_list_of_versions_fails_clearly(self):
-        with self.assertRaisesRegex(ValueError, "lists 2 versions"):
-            validated.validated_version('static let testedTmuxVersions: [String] = ["3.8", "3.9"]')
+    def test_several_versions_in_order(self):
+        self.assertEqual(validated.validated_versions('static let testedTmuxVersions: [String] = ["3.8", "3.8a"]'), ["3.8", "3.8a"])
 
     def test_an_empty_list_fails_clearly(self):
         with self.assertRaisesRegex(ValueError, "lists 0 versions"):
-            validated.validated_version("static let testedTmuxVersions: [String] = []")
+            validated.validated_versions("static let testedTmuxVersions: [String] = []")
+
+    def test_a_repeated_version_fails_clearly(self):
+        with self.assertRaisesRegex(ValueError, "repeats a version"):
+            validated.validated_versions('static let testedTmuxVersions: [String] = ["3.8", "3.8"]')
 
     def test_a_changed_declaration_fails_clearly(self):
         with self.assertRaisesRegex(ValueError, "was not found"):
-            validated.validated_version('static let testedTmuxVersions = Set(["3.8"])')
+            validated.validated_versions('static let testedTmuxVersions = Set(["3.8"])')
 
     def test_a_odd_version_string_fails(self):
         with self.assertRaisesRegex(ValueError, "not a tmux version"):
-            validated.validated_version('static let testedTmuxVersions: [String] = ["3.8; rm -rf /"]')
+            validated.validated_versions('static let testedTmuxVersions: [String] = ["3.8", "3.8; rm -rf /"]')
+
+    def test_an_installed_version_in_the_list_passes(self):
+        source = 'static let testedTmuxVersions: [String] = ["3.8", "3.8a"]'
+        self.assertEqual(validated.check_installed(source, "3.8"), "3.8")
+        self.assertEqual(validated.check_installed(source, "3.8a"), "3.8a")
+
+    def test_any_other_installed_version_fails(self):
+        source = 'static let testedTmuxVersions: [String] = ["3.8", "3.8a"]'
+        for installed in ["3.8b", "3.9", "3.7c", "3", "3.8a ", "", "next-3.9"]:
+            with self.assertRaisesRegex(ValueError, "validated only against 3.8, 3.8a", msg=installed):
+                validated.check_installed(source, installed)
+
+    def test_an_installed_version_is_not_checked_against_a_broken_list(self):
+        with self.assertRaisesRegex(ValueError, "lists 0 versions"):
+            validated.check_installed("static let testedTmuxVersions: [String] = []", "3.8")
 
 
 if __name__ == "__main__":
