@@ -568,6 +568,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         box.snapshot = snapshot(holding: own)
         pane.tabsNeeded = 0
         let store = store()
+        store.codexPaneRetryScale = 1000
         await pump(store) { store.codexBindings["a"] != nil }
         store.rename("a", to: "Not Taken")
         await pump(store) { store.codexPaneWants["a"]?.tries == 1 }
@@ -575,6 +576,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertEqual(pane.composer, "")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Not Taken", "the chat itself has the name")
         XCTAssertEqual(store.sessions["a"]?.renameNotice, CodexPaneRename.Wait.notTaken.notice)
+        XCTAssertGreaterThan(store.codexPaneWants["a"]?.retryAt ?? .distantPast, Date().addingTimeInterval(1000))
         await pump(store) { pane.pastes > 1 }
         XCTAssertEqual(pane.pastes, 1, "not at every sweep")
         pane.tabsNeeded = 1
