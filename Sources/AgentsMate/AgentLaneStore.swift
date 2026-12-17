@@ -4424,7 +4424,7 @@ public final class AgentLaneStore: ObservableObject {
                     self.codexPaneTypedAt = Date()
                     let tries = want.tries + 1
                     self.codexPaneWants[id]?.tries = tries
-                    self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(Self.codexPaneRetry(after: tries))
+                    self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(Self.codexPaneRetry(after: tries) * self.codexPaneRetryScale)
                 }
                 // A name that can't be typed there is looked at again only once a minute: the pane may widen.
                 if wait == .cannotType { self.codexPaneWants[id]?.retryAt = Date().addingTimeInterval(60) }
@@ -6745,6 +6745,8 @@ public final class AgentLaneStore: ObservableObject {
     static let codexPaneFreshness: TimeInterval = 7
     /// How long after its `tries`-th paste that could not be submitted a name is pasted again: 5 s, then twice as
     /// long each time up to a minute, so a pane is not typed into at every sweep.
+    /// Stretches ``codexPaneRetry(after:)``; tests set it.
+    var codexPaneRetryScale: Double = 1
     static func codexPaneRetry(after tries: Int) -> TimeInterval { min(60, 5 * pow(2, Double(min(max(tries, 1), 5) - 1))) }
     /// How long a name written to Codex is held once Codex shows it; see ``LaneTitleSync/typed(now:holding:)``.
     static let codexNameHold: TimeInterval = LaneTitleSync.defaultHold
