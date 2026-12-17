@@ -4122,6 +4122,37 @@ public final class AgentLaneStore: ObservableObject {
         }
         sessions[id]?.customTitle = value
         if let value { layout.names[id] = value } else { layout.names.removeValue(forKey: id) }
+        // Any other name (the person's, another Mac's, the agent's title) is not the one the app made.
+        if let made = appMadeNames[id], made != value { appMadeNames[id] = nil }
+    }
+
+    /// Row names the app made, by lane id, as long as the row has that name.
+    var appMadeNames: [AgentLane.ID: String] {
+        get { defaults.dictionary(forKey: keys.appMadeNames) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: keys.appMadeNames) }
+    }
+
+    /// Give a row a name the app made up for it: it shows until the agent's own title replaces it, and is never
+    /// sent to the agent.
+    func setAppMadeName(_ id: AgentLane.ID, to name: String) {
+        setName(id, to: name)
+        if let value = sessions[id]?.customTitle { appMadeNames[id] = value }
+    }
+
+    /// Whether the row's name is one the app made, which the agent's title replaces. A copy made before such names
+    /// were recorded is known by its form, "<name> <n>", with no rename of the person's waiting, sent or settled.
+    func isAppMadeName(_ id: AgentLane.ID) -> Bool {
+        guard let session = sessions[id], let name = session.customTitle else { return false }
+        if let made = appMadeNames[id] { return made == name }
+        let sync = session.titleSync
+        return Self.looksNumbered(name) && !sync.hasPending && !sync.isAwaiting && sync.acknowledged == nil
+    }
+
+    /// "<name> <n>" with n of 2 or more: the form a copy's name takes.
+    static func looksNumbered(_ name: String) -> Bool {
+        let parts = name.trimmingCharacters(in: .whitespaces).split(separator: " ")
+        guard parts.count >= 2, let last = parts.last, let n = Int(last), n >= 2, String(n) == last else { return false }
+        return true
     }
 
     /// Type the backend's rename command into the lane's agent, so its own
@@ -4157,18 +4188,17 @@ public final class AgentLaneStore: ObservableObject {
     /// is not in front keeps the rename queued for the next sweep; one that
     /// cannot rename at all drops it.
     ///
-    /// A match of a tmux session to a Codex thread (``codexBindings``) is never a reason to type: this
-    /// decision does not read it, only the row's message does. Whoever adds sending through a match must
-    /// first check the exact thread, since a match can change or end between two checks.
-    func flushPendingRename(_ id: AgentLane.ID) {
+    /// A Codex row is never typed into: its name is written to the thread itself (``flushCodexRename(_:name:now:)``).
+    func flushPendingRename(_ id: AgentLane.ID, now: Date = Date()) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
-        // A Codex thread is named in Codex's own name index, with no keystrokes, whether or not the row is open,
-        // idle or in tmux. Only the thread the row's own status record names exactly; a match by folder or name never.
-        if renamesAgentSession, let record = session.record, record.agent == "codex", session.recordMatchIsExact,
-           let thread = record.sessionID, SessionTitle.renameCodexThread(id: thread, to: name) {
-            session.titleSync.typed()
+        // The agent already has the name (it was given there, or sent before): nothing to send, nothing to say.
+        if session.titleSync.settled(by: session.sessionTitle) {
             saveTitleSync(id)
             session.showRenameNotice(nil)
+            return
+        }
+        if renamesAgentSession, isCodexRow(session) {
+            flushCodexRename(id, name: name, now: now)
             return
         }
         let command = session.backend.renameCommand.flatMap { LaneRename.command(format: $0, name: name) }
@@ -4197,6 +4227,68 @@ public final class AgentLaneStore: ObservableObject {
             // A rename that has not gone through stays on the row, so it
             // never just fails to arrive without anyone seeing.
             session.showRenameNotice(outcome.notice, for: nil, kind: .waiting)
+        }
+    }
+
+    /// A Codex row: by its own status when it has one, else by its backend.
+    func isCodexRow(_ session: AgentLaneSession) -> Bool {
+        (session.record?.agent ?? session.polledRecord?.agent ?? SessionIdentity.agentName(of: session.backend)) == "codex"
+    }
+
+    /// Send a Codex row's waiting name to its own conversation, with no keystrokes, busy or not: through Codex's
+    /// daemon when one runs, so the open chat shows it at once, else into its name index. The thread is the one
+    /// the row's pane was just seen holding (a look is asked for when the last one is not recent), or for a row
+    /// not in tmux the one its own status record names exactly. A record's thread is never enough for a tmux
+    /// row, and nothing is sent for a session on another Mac: this Mac cannot name the thread there.
+    func flushCodexRename(_ id: AgentLane.ID, name: String, now: Date = Date()) {
+        guard let session = sessions[id], codexRenamesGoing[id] == nil else { return }
+        if let retry = codexRenameRetryAt[id], now < retry { return }
+        let thread: String
+        if let row = codexTmuxRows()[id] {
+            guard let binding = codexBindings[id], binding.session == row.ask.session,
+                  now.timeIntervalSince(binding.confirmedAt) <= Self.codexRenameFreshness else {
+                codexLookWanted = true
+                startCodexThreadBinding(now: now)
+                return
+            }
+            thread = binding.thread
+        } else if session.remoteStatus != nil || remoteStatusHost(for: session.lane) != nil || session.lane.host != nil {
+            session.showRenameNotice("Rename not sent: this Codex chat runs on another Mac, so it keeps its own name there",
+                                     for: nil, kind: .waiting)
+            return
+        } else if let record = session.record, record.agent == "codex", session.recordMatchIsExact,
+                  let named = record.sessionID, SessionTitle.isThreadID(named) {
+            thread = named
+        } else {
+            session.showRenameNotice("Rename queued: it applies once this row’s Codex chat is known", for: nil, kind: .waiting)
+            return
+        }
+        // The chat may already have the name (it was given there, or sent before the app last quit): settled, nothing sent.
+        let index = SessionTitle.codexIndex(environment: transcripts.environment)
+        if LaneTitleSync.same(SessionTitle.codexNames(in: index)[thread] ?? SessionTitle.codexNames(in: index)[thread.lowercased()], name),
+           session.titleSync.settled(by: name) {
+            saveTitleSync(id)
+            session.showRenameNotice(nil)
+            return
+        }
+        codexRenamesGoing[id] = name
+        let runKey = session.runKey
+        let renamer = codexRenamer()
+        Task { [weak self] in
+            let outcome = await renamer(thread, name)
+            guard let self else { return }
+            self.codexRenamesGoing[id] = nil
+            guard let session = self.sessions[id], session.runKey == runKey, session.titleSync.pending == name else { return }
+            switch outcome {
+            case .live, .indexOnly:
+                self.codexRenameRetryAt[id] = nil
+                session.titleSync.typed(holding: Self.codexNameHold)
+                self.saveTitleSync(id)
+                session.showRenameNotice(nil)
+            case .failed:
+                self.codexRenameRetryAt[id] = Date().addingTimeInterval(Self.codexRecheckInterval * 3)
+                session.showRenameNotice("Rename queued: Codex did not take the name, trying again", for: nil, kind: .waiting)
+            }
         }
     }
 
@@ -4650,7 +4742,8 @@ public final class AgentLaneStore: ObservableObject {
         layout.move(lane.id, to: lane.section)
         if layout.pinned.contains(source.id) { layout.setPinned(lane.id, true) }
         let added = add(lane, focus: focus, open: true, after: id, keepingVariant: true, origin: origin)
-        setName(lane.id, to: name)
+        // The app made this name up: the copy's own agent title replaces it, and it is never sent to the agent.
+        setAppMadeName(lane.id, to: name)
         if let added { claimOwnership(of: added, created: true) }
         return added
     }
@@ -5818,7 +5911,14 @@ public final class AgentLaneStore: ObservableObject {
             guard let id = records.first(where: { $0.agentID == owned.agentID })?.sessionID, !id.isEmpty else { return .none }
             return .session(id)
         }
-        let own = session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)
+        var own = session.lane.statusMatch ?? session.backend.statusMatch(for: session.lane)
+        // A wrapper that keys a lane's status by the app's lane id (``LaneStatus/appLaneKey(_:)``) reports it under
+        // that name, whatever the tmux session is called; a record under it is this row's and no other's, and it is
+        // the current one, since a wrapper that uses it no longer writes the tmux name.
+        if session.lane.statusMatch == nil, own != .none, let command = session.backend as? CommandLaneBackend, command.tmuxSessions != nil,
+           SessionIdentity.agentName(of: command) == "codex" {
+            own = .firstOf([.lane(LaneStatus.appLaneKey(session.lane.id)), own])
+        }
         // The session the row's terminal attached, by its exact short id, and the conversation the list says it is in now:
         // after a resume that is not the one a name or an old id points at.
         if let attached = session.attachedClaudeID, session.lane.host == nil,
@@ -5843,6 +5943,7 @@ public final class AgentLaneStore: ObservableObject {
         // Rows whose session has just started running while a rename of the person's waits for it.
         var startedRunning: [AgentLane.ID] = []
         let listedLive = backends.values.lazy.compactMap { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }.first
+        let codexRows = codexTmuxRows()
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
             var record = match.find(in: records)
@@ -5867,6 +5968,16 @@ public final class AgentLaneStore: ObservableObject {
                 }
                 record = allowed(record)
                 polled = allowed(polled)
+                // A Codex row in a tmux session: what its record names is only a hint that the pane may hold another
+                // thread now. A record about another thread than the one the pane holds (a run the agent started as a
+                // tool, or one from before a /new) says nothing about this row.
+                if codexRows[session.id] != nil, let named = record, named.agent == "codex",
+                   let thread = named.sessionID, !thread.isEmpty {
+                    if codexRecordThreads[session.id]?.thread != thread || codexRecordThreads[session.id]?.at != named.updatedAt {
+                        codexRecordThreads[session.id] = (thread, named.updatedAt)
+                    }
+                    if let own = codexOwnThread(session.id, now: now), own.lowercased() != thread.lowercased() { record = nil }
+                }
                 if exact { record = Self.endedIfUnlisted(record, lane: session.lane, backend: session.backend, list: listedLive, short: session.attachedClaudeID) }
             }
             let wasRunning = session.isAlive
@@ -6344,6 +6455,10 @@ public final class AgentLaneStore: ObservableObject {
         // never from a file of the same path here, which could be an old copy.
         let remote = Set(sessions.filter { $0.value.remoteStatus != nil }.keys)
         for (id, session) in sessions {
+            // A Codex row in a tmux session reads the thread its pane holds, never one its record merely names:
+            // that may be a run its agent started, whose title and words are not the row's.
+            if tmuxRows.contains(id), session.record?.agent == "codex",
+               session.record?.sessionID?.lowercased() != codexOwnThread(id, now: now)?.lowercased() { continue }
             if let source = LaneTranscriptCache.Source(session.record) { wanted[id] = source; records[id] = session.record }
         }
         // A Codex row in a tmux session with no thread id from its own status takes the name of the
@@ -6408,6 +6523,34 @@ public final class AgentLaneStore: ObservableObject {
     }
 
     var codexBindings: [AgentLane.ID: CodexBinding] = [:]
+    /// The thread each eligible row's own status record last named, and when: a cheap sign that the pane may
+    /// hold another thread now (a /new or a resume), so it is looked at again soon. Never used as the row's thread.
+    var codexRecordThreads: [AgentLane.ID: (thread: String, at: Date)] = [:]
+    /// A look was asked for ahead of its interval: a rename waits for it.
+    private var codexLookWanted = false
+    /// The fewest seconds between two looks asked for ahead of their interval.
+    static let codexRecheckInterval: TimeInterval = 5
+    /// How recently a look must have confirmed a row's thread for a name to be written to it: a match can end
+    /// between two looks (a /new in the pane), so a rename is never sent on an old one.
+    static let codexRenameFreshness: TimeInterval = 20
+    /// How long a name written to Codex is held once Codex shows it; see ``LaneTitleSync/typed(now:holding:)``.
+    static let codexNameHold: TimeInterval = 90
+    /// Renames being written to Codex now, by row.
+    var codexRenamesGoing: [AgentLane.ID: String] = [:]
+    /// When a failed write to Codex may be tried again, by row.
+    var codexRenameRetryAt: [AgentLane.ID: Date] = [:]
+    /// Writes a name to a Codex thread, in the Codex home the transcripts are read from; tests replace it.
+    var codexThreadRenamer: (@Sendable (String, String) async -> CodexThreadRename.Outcome)?
+    private func codexRenamer() -> @Sendable (String, String) async -> CodexThreadRename.Outcome {
+        if let codexThreadRenamer { return codexThreadRenamer }
+        let environment = transcripts.environment
+        // A test that named no Codex home of its own never writes to the real one.
+        if Self.runsUnderTests, environment == ProcessInfo.processInfo.environment { return { _, _ in .failed } }
+        return { thread, name in
+            await Task.detached(priority: .userInitiated) { CodexThreadRename.rename(thread: thread, to: name, environment: environment) }.value
+        }
+    }
+    static let runsUnderTests = Bundle.allBundles.contains { $0.bundlePath.hasSuffix(".xctest") }
     private var codexBindingGeneration = 0
     private var codexLookAt: Date?
     private var findingCodexThreads = false
@@ -6420,8 +6563,11 @@ public final class AgentLaneStore: ObservableObject {
     /// Reads this Mac's holders for a tmux program. Tests replace it.
     var codexHolderReader: @Sendable (String) async -> CodexHostSnapshot? = { await CodexHolders.fetchLight(tmux: $0) }
 
-    /// The rows that may be matched: a Codex lane in a tmux session of this Mac that has no thread id
-    /// from its own status. The tmux session must be named by exactly one row of any kind (its own name,
+    /// The rows that may be matched: a Codex lane in a tmux session of this Mac, named by the row (a session
+    /// it was found by) or by its backend (a folder or a variant). A thread id in the row's status record does
+    /// not exempt it: a Codex run the lane's agent starts as a tool reports under the lane too, with its own
+    /// thread, so only what the pane itself holds open says which conversation is the row's.
+    /// The tmux session must be named by exactly one row of any kind (its own name,
     /// or the one its backend would give it), and all of them must use one tmux program: with more than
     /// one program nothing is matched, since each could talk to another server. The default tmux
     /// server is the only one the app's lanes ever attach, which is why one look per program is enough.
@@ -6435,12 +6581,20 @@ public final class AgentLaneStore: ObservableObject {
         var rows: [AgentLane.ID: (ask: CodexAsk, tmux: String)] = [:]
         for (id, session) in sessions {
             guard session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
-                  session.record?.agent ?? "codex" == "codex", session.record?.sessionID?.isEmpty ?? true,
+                  session.record?.agent ?? "codex" == "codex",
                   let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
-                  let name = session.lane.sessionName, CodexHolders.isPlainSessionName(name), count[name] == 1 else { continue }
+                  let name = session.lane.sessionName ?? command.sessionName(for: session.lane),
+                  CodexHolders.isPlainSessionName(name), count[name] == 1 else { continue }
             rows[id] = (CodexAsk(session: name, runKey: session.runKey, placeChanges: session.placeChanges), tmux.tmux)
         }
         return Set(rows.values.map(\.tmux)).count > 1 ? [:] : rows
+    }
+
+    /// The conversation a Codex row in a tmux session of this Mac holds open, as the last look found it, while that
+    /// look is recent enough to be believed. Nil for any other row.
+    func codexOwnThread(_ id: AgentLane.ID, now: Date = Date()) -> String? {
+        guard let binding = codexBindings[id], now.timeIntervalSince(binding.confirmedAt) <= Self.codexBindingMaxAge else { return nil }
+        return binding.thread
     }
 
     private func dropCodexBinding(_ id: AgentLane.ID) {
@@ -6460,8 +6614,15 @@ public final class AgentLaneStore: ObservableObject {
             dropCodexBinding(id)
         }
         guard !rows.isEmpty else { return [] }
-        let interval = rows.keys.allSatisfy { codexBindings[$0] != nil } ? Self.codexMatchedInterval : Self.codexUnmatchedInterval
+        var interval = rows.keys.allSatisfy { codexBindings[$0] != nil } ? Self.codexMatchedInterval : Self.codexUnmatchedInterval
+        // A record naming another thread than the match, newer than the last look, says the pane may have moved on.
+        let moved = rows.keys.contains { id in
+            guard let named = codexRecordThreads[id], named.at > (codexLookAt ?? .distantPast) else { return false }
+            return codexBindings[id]?.thread.lowercased() != named.thread.lowercased()
+        }
+        if moved || codexLookWanted { interval = min(interval, Self.codexRecheckInterval) }
         guard !findingCodexThreads, now.timeIntervalSince(codexLookAt ?? .distantPast) >= interval else { return Set(rows.keys) }
+        codexLookWanted = false
         findingCodexThreads = true
         codexLookAt = now
         let reader = codexHolderReader
@@ -6478,11 +6639,18 @@ public final class AgentLaneStore: ObservableObject {
     /// row only if the row is still the same object, in the same place, with the same session.
     func finishCodexThreadBinding(asked: [AgentLane.ID: CodexAsk], snapshot: CodexHostSnapshot?, now: Date = Date()) {
         findingCodexThreads = false
-        guard let snapshot else { return }
         let current = codexTmuxRows()
+        guard let snapshot else {
+            for (id, ask) in asked where current[id]?.ask == ask && sessions[id]?.titleSync.hasPending == true {
+                sessions[id]?.showRenameNotice("Rename queued: couldn’t see which Codex chat this row holds, trying again",
+                                               for: nil, kind: .waiting)
+            }
+            return
+        }
         let found = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
-        // A thread another row's own status names is that row's, and two rows never share one.
-        let owned = Set(sessions.values.compactMap { $0.record?.sessionID?.lowercased() })
+        // A thread the status of a row that is not looked at names is that row's, and two rows never share one.
+        // A looked-at row's record proves nothing (a nested run writes it too); its pane decides.
+        let owned = Set(sessions.filter { current[$0.key] == nil }.compactMap { $0.value.record?.sessionID?.lowercased() })
         var claims: [String: Int] = [:]
         for (id, ask) in asked where current[id]?.ask == ask { if let t = found[ask.session] { claims[t, default: 0] += 1 } }
         for (id, ask) in asked {
@@ -6502,11 +6670,33 @@ public final class AgentLaneStore: ObservableObject {
             if let session = sessions[id] {
                 let before = session.titleSync
                 session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle,
-                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session))
+                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session) || isAppMadeName(id))
                 if session.titleSync != before { saveTitleSync(id) }
             }
         }
+        // A rename waiting for this look goes now, to the thread the look has just confirmed; one whose row has
+        // no thread says so.
+        for (id, ask) in asked where current[id]?.ask == ask && sessions[id]?.titleSync.hasPending == true {
+            if codexBindings[id]?.confirmedAt == now {
+                flushPendingRename(id, now: now)
+            } else if Self.paneRunsCodexHoldingNothing(ask.session, in: snapshot) {
+                // A Codex that is a client of Codex's daemon holds no thread itself, so its pane does not say which one it shows.
+                sessions[id]?.showRenameNotice("Rename queued: this row’s Codex runs through the Codex daemon, which does not say which chat it shows",
+                                               for: nil, kind: .waiting)
+            } else {
+                sessions[id]?.showRenameNotice("Rename queued: no Codex chat is open in this row’s tmux session yet", for: nil, kind: .waiting)
+            }
+        }
         refreshTranscripts(now: now)
+    }
+
+    /// Whether a pane of the session runs an interactive Codex that holds no thread of its own.
+    static func paneRunsCodexHoldingNothing(_ name: String, in snapshot: CodexHostSnapshot) -> Bool {
+        let holders = Set(snapshot.holders.values.flatMap { $0 })
+        return snapshot.panes.filter { $0.session == name }.contains { pane in
+            let below = [snapshot.processes[pane.pid]].compactMap { $0 } + CodexHolders.descendants(of: pane.pid, in: snapshot)
+            return below.contains { CodexHolders.isInteractiveCodex($0.command) && !holders.contains($0.pid) }
+        }
     }
 
     /// Every title the shared list of lanes, as last loaded here, holds for the row.
@@ -6519,7 +6709,7 @@ public final class AgentLaneStore: ObservableObject {
     /// that same name, since this Mac can write it there itself; but if it holds any other title for the row
     /// that may be a name from another Mac, which is kept.
     func nameIsOnlyTheTmuxName(_ id: AgentLane.ID, session name: String) -> Bool {
-        guard let session = sessions[id], session.lane.sessionName == name,
+        guard let session = sessions[id], (session.lane.sessionName ?? session.backend.sessionName(for: session.lane)) == name,
               session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == name else { return false }
         return sharedListTitles(for: id).allSatisfy { $0 == name }
     }
@@ -6702,6 +6892,8 @@ public struct AgentsModeKeys: Sendable {
     public var retiredNames: String { prefix + "retiredNames" }
     /// Row names the agent's session has not been told yet.
     public var titlePending: String { prefix + "titlePending" }
+    /// Row names the app made rather than the person (a copy's "<name> 2"), by lane id, while the row still has it.
+    public var appMadeNames: String { prefix + "appMadeNames" }
     /// Sessions the person closed while they kept running: found rows and
     /// the rows of saved lanes, by short id or found key. They stay hidden
     /// until the person opens one again.

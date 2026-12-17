@@ -22,6 +22,11 @@ struct LaneTitleSync: Equatable {
     /// A row name waiting for the agent to be idle.
     private(set) var pending: String?
     private var awaiting: (name: String, until: Date)?
+    /// How long a typed name is held once the agent shows it (``typed(now:holding:)``), and the hold itself: a
+    /// different title the agent reports in that time is one it made up on its own just after (a first turn's
+    /// generated title), not a name the person gave it, so the row's name is sent again.
+    private var holdFor: TimeInterval?
+    private var holding: (name: String, until: Date)?
     private var candidate: String?
     /// The row's name came from another Mac, and the agent's title has not
     /// been read since: the first one read is settled, not a change.
@@ -61,7 +66,7 @@ struct LaneTitleSync: Equatable {
 
     static func == (a: Self, b: Self) -> Bool {
         a.acknowledged == b.acknowledged && a.pending == b.pending && a.awaiting?.name == b.awaiting?.name
-            && a.candidate == b.candidate && a.learnFirst == b.learnFirst
+            && a.candidate == b.candidate && a.learnFirst == b.learnFirst && a.holding?.name == b.holding?.name
     }
 
     /// Whether two names are the same once flattened to one plain line.
@@ -70,9 +75,26 @@ struct LaneTitleSync: Equatable {
     }
 
     var hasPending: Bool { pending != nil }
+    /// A name was sent and the agent has not shown it yet.
+    var isAwaiting: Bool { awaiting != nil }
+    /// The name held after the agent showed it, while the hold lasts.
+    var heldName: String? { holding?.name }
+
+    /// The agent already shows the name waiting here (whoever gave it to it): nothing needs sending, and the
+    /// name is settled.
+    mutating func settled(by title: String?) -> Bool {
+        guard let wanted = pending ?? awaiting?.name, Self.same(title, wanted) else { return false }
+        pending = nil
+        awaiting = nil
+        candidate = nil
+        acknowledged = LaneRename.cleanName(wanted)
+        return true
+    }
 
     /// The person named the row.
     mutating func rowRenamed(to name: String) {
+        holding = nil
+        holdFor = nil
         ignoring = []
         seen = []
         learnFirst = false
@@ -104,6 +126,8 @@ struct LaneTitleSync: Equatable {
         learning = nil
         pending = nil
         awaiting = nil
+        holding = nil
+        holdFor = nil
         candidate = nil
         let clean = sessionTitle.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
         acknowledged = clean
@@ -136,6 +160,8 @@ struct LaneTitleSync: Equatable {
     /// about the old one applies: a rename the person made for it is never
     /// typed into this one, and this one's title is read afresh.
     mutating func sessionChanged() {
+        holding = nil
+        holdFor = nil
         ignoring = []
         seen = []
         learnFirst = false
@@ -182,6 +208,8 @@ struct LaneTitleSync: Equatable {
     /// title is left alone, and what it says now is settled, so it is not
     /// taken back as the row's name.
     mutating func rowReset(sessionTitle: String?) {
+        holding = nil
+        holdFor = nil
         ignoring = []
         seen = []
         pending = nil
@@ -198,11 +226,14 @@ struct LaneTitleSync: Equatable {
         }
     }
 
-    /// The rename was typed into the agent.
-    mutating func typed(now: Date = Date()) {
+    /// The rename was typed into the agent, or written where it reads it. With `holding`, once the agent shows
+    /// the name it is held for that long (see ``holding``).
+    mutating func typed(now: Date = Date(), holding hold: TimeInterval? = nil) {
         guard let name = pending else { return }
         awaiting = (name, now.addingTimeInterval(Self.awaitingWindow))
         pending = nil
+        holdFor = hold
+        holding = nil
     }
 
     /// The agent's title as just read. Returns the name the row should take,
@@ -214,6 +245,20 @@ struct LaneTitleSync: Equatable {
         ignoring.removeAll { $0.until.map { now >= $0 } ?? false }
         let clean = title.map(LaneRename.cleanName).flatMap { $0.isEmpty ? nil : $0 }
         guard let clean else { candidate = nil; learning = nil; return nil }
+        if let hold = holding {
+            if now >= hold.until {
+                holding = nil
+            } else if !Self.same(clean, hold.name) {
+                // Shown and then replaced within the hold: the agent's own title, so the name goes again.
+                holding = nil
+                pending = hold.name
+                awaiting = nil
+                candidate = nil
+                return nil
+            } else {
+                return nil
+            }
+        }
         // A late report of a rename this Mac sent is already seen: it is not a change, it
         // is not the first title to learn, and it counts toward no read of another title.
         if ignoring.contains(where: { Self.same($0.name, clean) }) || seen.contains(where: { Self.same($0, clean) }) {
@@ -237,7 +282,9 @@ struct LaneTitleSync: Equatable {
         if let wanted = pending ?? awaiting?.name {
             if Self.same(clean, wanted) {
                 if pending != nil { pending = nil }
+                if awaiting != nil, let hold = holdFor { holding = (clean, now.addingTimeInterval(hold)) }
                 awaiting = nil
+                holdFor = nil
                 acknowledged = clean
             }
             candidate = nil

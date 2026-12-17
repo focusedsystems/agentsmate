@@ -132,14 +132,17 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertNil(store.sessions["b"]?.sessionTitle)
     }
 
-    func testARowThatHasItsOwnThreadIdStartsNoLook() async throws {
-        try writeIndex([(a1, "Name")])
+    func testARowWhoseRecordNamesAThreadIsStillLookedAtAndFollowsItsPane() async throws {
+        // A Codex run the lane's agent started as a tool reports under the lane with its own thread, so a record's
+        // thread is not the row's: the pane decides.
+        try writeIndex([(a1, "Name"), (a2, "A nested run")])
         box.snapshot = held(a1, session: "cx-one", pane: 100)
         let store = store()
         store.sessions["a"]?.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one",
                                                        sessionID: a2, event: "agent-turn-complete"))
         await pump(store, times: 3)
-        XCTAssertEqual(box.programs, [])
+        XCTAssertEqual(box.programs.count, 1)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Name")
     }
 
     // MARK: Chosen names
@@ -232,10 +235,14 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
     func testAThreadAnotherRowsOwnStatusNamesIsNotTakenByThisRow() async throws {
         try writeIndex([(a1, "Name")])
         let store = store([("a", "cx-one", "tmux"), ("b", "cx-two", "tmux")])
+        // A row that is not looked at (here, one on another Mac) and whose record names the thread keeps it.
+        var other = try XCTUnwrap(store.lanes.first { $0.id == "b" })
+        other.host = "other-mac"
+        store.sessions["b"]?.update(lane: other)
         store.sessions["b"]?.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-two",
                                                        sessionID: a1, event: "agent-turn-complete"))
         let ask = try XCTUnwrap(store.codexTmuxRows()["a"]).ask
-        XCTAssertNil(store.codexTmuxRows()["b"], "a row with its own id is not asked about")
+        XCTAssertNil(store.codexTmuxRows()["b"], "a row on another Mac is not asked about")
         store.finishCodexThreadBinding(asked: ["a": ask], snapshot: held(a1, session: "cx-one", pane: 100), now: t0)
         XCTAssertNil(store.codexBindings["a"])
     }
@@ -659,19 +666,23 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.customTitle, "First thread", "no longer the tmux name, so the safer rule applies")
     }
 
-    func testAThreadMatchAloneNeverSendsAndAWaitingNameStaysWaiting() throws {
+    func testANameIsSentOnlyToTheThreadALookHasJustConfirmedAndNothingIsTyped() async throws {
         let store = store()
+        let sent = SentNames()
+        store.codexThreadRenamer = { thread, name in sent.add(thread, name); return .indexOnly }
         let session = try XCTUnwrap(store.sessions["a"])
         session.markStartedForTests()
-        session.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"))
+        session.update(record: LaneStatus(agent: "codex", state: .running, lane: "cx-one", event: "e"))
+        try match(store, thread: a2, now: Date().addingTimeInterval(-60))
         store.rename("a", to: "Mine")
-        for thread in [a1, a2, a1] {
-            try match(store, thread: thread, now: t0.addingTimeInterval(1))
-            store.flushPendingRenames()
-            // Sending moves the name from waiting to typed (`typed()`), so a name still waiting was never sent.
-            XCTAssertEqual(session.titleSync.pending, "Mine", "thread \(thread)")
-            XCTAssertEqual(session.renameNotice, "Rename queued: Codex in tmux takes it once sending through tmux is allowed")
-        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(sent.all.count, 0, "a match a minute old is not enough")
+        XCTAssertEqual(session.titleSync.pending, "Mine")
+        try match(store, thread: a1, now: Date())
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(sent.all.map(\.thread), [a1], "sent once, busy or not, to the thread just seen")
+        XCTAssertFalse(session.titleSync.hasPending)
+        XCTAssertNil(session.renameNotice)
     }
 
     // MARK: The title logic
@@ -696,21 +707,29 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
 
     // MARK: The row's message
 
-    func testATmuxCodexRowThatIsAttachedSaysItCannotSendThroughTmux() throws {
-        let store = store()
-        let session = try XCTUnwrap(store.sessions["a"])
-        let cases: [(String, Bool, LaneStatus?, String)] = [
-            ("not attached", false, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Rename queued: it applies once the session is open here"),
-            ("tmux codex", true, LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one", event: "e"), "Rename queued: Codex in tmux takes it once sending through tmux is allowed"),
-            ("busy", true, LaneStatus(agent: "codex", state: .running, lane: "cx-one", event: "e"), "Rename queued: it applies when the agent is idle"),
-            ("permission", true, LaneStatus(agent: "codex", state: .permissionRequested, lane: "cx-one", event: "e"), "Rename queued: it applies after the permission answer"),
-            ("not confirmed as codex", true, nil, "Rename queued: it applies when the agent next runs here"),
+    func testATmuxCodexRowNeverSaysItsAgentIsNotRunningAndSaysWhatItWaitsFor() async throws {
+        let cases: [(String, LaneState, CodexHostSnapshot?, String?)] = [
+            ("look failed", .running, nil, "Rename queued: couldn’t see which Codex chat this row holds, trying again"),
+            ("no chat open", .running, CodexHostSnapshot(), "Rename queued: no Codex chat is open in this row’s tmux session yet"),
+            ("found while asking permission", .permissionRequested, held(a1, session: "cx-one", pane: 100), nil),
         ]
-        for (name, attached, record, notice) in cases {
-            if attached { session.markStartedForTests() }
-            session.update(record: record)
+        for (name, state, snapshot, notice) in cases {
+            let store = store()
+            store.codexThreadRenamer = { _, _ in .indexOnly }
+            let session = try XCTUnwrap(store.sessions["a"])
+            session.markStartedForTests()
+            box.snapshot = snapshot
+            session.update(record: LaneStatus(agent: "codex", state: state, lane: "cx-one", event: "e"))
             store.rename("a", to: name)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             XCTAssertEqual(session.renameNotice, notice, name)
         }
     }
+}
+
+final class SentNames: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [(thread: String, name: String)] = []
+    func add(_ thread: String, _ name: String) { lock.withLock { items.append((thread, name)) } }
+    var all: [(thread: String, name: String)] { lock.withLock { items } }
 }
