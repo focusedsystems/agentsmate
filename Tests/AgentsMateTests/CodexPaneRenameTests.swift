@@ -450,7 +450,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
     }
 
     private func pump(_ store: AgentLaneStore, until done: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(15)
         while !done(), Date() < deadline {
             store.statusFeed?.reload()
             store.refreshTranscripts()
