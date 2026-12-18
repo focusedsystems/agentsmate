@@ -4265,6 +4265,9 @@ public final class AgentLaneStore: ObservableObject {
     /// A Codex row is never typed into: its name is written to the thread itself (``flushCodexRename(_:name:now:)``).
     func flushPendingRename(_ id: AgentLane.ID, now: Date = Date()) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
+        // A name being written to a Codex chat is settled by the end of that write, never by a sweep reading it
+        // back first: the write's end holds the name and gives it to the open chat (``flushCodexRename(_:name:now:)``).
+        if codexRenamesGoing[id] != nil { return }
         // The agent already has the name (it was given there, or sent before): nothing to send, nothing to say.
         if session.titleSync.settled(by: session.sessionTitle) {
             saveTitleSync(id)
@@ -4731,6 +4734,10 @@ public final class AgentLaneStore: ObservableObject {
         // Rows on one session cannot each take its title: it would paint
         // them all alike, so each keeps its own name.
         if sharesBackendSession(id) { return }
+        // The name a Codex write is still sending, read back before the write is known to be done: left for the
+        // write's end, which holds it and types it into the open chat. Settled here first, the write's end would
+        // find nothing waiting and do neither. The next sweep reads it again.
+        if let going = codexRenamesGoing[id], let title, LaneTitleSync.same(title, going) { return }
         // A held name gives way at once to one the person typed into Codex: only a title Codex made up is held off.
         if let held = session.titleSync.holdStarted, let title, !LaneTitleSync.same(title, session.titleSync.heldName),
            isCodexRow(session), codexRenameWasTyped(since: held, now: now) {
