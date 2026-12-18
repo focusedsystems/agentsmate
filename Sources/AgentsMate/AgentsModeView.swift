@@ -58,6 +58,10 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     @AppStorage private var filterIdle: Bool
     @AppStorage private var filterUnread: Bool
     @AppStorage private var filterPinned: Bool
+    @AppStorage private var agentClaude: Bool
+    @AppStorage private var agentCodex: Bool
+    @AppStorage private var agentLocal: Bool
+    @AppStorage private var agentOther: Bool
     @AppStorage private var showsHeadings: Bool
     @AppStorage private var showsIcons: Bool
     @AppStorage private var showsPullRequests: Bool
@@ -84,6 +88,10 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         _filterIdle = AppStorage(wrappedValue: false, keys.filterIdle)
         _filterUnread = AppStorage(wrappedValue: false, keys.filterUnread)
         _filterPinned = AppStorage(wrappedValue: false, keys.filterPinned)
+        _agentClaude = AppStorage(wrappedValue: false, keys.agentFilter(.claude))
+        _agentCodex = AppStorage(wrappedValue: false, keys.agentFilter(.codex))
+        _agentLocal = AppStorage(wrappedValue: false, keys.agentFilter(.local))
+        _agentOther = AppStorage(wrappedValue: false, keys.agentFilter(.other))
         let shape = store.sidebarDefaults
         _showsHeadings = AppStorage(wrappedValue: shape.headings, keys.showsSectionHeadings)
         _showsIcons = AppStorage(wrappedValue: shape.icons, keys.showsLaneIcons)
@@ -170,7 +178,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                 // The field belongs to the top of the list in every host. The
                 // system's own sidebar search moves into the toolbar when the
                 // sidebar collapses, which would put a second field there.
-                AgentsSearchField(text: $searchText, prompt: "Search \(labels.laneNoun)s", controlSize: .small)
+                AgentsSearchField(text: $searchText, prompt: searchPrompt, controlSize: .small)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
                 if store.orphanSummaryCount > 0 {
@@ -327,7 +335,26 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     }
 
     private var isFiltering: Bool {
-        !searchText.trimmingCharacters(in: .whitespaces).isEmpty || !activeFilters.isEmpty
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty || !activeFilters.isEmpty || !agentKinds.isEmpty
+    }
+
+    private var agentKinds: Set<AgentKindFilter> {
+        var on: Set<AgentKindFilter> = []
+        if agentClaude { on.insert(.claude) }
+        if agentCodex { on.insert(.codex) }
+        if agentLocal { on.insert(.local) }
+        if agentOther { on.insert(.other) }
+        return on
+    }
+
+    private func agentBinding(_ kind: AgentKindFilter) -> Binding<Bool> {
+        Binding(get: { agentKinds.contains(kind) }, set: { store.setAgentFilter(kind, $0) })
+    }
+
+    /// The search field says what is filtered, so rows are never hidden without a word.
+    private var searchPrompt: String {
+        let base = "Search \(labels.laneNoun)s"
+        return AgentKindFilter.summary(agentKinds).map { "\(base) (\($0))" } ?? base
     }
 
     /// Open while searching or filtering, so a match is never hidden; the
@@ -461,27 +488,29 @@ public struct AgentLaneSidebar<Accessory: View>: View {
     /// The lanes the search and status filters let through. A search that
     /// matches a section's name lets all of that section's lanes through.
     private var visibleLanes: [AgentLane] {
-        Self.visibleLanes(store: store, query: searchText, filters: activeFilters)
+        Self.visibleLanes(store: store, query: searchText, filters: activeFilters, agents: agentKinds)
     }
 
     /// A search is made across all lanes, so it sets the status filters aside.
     /// One that finds nothing shows nothing, and the list says so: showing
     /// every lane instead read as a search that did not work.
-    static func visibleLanes(store: AgentLaneStore, query: String, filters: Set<LaneStatusFilter>) -> [AgentLane] {
-        let found = matchingLanes(store: store, query: query, filters: filters)
+    static func visibleLanes(store: AgentLaneStore, query: String, filters: Set<LaneStatusFilter>,
+                             agents: Set<AgentKindFilter> = []) -> [AgentLane] {
+        let found = matchingLanes(store: store, query: query, filters: filters, agents: agents)
         guard found.isEmpty, !query.trimmingCharacters(in: .whitespaces).isEmpty, !filters.isEmpty else { return found }
         // A search the status filters hide drops the filters and keeps the search.
-        return matchingLanes(store: store, query: query, filters: [])
+        return matchingLanes(store: store, query: query, filters: [], agents: agents)
     }
 
     private static func matchingLanes(store: AgentLaneStore, query rawQuery: String,
-                                      filters: Set<LaneStatusFilter>) -> [AgentLane] {
+                                      filters: Set<LaneStatusFilter>, agents: Set<AgentKindFilter>) -> [AgentLane] {
         let query = rawQuery.trimmingCharacters(in: .whitespaces).lowercased()
         let sectionHits = query.isEmpty ? [] : lanesInSections(matching: query, groups: store.groups,
                                                                section: store.layout.section(of:))
         let selected = store.selectedID
         return store.sidebarLanes.filter { lane in
             guard let session = store.session(for: lane) else { return false }
+            guard AgentKindFilter.admits(agents, store.agentFilterKind(of: lane)) else { return false }
             if !query.isEmpty, !sectionHits.contains(lane.id), !matches(session, query: query),
                !AgentMark.matches(agent: store.laneAgent(lane), query: query) { return false }
             var state = filterState(session, pinned: store.layout.pinned)
@@ -589,6 +618,7 @@ public struct AgentLaneSidebar<Accessory: View>: View {
 
     private func clearFilters() {
         dropStatusFilters()
+        store.clearAgentFilter()
         searchText = ""
     }
 
@@ -657,6 +687,12 @@ public struct AgentLaneSidebar<Accessory: View>: View {
                         Toggle(filter.title, isOn: filterBinding(filter))
                     }
                 }
+                Section("Agent") {
+                    Toggle("All", isOn: Binding(get: { agentKinds.isEmpty }, set: { _ in store.clearAgentFilter() }))
+                    ForEach(AgentKindFilter.allCases.filter { $0 != .local || store.offersLocalAgentFilter || agentKinds.contains(.local) }) { kind in
+                        Toggle(kind.title, isOn: agentBinding(kind))
+                    }
+                }
                 Divider()
                 Button("New Section…") { store.menus.newSection() }
                 Button("Collapse Other Sections") { store.collapseOtherSectionsThanSelected() }
@@ -673,14 +709,14 @@ public struct AgentLaneSidebar<Accessory: View>: View {
             } label: {
                 // The Mac's filter symbol, circled while a Show Only filter
                 // is on, as Mail and Finder mark a filtered list.
-                Label("Sort and Filter", systemImage: activeFilters.isEmpty ? "line.3.horizontal.decrease"
-                                                                           : "line.3.horizontal.decrease.circle")
+                Label("Sort and Filter", systemImage: activeFilters.isEmpty && agentKinds.isEmpty ? "line.3.horizontal.decrease"
+                                                                                       : "line.3.horizontal.decrease.circle")
                     .labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(activeFilters.isEmpty ? "Sort or filter the list, or add and fold sections"
+            .help(activeFilters.isEmpty && agentKinds.isEmpty ? "Sort or filter the list, or add and fold sections"
                                         : "Sort or filter the list, or add and fold sections (a filter is on)")
             if inDock {
                 Button {
