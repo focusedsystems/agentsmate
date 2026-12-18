@@ -36,19 +36,17 @@ struct ExampleRepository {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// Git with a deadline, never waiting on a helper it leaves running
+    /// (a maintenance or fsmonitor process) that still holds its output open.
     @discardableResult
     func git(_ args: String..., in folder: String? = nil) throws -> String {
-        let p = Process()
-        let out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        p.arguments = ["-C", folder ?? path, "-c", "user.name=Example", "-c", "user.email=dev@example.com"] + args
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { throw NSError(domain: "git", code: Int(p.terminationStatus)) }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let arguments = ["-C", folder ?? path, "-c", "user.name=Example", "-c", "user.email=dev@example.com",
+                         "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false",
+                         "-c", "gc.auto=0"] + args
+        guard let out = BoundedCommand.run("/usr/bin/git", arguments, timeout: 30, limit: 1 << 20), out.status == 0, !out.timedOut else {
+            throw NSError(domain: "git", code: 1, userInfo: [NSLocalizedDescriptionKey: args.joined(separator: " ")])
+        }
+        return String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Edit both profiles in the worktree and commit them, as the session did.
