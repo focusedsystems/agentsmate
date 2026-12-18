@@ -24,11 +24,20 @@ public struct AgentLaneCommands: Commands {
     let agentsMode: AgentsModeSwitch?
     /// The row selected in the inbox, when the inbox window is in front.
     @FocusedValue(\.agentInboxSelection) private var inboxSelection
+    /// The Agent filter, read from the same saved values as the sidebar, so the menu's checkmarks follow it.
+    @AppStorage private var agentClaude: Bool
+    @AppStorage private var agentCodex: Bool
+    @AppStorage private var agentLocal: Bool
+    @AppStorage private var agentOther: Bool
 
     public init(store: AgentLaneStore, menuTitle: String = "Agent", labels: AgentsModeLabels = .init(),
                 numberShortcuts: Bool = true, emptyText: String = "No Lanes", fontCommands: Bool = true,
                 inboxWindowID: String? = nil, historyCommands: Bool = true,
                 agentsMode: AgentsModeSwitch? = nil, reveal: @escaping () -> Void = {}) {
+        _agentClaude = AppStorage(wrappedValue: false, store.keys.agentFilter(.claude))
+        _agentCodex = AppStorage(wrappedValue: false, store.keys.agentFilter(.codex))
+        _agentLocal = AppStorage(wrappedValue: false, store.keys.agentFilter(.local))
+        _agentOther = AppStorage(wrappedValue: false, store.keys.agentFilter(.other))
         self.agentsMode = agentsMode
         self.historyCommands = historyCommands
         self.inboxWindowID = inboxWindowID
@@ -176,6 +185,7 @@ public struct AgentLaneCommands: Commands {
             Picker("Sort", selection: Binding(get: { store.layout.sort }, set: { store.setSort($0) })) {
                 ForEach(LaneLayout.Sort.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            agentFilterMenu
             Button("Collapse Other Sections") {
                 reveal()
                 store.collapseOtherSectionsThanSelected()
@@ -186,6 +196,20 @@ public struct AgentLaneCommands: Commands {
                 .disabled(store.sectionNames.isEmpty && store.layout.pinned.isEmpty)
             Button("Expand All Sections") { store.setAllCollapsed(false) }
                 .disabled(store.layout.collapsed.isEmpty)
+        }
+    }
+
+    /// Show only the rows of some agents, on ⌥⌘1 (All) to ⌥⌘5. The filter button's Agent section is the same setting.
+    private var agentFilterMenu: some View {
+        let on: [AgentKindFilter: Bool] = [.claude: agentClaude, .codex: agentCodex, .local: agentLocal, .other: agentOther]
+        let none = !on.values.contains(true)
+        return Menu("Show Agent") {
+            Toggle("All", isOn: Binding(get: { none }, set: { _ in store.clearAgentFilter() }))
+                .keyboardShortcut("1", modifiers: [.command, .option])
+            ForEach(AgentKindFilter.allCases.filter { $0 != .local || store.offersLocalAgentFilter || on[.local] == true }) { kind in
+                Toggle(kind.title, isOn: Binding(get: { on[kind] == true }, set: { store.setAgentFilter(kind, $0) }))
+                    .keyboardShortcut(KeyEquivalent(kind.shortcutKey), modifiers: [.command, .option])
+            }
         }
     }
 

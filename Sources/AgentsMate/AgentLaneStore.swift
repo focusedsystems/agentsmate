@@ -1698,7 +1698,9 @@ public final class AgentLaneStore: ObservableObject {
             "idle": defaults.bool(forKey: keys.filterIdle),
             "unread": defaults.bool(forKey: keys.filterUnread),
             "pinned": defaults.bool(forKey: keys.filterPinned),
-        ]
+        ].merging(Dictionary(uniqueKeysWithValues: AgentKindFilter.allCases.map {
+            ($0.sharedName, defaults.bool(forKey: keys.agentFilter($0)))
+        })) { a, _ in a }
     }
 
     private func filterKey(_ name: String) -> String? {
@@ -1709,7 +1711,7 @@ public final class AgentLaneStore: ObservableObject {
         case "idle": return keys.filterIdle
         case "unread": return keys.filterUnread
         case "pinned": return keys.filterPinned
-        default: return nil
+        default: return AgentKindFilter.allCases.first { $0.sharedName == name }.map { keys.agentFilter($0) }
         }
     }
 
