@@ -19,11 +19,14 @@ final class ColumnDragTmuxTests: XCTestCase {
         }
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         tmux = found
+        // The person is dragging the divider, so this Mac is the one in use whatever the machine running the test says.
+        SizeOwnership.shared.secondsSinceInput = { 0 }
         socket = "agentsmate-drag-\(getpid())-\(UInt32.random(in: 0..<1_000_000))"
     }
 
     override func tearDown() async throws {
         if !tmux.isEmpty { run(["kill-server"]) }
+        SizeOwnership.shared.secondsSinceInput = SizeOwnership().secondsSinceInput
     }
 
     func testDraggingTheDividerLeavesTmuxAtTheTerminalsSize() throws {
