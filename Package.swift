@@ -24,7 +24,7 @@ let package = Package(
         // 1.12 added Metal shaders, which the Command Line Tools cannot compile.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.2"..<"1.12.0"),
         // The Development and Projects views AgentsMate.app shows over every app's repos.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "76be583f8c65ecf760de3708c8be24cc4dd080c3"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "f5d6975a2e1f8176b3f85d0a71dbddcaa918390e"),
     ],
     targets: [
         .target(name: "AgentsMateStatus"),
@@ -54,6 +54,7 @@ let package = Package(
             name: "AgentsMateChanges",
             dependencies: [
                 "AgentsMate",
+                "AgentsMateStatus",
                 .product(name: "DevMateGit", package: "devmate"),
                 .product(name: "DevMateGitHub", package: "devmate"),
                 .product(name: "DevMateUI", package: "devmate"),
@@ -69,7 +70,7 @@ let package = Package(
                     dependencies: ["AgentsMateDevelopment", "AgentsMateStatus", .product(name: "DevMateCore", package: "devmate")]),
         .testTarget(name: "AgentsMateChatTests", dependencies: ["AgentsMateChat"]),
         .testTarget(name: "AgentsMateChangesTests",
-                    dependencies: ["AgentsMateChanges", "AgentsMate", .product(name: "DevMateGit", package: "devmate"),
+                    dependencies: ["AgentsMateChanges", "AgentsMate", "AgentsMateStatus", .product(name: "DevMateGit", package: "devmate"),
                                    .product(name: "DevMateUI", package: "devmate")]),
     ],
     swiftLanguageModes: [.v6]

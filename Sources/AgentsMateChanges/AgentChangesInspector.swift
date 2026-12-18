@@ -1,4 +1,5 @@
 import AgentsMate
+import AgentsMateStatus
 import AppKit
 import DevMateGit
 import DevMateGitHub
@@ -161,14 +162,67 @@ struct AgentChangesColumn: View {
     let context: LaneInspectorContext
     let options: AgentChangesOptions
     @State private var checks: ChangesPullRequest.Checks?
+    /// The session's working folder, for the lane and reading it was found for.
+    @State private var found: (key: FolderReading, folder: SessionWorkFolder)?
 
     private struct Reading: Equatable {
         var url: URL?
         var turn: Date?
     }
 
+    /// What the working folder is found from: read again when the session's
+    /// trail grows here, or when it ends a turn on another Mac.
+    struct FolderReading: Equatable {
+        var laneID: String
+        var folder: String?
+        var trail: SessionWorkTrail?
+        var conversation: LaneConversation?
+        var turn: Date?
+        var host: LaneInspectorHost
+    }
+
+    private var reading: FolderReading {
+        FolderReading(laneID: context.laneID, folder: context.folder, trail: context.workTrail, conversation: context.conversation,
+                      turn: context.host == .thisMac ? nil : context.turnEndedAt, host: context.host)
+    }
+
     var body: some View {
-        if let checkout = Self.checkout(for: context, connectionOptions: options.sshConnectionOptions) {
+        if let launch = Self.checkout(for: context, connectionOptions: options.sshConnectionOptions) {
+            Group {
+                if let found, found.key.laneID == context.laneID {
+                    switch found.folder {
+                    case .launch:
+                        inspector(launch, following: nil)
+                    case .tree(let root):
+                        inspector(Self.checkout(launch, at: root), following: root)
+                    case .removed(let removed):
+                        removedView(removed, launch: launch)
+                    }
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .task(id: reading) {
+                let key = reading
+                let folder = await Self.workFolder(for: context, launch: launch)
+                guard !Task.isCancelled else { return }
+                found = (key, folder)
+            }
+            .task(id: Reading(url: context.pullRequest?.url, turn: context.turnEndedAt)) {
+                guard let url = context.pullRequest?.url else { checks = nil; return }
+                checks = await options.pullRequestChecks(url, context.turnEndedAt)
+            }
+        } else {
+            ContentUnavailableView("No Folder", systemImage: "folder", description: Text("This lane has no folder yet."))
+        }
+    }
+
+    private func inspector(_ checkout: ChangesCheckout, following root: String?) -> some View {
+        VStack(spacing: 0) {
+            if let root {
+                Self.followingNote(root: root, launch: context.folder)
+                Divider()
+            }
             ChangesInspectorView(
                 checkout: checkout,
                 refreshToken: Int((context.turnEndedAt?.timeIntervalSince1970 ?? 0) * 1000),
@@ -177,13 +231,83 @@ struct AgentChangesColumn: View {
                     guard let url = pr.url else { return }
                     if options.openPullRequest?(url) != true { NSWorkspace.shared.open(url) }
                 })
-            .id(context.laneID)
-            .task(id: Reading(url: context.pullRequest?.url, turn: context.turnEndedAt)) {
-                guard let url = context.pullRequest?.url else { checks = nil; return }
-                checks = await options.pullRequestChecks(url, context.turnEndedAt)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .id(context.laneID)
+    }
+
+    /// One line over the header naming the active worktree: the one the
+    /// session is working in now, not the folder the lane started in.
+    static func followingNote(root: String, launch: String?) -> some View {
+        Label("Active worktree: \((root as NSString).lastPathComponent)", systemImage: "square.stack.3d.up")
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .help("Showing \(root), the worktree the session is working in now." + (launch.map { " The lane started in \($0)." } ?? ""))
+    }
+
+    @ViewBuilder
+    private func removedView(_ removed: RemovedWorktree, launch: ChangesCheckout) -> some View {
+        VStack(spacing: 0) {
+            Self.removedNote(removed)
+            Divider()
+            if let repo = removed.repo, let commit = removed.commit {
+                ChangesInspectorView(model: ChangesInspectorModel(source: RemovedWorktreeCommitSource(
+                    removed: removed, repo: repo, commit: commit, probe: Self.probe(for: launch), place: Self.place(of: launch))))
+                    .id("\(context.laneID)|\(removed.path)|\(commit)")
+            } else {
+                ContentUnavailableView("Worktree Removed", systemImage: "folder.badge.minus",
+                                       description: Text("Its last commit is not known, so there is nothing more to show."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else {
-            ContentUnavailableView("No Folder", systemImage: "folder", description: Text("This lane has no folder yet."))
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    static func removedNote(_ removed: RemovedWorktree) -> some View {
+        let text = removed.commit == nil
+            ? "The worktree \(removed.name) was removed."
+            : "The worktree \(removed.name) was removed. Showing its last commit."
+        return Label(text, systemImage: "folder.badge.minus")
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .help("\(removed.path) is no longer on disk.")
+    }
+
+    /// The working folder, found here for a lane on this Mac and on the lane's
+    /// own Mac for one on another.
+    static func workFolder(for context: LaneInspectorContext, launch: ChangesCheckout) async -> SessionWorkFolder {
+        let probe = probe(for: launch)
+        var trail = context.workTrail
+        if let remote = probe as? RemoteWorkTreeProbe, let conversation = context.conversation {
+            trail = await remote.trail(conversation)
+        }
+        guard let trail, !trail.isEmpty else { return .launch }
+        return await SessionWorkFolder.resolve(trail, launch: context.folder, probe: probe)
+    }
+
+    static func probe(for checkout: ChangesCheckout) -> WorkTreeProbe {
+        switch checkout {
+        case .thisMac: LocalWorkTreeProbe()
+        case .remote(let remote): RemoteWorkTreeProbe(checkout: remote)
+        }
+    }
+
+    static func place(of checkout: ChangesCheckout) -> ChangesPlace {
+        switch checkout {
+        case .thisMac: .thisMac
+        case .remote(let remote): .remote(remote.displayName)
+        }
+    }
+
+    /// The same Mac as `launch`, at `folder`.
+    static func checkout(_ launch: ChangesCheckout, at folder: String) -> ChangesCheckout {
+        switch launch {
+        case .thisMac: return .thisMac(folder: folder)
+        case .remote(var remote):
+            remote.folder = folder
+            return .remote(remote)
         }
     }
 

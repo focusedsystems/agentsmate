@@ -44,6 +44,11 @@ public struct LaneTranscript: Equatable, Sendable {
     public private(set) var pullRequestLinks: [URL] = []
     /// Background shells started and not yet finished or stopped, oldest first.
     public private(set) var openBackgroundTasks: [BackgroundTask] = []
+    /// Where the session has been working: folders it ran commands in, files
+    /// it edited and commits it reported (``SessionWorkTrail``).
+    public private(set) var workTrail = SessionWorkTrail()
+    /// The folder the session's commands start in, as the conversation last said.
+    private var workingDirectory: String?
 
     /// Whether nothing has happened since the last reply: no tool call, no
     /// new prompt, no new turn.
@@ -189,6 +194,7 @@ public struct LaneTranscript: Equatable, Sendable {
 
     private mutating func parseClaude(type: String, object: [String: Any]) {
         if object["isSidechain"] as? Bool == true { return }
+        if let cwd = object["cwd"] as? String { workIn(cwd) }
         switch type {
         case "user":
             guard let message = object["message"] as? [String: Any] else { return }
@@ -289,7 +295,18 @@ public struct LaneTranscript: Equatable, Sendable {
         guard let id = block["id"] as? String, let name = block["name"] as? String else { return }
         let input = block["input"] as? [String: Any] ?? [:]
         switch name {
+        case "Edit", "Write", "MultiEdit", "NotebookEdit":
+            if let file = (input["file_path"] as? String) ?? (input["notebook_path"] as? String),
+               let path = SessionWorkTrail.resolve(file, base: workingDirectory) {
+                workTrail.touch(.init(path: path))
+            }
+        default: break
+        }
+        switch name {
         case "Bash":
+            if let command = input["command"] as? String {
+                for touch in SessionWorkTrail.touches(inCommand: command, base: workingDirectory) { workTrail.touch(touch) }
+            }
             guard input["run_in_background"] as? Bool == true else { return }
             let description = (input["description"] as? String) ?? (input["command"] as? String).map { String($0.prefix(120)) }
             pendingStarts[id] = .some(description)
@@ -308,6 +325,9 @@ public struct LaneTranscript: Equatable, Sendable {
     private mutating func toolResult(_ block: [String: Any], result: [String: Any]?) {
         guard let useID = block["tool_use_id"] as? String else { return }
         let failed = block["is_error"] as? Bool == true
+        if !failed {
+            workTrail.record(commitsIn: (result?["stdout"] as? String) ?? Self.resultText(block))
+        }
         if let description = pendingStarts.removeValue(forKey: useID) {
             guard !failed else { return }
             let taskID = (result?["backgroundTaskId"] as? String)
@@ -320,8 +340,70 @@ public struct LaneTranscript: Equatable, Sendable {
         }
     }
 
+    /// The session's commands start in `folder` now. A change of folder is a
+    /// place it works; the same folder again is not news.
+    private mutating func workIn(_ folder: String) {
+        guard let path = SessionWorkTrail.resolve(folder, base: nil), path != workingDirectory else { return }
+        workingDirectory = path
+        workTrail.touch(.init(path: path))
+    }
+
+    /// A Codex tool call: its `workdir`, the places its command names, and the
+    /// files an `apply_patch` in it changes.
+    private mutating func codexCall(arguments: Any?, patch: String?) {
+        var base = workingDirectory
+        var commandText: String?
+        if let patch {
+            commandText = patch
+        } else {
+            var object = arguments as? [String: Any]
+            if object == nil, let text = arguments as? String, let data = text.data(using: .utf8) {
+                object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            }
+            guard let object else { return }
+            let dir = (object["workdir"] as? String) ?? (object["working_directory"] as? String) ?? (object["cwd"] as? String)
+            if let dir, let path = SessionWorkTrail.resolve(dir, base: workingDirectory) {
+                base = path
+                workTrail.touch(.init(path: path))
+            }
+            if let text = (object["cmd"] as? String) ?? (object["command"] as? String) ?? (object["input"] as? String) {
+                commandText = text
+            } else if let words = object["command"] as? [String] {
+                if words.first == "apply_patch", words.count > 1 {
+                    commandText = words[1]
+                } else if words.count >= 3, ["bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh"].contains(words[0]),
+                          words[1].hasPrefix("-"), words[1].contains("c") {
+                    commandText = words[2]
+                } else {
+                    commandText = words.joined(separator: " ")
+                }
+            }
+        }
+        guard let text = commandText else { return }
+        for touch in SessionWorkTrail.touches(inCommand: text, base: base) { workTrail.touch(touch) }
+        for file in SessionWorkTrail.patchPaths(text) {
+            if let path = SessionWorkTrail.resolve(file, base: base) { workTrail.touch(.init(path: path)) }
+        }
+    }
+
     private mutating func parseCodex(type: String, payload: [String: Any]) {
         let kind = payload["type"] as? String
+        if type == "turn_context" || type == "session_meta" {
+            if let cwd = payload["cwd"] as? String { workIn(cwd) }
+            return
+        }
+        switch (type, kind) {
+        case ("response_item", "function_call"):
+            codexCall(arguments: payload["arguments"], patch: nil)
+        case ("response_item", "custom_tool_call"):
+            codexCall(arguments: nil, patch: payload["input"] as? String)
+        case ("response_item", "local_shell_call"):
+            let action = payload["action"] as? [String: Any]
+            codexCall(arguments: action.map { ["command": $0["command"] as Any, "workdir": $0["working_directory"] as Any] }, patch: nil)
+        case ("response_item", "function_call_output"), ("response_item", "custom_tool_call_output"):
+            if let text = payload["output"] as? String { workTrail.record(commitsIn: text) }
+        default: break
+        }
         switch (type, kind) {
         case ("event_msg", "user_message"):
             if let text = payload["message"] as? String { replyIsLast = false; prompt(text) }
