@@ -62,6 +62,7 @@ final class ColumnDragTmuxTests: XCTestCase {
         let x = handle.convert(NSPoint(x: handle.bounds.midX, y: 0), to: nil).x
         handle.mouseDown(with: mouse(.leftMouseDown, x: x, window: window))
         var moves = 0, grids = [grid(view)]
+        let dragStart = Date()
         for offset in Array(stride(from: CGFloat(5), through: 300, by: 5)) + Array(stride(from: CGFloat(295), through: -100, by: -5)) {
             handle.mouseDragged(with: mouse(.leftMouseDragged, x: x + offset, window: window))
             moves += 1
@@ -70,6 +71,7 @@ final class ColumnDragTmuxTests: XCTestCase {
         }
         let widest = grids.compactMap { Int($0.split(separator: "x")[0]) }.max() ?? 0
         XCTAssertGreaterThan(widest, startColumns + 20, "the terminal followed the drag, not only the release")
+        let dragSeconds = Date().timeIntervalSince(dragStart)
         handle.mouseUp(with: mouse(.leftMouseUp, x: x - 100, window: window))
         XCTAssertTrue(wait(host) { self.clientSize() == self.grid(view) },
                       "tmux has \(clientSize()), the terminal \(grid(view))")
@@ -87,7 +89,11 @@ final class ColumnDragTmuxTests: XCTestCase {
         let expected = "\(terminal.rows - 1) \(terminal.cols)"
         XCTAssertTrue(wait(host) { self.run(["capture-pane", "-p", "-t", "=work:"]).contains(expected) }, "the pane's program sees \(expected)")
         XCTAssertGreaterThan(resizes, 1, "tmux follows the drag")
-        XCTAssertLessThan(resizes, moves / 4, "but is not resized for every move")
+        // At most one size per interval while the drag lasts, plus the last one: a slow machine takes longer
+        // over the same moves, so the bound follows the time the drag took.
+        let allowed = Int(dragSeconds / AgentProcessTerminalView.resizeInterval) + 2
+        XCTAssertLessThanOrEqual(resizes, allowed, "but is not resized for every move (\(dragSeconds) s)")
+        XCTAssertLessThan(resizes, moves / 2)
         view.terminate()
     }
 
