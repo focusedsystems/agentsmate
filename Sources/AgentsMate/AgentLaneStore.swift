@@ -3578,6 +3578,27 @@ public final class AgentLaneStore: ObservableObject {
     @Published public private(set) var hostListings: [String: HostSessionListing] = [:]
     /// Lane hosts that did not answer: their sessions are unknown, not gone.
     @Published public private(set) var unknownHosts: Set<String> = []
+    /// Which agents each other Mac has, by host name, for the Start With menus (``startMenu(for:)``).
+    @Published public internal(set) var agentAvailability: [String: HostAgentAvailability] = [:]
+    /// Hosts whose agents are being looked for now.
+    var agentProbesGoing: Set<String> = []
+    /// Looks for the programs on one host; tests replace it. Nil means the host did not answer.
+    var agentProbe: @Sendable (_ host: String, _ programs: [String], _ localServer: AgentProbe.ServerSetting?,
+                               _ config: HostSessionsConfiguration) async -> AgentProbe.Answer?
+        = { await AgentProbe.run(host: $0, programs: $1, localServer: $2, config: $3) }
+    /// Agents a session can start with besides Claude and Codex, such as an agent on a model that runs on the Mac. Each
+    /// names the backend the app registered for it. The Start With menus list them after Claude and Codex.
+    public var localStartAgents: [StartAgent] = [] { didSet { objectWillChange.send() } }
+    /// The models the local model server this Mac reaches has ready (see LocalModels.swift); unknown until it is asked.
+    /// Another Mac's are in ``agentAvailability``, read there with that Mac's own server address.
+    @Published public internal(set) var localModels: LocalModelsState = .unknown
+    var localModelsAsking = false
+    var localModelsCheckedAt = Date.distantPast
+    /// Reads the server's ready models; tests replace it. Nil means it did not answer.
+    var localModelFetch: @Sendable (_ server: URL) async -> [String]? = { await LocalModels.fetch(server: $0) }
+    /// For the time before the launcher command sets it up itself: added to every local-model row's environment. The
+    /// app supplies it; nothing about a server is kept in AgentsMate.
+    public var localAgentEnvironment: [String: String] = [:]
     /// The lane launch shows, waiting for its host to answer so its session
     /// can be attached. Cleared when anything else opens a lane.
     @Published private(set) var launchAttachPending: AgentLane.ID?

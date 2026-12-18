@@ -89,6 +89,9 @@ enum NewSessionMenuNode: Equatable {
     case openWorkspace(enabled: Bool)
     /// The folder-choosing starts: Claude…, Codex…, Terminal (zsh)….
     case otherFolder([NewSessionMenuEntry])
+    /// Starting an agent in a folder still to be chosen, on one Mac: the agents the app added on this Mac, shown with
+    /// Other Folder's items; another Mac's agents in a submenu of their own.
+    case startOn(StartMenuSection)
     case separator
 }
 
@@ -105,6 +108,8 @@ enum NewSessionMenuAction {
     case command(NewSessionMenuEntry)
     case workspace(AgentLaneStore.Configuration.WorkspaceEntry, forceNew: Bool)
     case showWorkspacePalette
+    /// Ask for a folder, then start the item's agent on its Mac.
+    case start(StartMenuItem)
 }
 
 // MARK: Entries
@@ -353,6 +358,11 @@ extension AgentLaneStore {
         var folderGroup: [NewSessionMenuNode] = [.openWorkspace(enabled: !all.isEmpty)]
         let starts = commands.filter { if case .agent = $0 { true } else if case .terminal = $0 { true } else { false } }
         if !starts.isEmpty { folderGroup.append(.otherFolder(starts)) }
+        for var section in startMenu(for: nil) {
+            // This Mac's Claude and Codex are Other Folder's own items.
+            if section.place == .thisMac { section.items.removeAll { $0.agent.kind != nil } }
+            if !section.items.isEmpty { folderGroup.append(.startOn(section)) }
+        }
         groupsOfNodes.append(folderGroup)
 
         let opens = commands.filter { if case .openPastSession = $0 { true } else if case .openSessionByID = $0 { true } else { false } }
@@ -370,6 +380,9 @@ extension AgentLaneStore {
         case .showWorkspacePalette:
             reveal()
             workspacePaletteVisible = true
+        case .start(let item):
+            reveal()
+            Task { await startNewSession(item.agent, at: item.place, in: group, origin: .person) }
         case .workspace(let entry, let forceNew):
             reveal()
             openWorkspace(entry, forceNew: forceNew)
@@ -435,6 +448,16 @@ final class NewSessionMenuController: NSObject {
     @objc func paletteItem(_ sender: NSMenuItem) {
         store.perform(.showWorkspacePalette, in: group, reveal: reveal)
     }
+
+    @objc func startItem(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? StartMenuItemBox else { return }
+        store.perform(.start(box.item), in: group, reveal: reveal)
+    }
+}
+
+final class StartMenuItemBox: NSObject {
+    let item: StartMenuItem
+    init(_ item: StartMenuItem) { self.item = item }
 }
 
 final class NewSessionMenuEntryBox: NSObject {
@@ -459,6 +482,7 @@ enum NewSessionMenuBuilder {
         menu.autoenablesItems = false
         let controller = NewSessionMenuController(store: store, group: group, pastSessionScope: pastSessionScope, reveal: reveal)
         menu.controller = controller
+        store.refreshAgentAvailability()
         let nodes = store.newSessionMenuNodes(scope: scope)
         let rows = nodes.compactMap { node -> WorkspaceMenuRow? in if case .workspace(let row) = node { row } else { nil } }
         let tab = tabStop(for: rows)
@@ -514,6 +538,23 @@ enum NewSessionMenuBuilder {
                 menu.addItem(item)
             case .command(let entry):
                 menu.addItem(commandItem(entry, store: store, controller: controller))
+            case .startOn(let section):
+                let items = section.items.map { start -> NSMenuItem in
+                    let item = NSMenuItem(title: start.title, action: #selector(NewSessionMenuController.startItem(_:)), keyEquivalent: "")
+                    item.target = controller
+                    item.representedObject = StartMenuItemBox(start)
+                    item.isEnabled = start.isEnabled
+                    item.state = start.isCurrent ? .on : .off
+                    item.toolTip = start.disabledReason ?? "Pick a folder, then start \(start.agent.title) there"
+                    return item
+                }
+                guard case .host(let name) = section.place else { items.forEach(menu.addItem); continue }
+                let item = NSMenuItem(title: "Other Folder on \(name)", action: nil, keyEquivalent: "")
+                let submenu = NSMenu(title: item.title)
+                submenu.autoenablesItems = false
+                items.forEach(submenu.addItem)
+                item.submenu = submenu
+                menu.addItem(item)
             }
         }
         return menu

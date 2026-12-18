@@ -117,6 +117,9 @@ public enum LaneMenuSubmenu: Hashable, Sendable {
     /// Switch to Claude and Switch to Codex on their keys, then each backend.
     case switchAgent
     case duplicate, runOn, adopt, moveToSection, pullRequests
+    /// Start With: each agent on each Mac (``AgentLaneStore/startMenu(for:)``). A row with a session keeps it and gets a
+    /// new one in the same folder; a row that never had one starts as the agent chosen.
+    case startWith
     /// A found session's rows to merge it into: the saved lanes in its folder.
     case mergeInto
     /// The lane's other live sessions, which the list keeps collapsed.
@@ -159,6 +162,8 @@ public struct LaneMenuState: Equatable, Sendable {
     public var keepsRunningWhenDetached = true
     public var hasReopenChoices = false
     public var hasRunOnHosts = false
+    /// The row has a folder a session can be started in with a chosen agent and Mac.
+    public var hasStartChoices = false
     public var hasPullRequests = false
     public var hasPorts = false
     public var hasBranch = false
@@ -203,6 +208,7 @@ public enum LaneMenuPlan {
         items.append(.command(.message))
         if s.needsAttention { items.append(.command(.markRead)) }
         items.append(.submenu(.switchAgent))
+        if s.hasStartChoices { items.append(.submenu(.startWith)) }
         if s.hasRunOnHosts { items.append(.submenu(.runOn)) }
         items.append(.submenu(.duplicate))
         if s.hasOtherSessions { items.append(.submenu(.otherSessions)) }
@@ -287,6 +293,7 @@ extension AgentLaneStore {
         state.keepsRunningWhenDetached = session.backend.keepsRunningWhenDetached
         state.hasReopenChoices = !configuration.reopenChoices.isEmpty
         state.hasRunOnHosts = !runOnHosts(for: lane.id).isEmpty
+        state.hasStartChoices = !detachedIDs.contains(lane.id) && (lane.directory != nil || session.isStarted)
         state.hasPullRequests = !session.displayedPullRequests.isEmpty
         state.hasPorts = !session.rowMetadata.ports.isEmpty
         state.hasBranch = session.rowMetadata.branch != nil
