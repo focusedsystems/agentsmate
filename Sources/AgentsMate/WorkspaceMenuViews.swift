@@ -48,6 +48,22 @@ struct NewSessionMenuItems: View {
             }
         case .command(let entry):
             command(entry)
+        case .startOn(let section):
+            if case .host(let name) = section.place {
+                Menu("Other Folder on \(name)") { startItems(section) }
+            } else {
+                startItems(section)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func startItems(_ section: StartMenuSection) -> some View {
+        ForEach(section.items) { start in
+            Toggle(start.title, isOn: Binding(get: { start.isCurrent },
+                                              set: { _ in store.perform(.start(start), in: group, reveal: reveal) }))
+                .disabled(!start.isEnabled)
+                .help(start.disabledReason ?? "Pick a folder, then start \(start.agent.title) there")
         }
     }
 
