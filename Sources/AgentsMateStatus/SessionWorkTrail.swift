@@ -112,8 +112,19 @@ public struct SessionWorkTrail: Equatable, Hashable, Sendable {
         } else {
             return nil
         }
-        let tidy = (joined as NSString).standardizingPath
-        return tidy.count > 1 && tidy.hasSuffix("/") ? String(tidy.dropLast()) : tidy
+        return tidy(joined)
+    }
+
+    /// `path` with `.`, `..` and empty parts taken out, by text alone: the
+    /// path may be on another Mac, and nothing here touches the disk.
+    static func tidy(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." { if !parts.isEmpty { parts.removeLast() }; continue }
+            parts.append(part)
+        }
+        return "/" + parts.joined(separator: "/")
     }
 
     /// The places one shell command works in, in order: the folders it `cd`s

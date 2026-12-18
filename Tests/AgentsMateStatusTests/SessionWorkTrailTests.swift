@@ -131,6 +131,12 @@ final class SessionWorkTrailTests: XCTestCase {
         XCTAssertEqual(SessionWorkTrail.touches(inCommand: "cat <<'EOF'\ncd /nowhere\nEOF", base: "/start"), [])
     }
 
+    func testPathsAreTidiedByTextAlone() {
+        XCTAssertEqual(SessionWorkTrail.resolve("../b/./c/", base: "/x/a"), "/x/b/c")
+        XCTAssertEqual(SessionWorkTrail.resolve("/private/var/x", base: nil), "/private/var/x", "no disk lookup rewrites it")
+        XCTAssertEqual(SessionWorkTrail.resolve("/..", base: nil), "/")
+    }
+
     func testCommitLines() {
         let text = "[main (root-commit) abcdef0] Start\n[detached HEAD 1234567] Try\nnot [a b] line\n"
         let found = SessionWorkTrail.commitLines(in: text)
