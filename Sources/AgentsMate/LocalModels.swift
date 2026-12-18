@@ -1,77 +1,59 @@
 import Foundation
+import AgentsMateStatus
 
-/// What the local model server last said about its models.
+/// The local models loaded for one Mac, as its launcher lists them.
 public enum LocalModelsState: Equatable, Sendable {
+    /// Not asked yet.
     case unknown
-    /// The model ids whose runners are all ready.
+    /// The ready models; empty when the launcher lists none or fails.
     case ready([String])
-    /// The server did not answer.
-    case unreachable
-    /// That Mac has no server address set.
-    case notSet
+    /// The launcher is not on that Mac.
+    case missing
 }
 
-/// Local agents: Claude Code pointed at a model served on the local network. Off unless the person or app turns on
-/// ``AgentsModeKeys/localAgentsEnabled``. A session is started by the launcher command
-/// (``AgentsModeKeys/localAgentLauncher``, `claude` by default), which takes `--model <id>` and passes every other
-/// argument to Claude Code, so Resume is Claude's own `--continue` through the same launcher and model. Each Mac reaches
-/// the server by its own address, from ``AgentsModeKeys/localAgentServer`` in that Mac's own defaults, never shared or
-/// synced: this Mac asks with its address, and another Mac is asked with its own over ssh, so the models are listed per Mac.
+/// Local agents: Claude Code on a model loaded on the local network, through the `claude-local` launcher
+/// (``AgentsModeKeys/localAgentLauncher`` names another). Each Mac runs its own launcher, which picks its own link to
+/// the model server, so the models are listed per Mac. `claude-local --list --json` lists what is loaded; a session
+/// starts with `claude-local --model <id>` in the folder, and every other argument goes on to Claude Code, so Resume is
+/// Claude's own `--continue` through the same launcher and model, and the sessions are stored with Claude's own.
+/// A Mac without the launcher shows no local items; one whose launcher lists nothing shows one disabled item.
 enum LocalModels {
     /// The backend ids of local-model rows start with this, followed by the model id.
     static let backendPrefix = "agentsmate.local."
+    /// The launcher when none is set.
+    static let defaultLauncher = "claude-local"
 
-    /// The model ids in a server's `/state` answer whose runners are all `RunnerReady`, in the order given.
+    /// The ready model ids in `claude-local --list --json`: `[{"model", "ready", "context", "url"}]`.
     static func parse(_ data: Data) -> [String]? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let instances: [Any]
-        switch root["instances"] {
-        case let list as [Any]: instances = list
-        case let map as [String: Any]: instances = map.keys.sorted().compactMap { map[$0] }
-        default: return []
-        }
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         var models: [String] = []
-        for case let instance as [String: Any] in instances {
-            // An instance may be wrapped in a one-key object naming its kind.
-            let body = instance["shardAssignments"] == nil && instance.count == 1
-                ? (instance.values.first as? [String: Any]) ?? instance : instance
-            guard let shards = body["shardAssignments"] as? [String: Any], let model = shards["modelId"] as? String,
-                  !model.isEmpty, isValidModel(model) else { continue }
-            let runners: [Any]
-            switch body["runners"] {
-            case let list as [Any]: runners = list
-            case let map as [String: Any]: runners = Array(map.values)
-            default: runners = []
-            }
-            guard !runners.isEmpty, runners.allSatisfy(isReady) else { continue }
-            if !models.contains(model) { models.append(model) }
+        for entry in list {
+            guard let model = entry["model"] as? String, isValidModel(model), (entry["ready"] as? Bool) ?? false,
+                  !models.contains(model) else { continue }
+            models.append(model)
         }
         return models
     }
 
-    /// A runner is ready when its status, however it is written, is `RunnerReady`.
-    private static func isReady(_ runner: Any) -> Bool {
-        switch runner {
-        case let text as String: return text == "RunnerReady"
-        case let object as [String: Any]:
-            if object["RunnerReady"] != nil, object.count == 1 { return true }
-            for key in ["status", "state", "kind", "type"] {
-                if let value = object[key] { return isReady(value) }
-            }
-            return false
-        default: return false
-        }
-    }
-
     /// A model id a launcher may be handed: no spaces or shell characters.
     static func isValidModel(_ model: String) -> Bool {
-        model.count <= 200 && !model.hasPrefix("-")
+        !model.isEmpty && model.count <= 200 && !model.hasPrefix("-")
             && model.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-/:@".contains($0)) }
     }
 
-    /// "Local · <name>", the name being the last part of the model id.
+    /// Quantization and format suffixes a short name leaves out.
+    private static let suffixes: Set<String> = ["3bit", "4bit", "5bit", "6bit", "8bit", "bf16", "fp16", "fp8", "f16", "int4",
+                                                "int8", "mlx", "gguf", "dwq", "awq", "gptq"]
+
+    /// "Local · Qwen3 Coder Next" for `org/Qwen3-Coder-Next-4bit`: the last part of the id, its quantization suffixes
+    /// dropped, hyphens as spaces.
     static func title(of model: String) -> String {
-        "Local · " + (model.split(separator: "/").last.map(String.init) ?? model)
+        var words = (model.split(separator: "/").last.map(String.init) ?? model).split(separator: "-").map(String.init)
+        while words.count > 1, let last = words.last?.lowercased(),
+              suffixes.contains(last) || last.range(of: #"^q\d(_[a-z0-9]+)*$"#, options: .regularExpression) != nil {
+            words.removeLast()
+        }
+        return "Local · " + words.joined(separator: " ")
     }
 
     static func agent(model: String, launcher: String) -> StartAgent {
@@ -81,100 +63,78 @@ enum LocalModels {
         return agent
     }
 
-    /// Ask the server, off the main thread, with a short timeout. Nil when it did not answer.
-    static func fetch(server: URL) async -> [String]? {
-        var request = URLRequest(url: server.appendingPathComponent("state"), timeoutInterval: 4)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForResource = 6
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200, data.count < 8 << 20 else { return nil }
-        return parse(data)
+    /// Ask this Mac's launcher, off the main thread, in a login shell so it is found as a terminal finds it.
+    static func list(launcher: String, shell: String) async -> LocalModelsState {
+        guard LaunchLine.isInstalled(launcher) else { return .missing }
+        return await Task.detached(priority: .utility) { () -> LocalModelsState in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: shell)
+            process.arguments = ["-lc", ShellQuote.quote(launcher) + " --list --json"]
+            let stdout = Pipe()
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            guard (try? process.run()) != nil,
+                  let data = BoundedProcessOutput.read(process, from: stdout, limit: 1 << 20, timeout: 10) else { return .ready([]) }
+            return .ready(parse(data) ?? [])
+        }.value
     }
 }
 
 public extension AgentsModeKeys {
-    /// Whether local-model agents are offered; off when unset.
+    /// Whether local-model agents are offered; on when unset, since they show only where a model is loaded.
     var localAgentsEnabled: String { prefix + "localAgentsEnabled" }
-    /// The command that starts Claude Code on a local model: a name on PATH or a path. `claude` when unset.
+    /// The local launcher: a name on PATH or a path. `claude-local` when unset.
     var localAgentLauncher: String { prefix + "localAgentLauncher" }
-    /// The local model server's base URL.
-    var localAgentServer: String { prefix + "localAgentServer" }
 }
 
 public extension AgentLaneStore {
     var localAgentsEnabled: Bool {
-        get { defaults.bool(forKey: keys.localAgentsEnabled) }
+        get { defaults.object(forKey: keys.localAgentsEnabled) as? Bool ?? true }
         set {
             defaults.set(newValue, forKey: keys.localAgentsEnabled)
-            // The other Macs were asked without their servers; ask again.
+            // The other Macs were asked without their launchers; ask again.
             agentAvailability = [:]
             objectWillChange.send()
         }
     }
 
-    /// The launcher command, `claude` unless set.
+    /// The launcher command, `claude-local` unless set.
     var localAgentLauncher: String {
         let set = defaults.string(forKey: keys.localAgentLauncher)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return set.isEmpty ? "claude" : set
+        return set.isEmpty ? LocalModels.defaultLauncher : set
     }
 
-    var localAgentServer: URL? {
-        defaults.string(forKey: keys.localAgentServer).flatMap { URL(string: $0.trimmingCharacters(in: .whitespaces)) }
-            .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
-    }
-
-    /// The local agents the menus list for `place`, from what the server answered that Mac. With the server not
-    /// answering, not set or not asked yet, one placeholder stands for them and says why.
-    internal func localModelAgents(at place: StartPlace) -> [StartAgent] {
-        guard localAgentsEnabled else { return [] }
-        if case .ready(let models) = localModelsState(at: place), !models.isEmpty {
-            return models.map { LocalModels.agent(model: $0, launcher: localAgentLauncher) }
+    /// What `place`'s launcher listed.
+    internal func localModelsState(at place: StartPlace) -> LocalModelsState {
+        switch place {
+        case .thisMac: return localModels
+        case .host(let name): return agentAvailability[name]?.localModels ?? .unknown
         }
+    }
+
+    /// The local agents listed for `place`: each ready model, or one disabled item when the launcher is there with
+    /// nothing loaded. None where the launcher is missing or has not answered yet.
+    internal func localModelAgents(at place: StartPlace) -> [StartAgent] {
+        guard localAgentsEnabled, case .ready(let models) = localModelsState(at: place) else { return [] }
+        guard models.isEmpty else { return models.map { LocalModels.agent(model: $0, launcher: localAgentLauncher) } }
         var placeholder = StartAgent(id: "local", title: "Local Model", program: localAgentLauncher,
                                      backendID: LocalModels.backendPrefix)
         placeholder.model = ""
         return [placeholder]
     }
 
-    /// What the server said to `place`.
-    internal func localModelsState(at place: StartPlace) -> LocalModelsState {
-        switch place {
-        case .thisMac: return localAgentServer == nil ? .notSet : localModels
-        case .host(let name): return agentAvailability[name]?.localModels ?? .unknown
-        }
-    }
-
     /// Why a local agent cannot start at `place`; nil when it can.
     internal func localAgentUnavailableReason(_ agent: StartAgent, at place: StartPlace = .thisMac) -> String? {
-        if case .host(let name) = place {
-            guard let answer = agentAvailability[name] else { return "Checking \(name)…" }
-            guard answer.found != nil else { return "\(name) isn’t reachable right now." }
-            switch answer.localModels {
-            case .unknown: return "Checking \(name)…"
-            case .notSet: return "No local model server is set on \(name)."
-            case .unreachable: return "The local model server isn’t answering on \(name)."
-            case .ready(let models):
-                guard let model = agent.model, models.contains(model) else { return "No local model is ready on \(name)." }
-                return "A local model can’t be started on another Mac from here yet."
-            }
+        guard case .ready(let models) = localModelsState(at: place), let model = agent.model, models.contains(model) else {
+            return "No local model loaded."
         }
-        switch localModelsState(at: .thisMac) {
-        case .notSet: return "No local model server is set on this Mac."
-        case .unknown: return "Checking the local model server…"
-        case .unreachable: return "The local model server isn’t answering."
-        case .ready(let models):
-            guard let model = agent.model, models.contains(model) else { return "No local model is ready." }
-        }
-        let launcher = localAgentLauncher
-        return LaunchLine.isInstalled(launcher) ? nil
-            : "\((launcher as NSString).lastPathComponent) isn’t installed on this Mac."
+        if case .host = place { return "A local model can’t be started on another Mac from here yet." }
+        return nil
     }
 
-    /// The backend that runs `model` through the launcher: Claude Code, run directly, its `--continue` reaching the same
-    /// launcher and model on Resume.
+    /// The backend that runs `model` through the launcher: Claude Code, run directly in the folder, its `--continue`
+    /// reaching the same launcher and model on Resume.
     internal func localModelBackend(model: String) -> CommandLaneBackend {
         let launcher = localAgentLauncher
         LaneResume.addClaudeLauncher((launcher as NSString).lastPathComponent)
@@ -185,26 +145,25 @@ public extension AgentLaneStore {
 
     /// Register the backend of every local-model row the list holds, so a row restored at launch has its launcher.
     internal func registerLocalModelBackends() {
-        guard localAgentsEnabled else { return }
         for lane in lanes where lane.backendID.hasPrefix(LocalModels.backendPrefix) && backends[lane.backendID] == nil {
             let model = String(lane.backendID.dropFirst(LocalModels.backendPrefix.count))
-            if LocalModels.isValidModel(model), !model.isEmpty { register(localModelBackend(model: model)) }
+            if LocalModels.isValidModel(model) { register(localModelBackend(model: model)) }
         }
     }
 
-    /// Ask the server again when its answer is old. Runs in the background.
+    /// Ask this Mac's launcher again when its answer is old. Runs in the background.
     internal func refreshLocalModels(now: Date = Date()) {
-        guard localAgentsEnabled, let server = localAgentServer, !localModelsAsking else { return }
-        let lifetime = localModels == .unreachable ? Self.agentUnreachableRetry : Self.agentAvailabilityLifetime
-        guard localModels == .unknown || now.timeIntervalSince(localModelsCheckedAt) >= lifetime else { return }
+        guard localAgentsEnabled, !localModelsAsking else { return }
+        guard localModels == .unknown || now.timeIntervalSince(localModelsCheckedAt) >= Self.agentAvailabilityLifetime else { return }
         localModelsAsking = true
-        let fetch = localModelFetch
+        let list = localModelList, launcher = localAgentLauncher
+        let shell = effectiveHostSessions?.shell ?? HostSessionsConfiguration().shell
         Task { @MainActor [weak self] in
-            let models = await fetch(server)
+            let state = await list(launcher, shell)
             guard let self else { return }
             self.localModelsAsking = false
             self.localModelsCheckedAt = Date()
-            self.localModels = models.map { .ready($0.filter(LocalModels.isValidModel)) } ?? .unreachable
+            self.localModels = state
         }
     }
 }

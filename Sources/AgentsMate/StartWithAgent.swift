@@ -88,30 +88,14 @@ public struct StartMenuSection: Equatable, Sendable, Identifiable {
 
 /// Asks a host which agent programs it has, over the same batch-mode ssh connection the session listing uses.
 public enum AgentProbe {
-    /// Where a Mac keeps its local model server address: its own defaults for the app's domain, under the key.
-    public struct ServerSetting: Equatable, Sendable {
-        public var domain: String
-        public var key: String
-        public init(domain: String, key: String) {
-            self.domain = domain
-            self.key = key
-        }
-    }
-
     /// What a host answered.
     public struct Answer: Equatable, Sendable {
         public var programs: Set<String>
         public var localModels: LocalModelsState
-        public init(programs: Set<String>, localModels: LocalModelsState = .notSet) {
+        public init(programs: Set<String>, localModels: LocalModelsState = .missing) {
             self.programs = programs
             self.localModels = localModels
         }
-    }
-
-    /// A defaults domain or key the script may name.
-    static func isValidSettingName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= 200 && !name.hasPrefix("-")
-            && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
     }
 
     /// A program name the probe may look for.
@@ -121,24 +105,24 @@ public enum AgentProbe {
     }
 
     /// The script: each program `command -v` finds in the host's login shell, one to a line, then the end mark.
-    static func script(programs: [String], end: String, models: String? = nil, localServer: ServerSetting? = nil) -> String {
+    static func script(programs: [String], end: String, models: String? = nil, localLauncher: String? = nil) -> String {
         let names = programs.filter(isValidProgram).map(ShellQuote.quote).joined(separator: " ")
         var script = "for p in \(names); do command -v \"$p\" >/dev/null 2>&1 && printf '%s\\n' \"$p\"; done; "
-        // That Mac's own server address, read there, then the server's state as that Mac reaches it.
-        if let models, let server = localServer, isValidSettingName(server.domain), isValidSettingName(server.key) {
+        // The models loaded for that Mac, as its own launcher lists them over the link it picks.
+        if let models, let launcher = localLauncher, !launcher.isEmpty {
+            let quoted = ShellQuote.quote(launcher)
             script += "printf '%s\\n' " + ShellQuote.quote(models) + "; "
-                + "u=$(defaults read " + ShellQuote.quote(server.domain) + " " + ShellQuote.quote(server.key) + " 2>/dev/null); "
-                + "case \"$u\" in http://*|https://*) curl -fsS -m 4 \"${u%/}/state\" 2>/dev/null || printf '\\n%s\\n' unreachable ;; "
-                + "*) printf '%s\\n' notset ;; esac; printf '\\n'; "
+                + "if command -v \(quoted) >/dev/null 2>&1; then \(quoted) --list --json 2>/dev/null; printf '\\n%s\\n' listed; "
+                + "else printf '%s\\n' missing; fi; "
         }
         return script + "printf '%s\\n' " + ShellQuote.quote(end)
     }
 
     /// The ssh command that runs it on `host`; nil for a name ssh cannot be handed safely.
-    static func command(host: String, programs: [String], end: String, models: String? = nil, localServer: ServerSetting? = nil,
+    static func command(host: String, programs: [String], end: String, models: String? = nil, localLauncher: String? = nil,
                         config: HostSessionsConfiguration) -> (executable: String, arguments: [String])? {
         guard AgentHosts.isValidName(host) else { return nil }
-        let script = script(programs: programs, end: end, models: models, localServer: localServer)
+        let script = script(programs: programs, end: end, models: models, localLauncher: localLauncher)
         let remote = ShellQuote.quote(config.shell) + " -lc " + ShellQuote.quote(script)
         return (config.ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(min(config.connectTimeout, HostSessions.quickConnectTimeout))"]
                 + HostSessions.listingConnectionOptions + ["-T", "--", host, remote])
@@ -158,19 +142,18 @@ public enum AgentProbe {
         let found = Set(lines[..<(modelsAt ?? at)].filter { asked.contains($0) })
         guard let modelsAt else { return Answer(programs: found) }
         let body = lines[(modelsAt + 1)..<at].filter { !$0.isEmpty }
-        let state: LocalModelsState
-        if body == ["notset"] { state = .notSet }
-        else if body.last == "unreachable" { state = .unreachable }
-        else { state = LocalModels.parse(Data(body.joined(separator: "\n").utf8)).map { .ready($0) } ?? .unreachable }
-        return Answer(programs: found, localModels: state)
+        guard body != ["missing"] else { return Answer(programs: found, localModels: .missing) }
+        // A launcher that is there and fails, or lists nothing, has no model loaded.
+        let list = body.last == "listed" ? body.dropLast() : body[...]
+        return Answer(programs: found, localModels: .ready(LocalModels.parse(Data(list.joined(separator: "\n").utf8)) ?? []))
     }
 
     /// Ask `host`, off the main thread. Nil means it did not answer in time.
-    static func run(host: String, programs: [String], localServer: ServerSetting?,
+    static func run(host: String, programs: [String], localLauncher: String?,
                     config: HostSessionsConfiguration) async -> Answer? {
         let nonce = UUID().uuidString.lowercased()
         let end = "<<agentsmate:\(nonce):agents>>", models = "<<agentsmate:\(nonce):models>>"
-        guard let command = command(host: host, programs: programs, end: end, models: models, localServer: localServer,
+        guard let command = command(host: host, programs: programs, end: end, models: models, localLauncher: localLauncher,
                                     config: config) else { return nil }
         return await Task.detached(priority: .utility) { () -> Answer? in
             let process = Process()
@@ -336,21 +319,15 @@ public extension AgentLaneStore {
             }
             guard agentProbesGoing.insert(name).inserted else { continue }
             let probe = agentProbe
-            let server = localAgentsEnabled ? localServerSetting : nil
+            let launcher = localAgentsEnabled ? localAgentLauncher : nil
             Task { @MainActor [weak self] in
-                let answer = await probe(name, programs, server, config)
+                let answer = await probe(name, programs, launcher, config)
                 guard let self else { return }
                 self.agentProbesGoing.remove(name)
                 self.agentAvailability[name] = HostAgentAvailability(
-                    found: answer?.programs, localModels: answer.map { server == nil ? .notSet : $0.localModels } ?? .unreachable)
+                    found: answer?.programs, localModels: answer.map { launcher == nil ? .missing : $0.localModels } ?? .unknown)
             }
         }
-    }
-
-    /// Where every Mac keeps its own local model server address: this app's defaults domain there, under the same key.
-    internal var localServerSetting: AgentProbe.ServerSetting? {
-        guard let domain = Bundle.main.bundleIdentifier, AgentProbe.isValidSettingName(domain) else { return nil }
-        return .init(domain: domain, key: keys.localAgentServer)
     }
 
     /// The agent and Mac a session was last started with here, when they can still be used.
@@ -365,6 +342,8 @@ public extension AgentLaneStore {
     }
 
     internal func rememberStart(_ agent: StartAgent, at place: StartPlace) {
+        // A local model is never a default: it starts only when picked.
+        guard !agent.isLocalModel else { return }
         defaults.set(agent.id + "@" + (place.hostName ?? ""), forKey: keys.lastStartChoice)
     }
 
@@ -383,8 +362,7 @@ public extension AgentLaneStore {
         guard let backendID = prepareStartBackend(agent, at: place) else { return nil }
         let host = startHost(at: place, backendID: backendID)
         rememberStart(agent, at: place)
-        // A local model's row carries the environment its launcher needs, so it is always a row of its own.
-        if lane.isClosable, !agent.isLocalModel, !hasHadSession(session), !session.isAttached, !session.isStarted {
+        if lane.isClosable, !hasHadSession(session), !session.isAttached, !session.isStarted {
             setHost(id, to: host ?? agentHosts?.hub?.name, reattach: false)
             reopen(id, as: backendID)
             return sessions[id]
@@ -432,7 +410,6 @@ public extension AgentLaneStore {
         var lane = AgentLane(id: UUID().uuidString, title: folder.lastPathComponent, directory: folder,
                              backendID: backendID, isClosable: true, section: section)
         lane.host = host
-        if backendID.hasPrefix(LocalModels.backendPrefix) { lane.environment = localAgentEnvironment }
         let outcome = makeSeparateSession(&lane, host: .keep)
         guard outcome == .separate else {
             reportStartFailure(outcome, folder: lane.path, origin: origin)

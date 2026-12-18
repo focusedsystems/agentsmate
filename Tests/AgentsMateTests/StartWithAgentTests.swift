@@ -41,7 +41,10 @@ final class StartWithAgentTests: XCTestCase {
                                                  selfName: selfName))
         store.liveSelfNameOverride = selfName
         store.presentStartFailure = { _ in }
-        store.agentProbe = { host, _, _, _ in answers[host].map { AgentProbe.Answer(programs: $0, localModels: models[host] ?? .notSet) } }
+        store.agentProbe = { host, _, launcher, _ in
+            answers[host].map { AgentProbe.Answer(programs: $0, localModels: launcher == nil ? .missing : models[host] ?? .missing) }
+        }
+        store.localModelList = { _, _ in .missing }
         return store
     }
 
@@ -190,63 +193,53 @@ final class StartWithAgentTests: XCTestCase {
 
     // MARK: Local models
 
-    func testLocalModelsStayOffUntilTurnedOnThenShowPerMacFromEachMacsServer() async throws {
+    func testLocalModelsShowPerMacOnlyWhereLoadedAndResumeThroughTheLauncher() async throws {
         let store = makeStore(answers: ["mini": ["claude", "codex"], "desk": ["claude"]],
-                              models: ["mini": .ready(["org/Other-Model"]), "desk": .unreachable])
-        store.localModelFetch = { _ in ["org/Big-Model-4bit"] }
-        await probe(store)
-        XCTAssertFalse(store.startAgents.contains { $0.isLocalModel }, "off by default")
-        store.localAgentsEnabled = true
-        store.defaults.set("https://models.invalid", forKey: store.keys.localAgentServer)
-        store.defaults.set("/usr/bin/true", forKey: store.keys.localAgentLauncher)
-        XCTAssertEqual(store.startMenu(for: nil).first?.items.last?.disabledReason, "Checking the local model server…")
+                              models: ["mini": .ready(["org/Other-Model-8bit"]), "desk": .missing])
+        store.localModelList = { _, _ in .ready(["org/Qwen3-Coder-Next-4bit"]) }
+        XCTAssertTrue(store.localAgentsEnabled, "on by default: nothing shows where nothing is loaded")
         await probe(store)
         for _ in 0..<200 where store.localModelsAsking { try? await Task.sleep(for: .milliseconds(10)) }
         let menu = store.startMenu(for: nil)
         let local = try XCTUnwrap(menu.first?.items.last)
-        XCTAssertEqual(local.agent.title, "Local · Big-Model-4bit")
+        XCTAssertEqual(local.agent.title, "Local · Qwen3 Coder Next")
         XCTAssertNil(local.disabledReason)
-        let mini = try XCTUnwrap(item(menu, "local:org/Other-Model", .host("mini")), "each Mac lists what its own server has")
-        XCTAssertEqual(mini.agent.title, "Local · Other-Model")
+        let mini = try XCTUnwrap(item(menu, "local:org/Other-Model-8bit", .host("mini")), "each Mac lists what its own launcher has")
+        XCTAssertEqual(mini.agent.title, "Local · Other Model")
         XCTAssertEqual(mini.disabledReason, "A local model can’t be started on another Mac from here yet.")
-        XCTAssertEqual(menu.first { $0.place == .host("desk") }?.items.last?.disabledReason,
-                       "The local model server isn’t answering on desk.")
+        XCTAssertFalse(menu.first { $0.place == .host("desk") }!.items.contains { $0.agent.isLocalModel },
+                       "a Mac without the launcher shows no local items")
 
-        store.localAgentEnvironment = ["X_MODEL_SERVER": "set-by-app"]
         addRow(store, "r", hadSession: true)
         let made = try XCTUnwrap(store.start(local.agent, at: .thisMac, from: "r"))
-        XCTAssertEqual(made.lane.environment["X_MODEL_SERVER"], "set-by-app")
         let backend = try XCTUnwrap(store.backend(id: made.lane.backendID) as? CommandLaneBackend)
-        XCTAssertEqual(backend.command, "'/usr/bin/true' --model 'org/Big-Model-4bit'")
+        XCTAssertEqual(backend.command, "'claude-local' --model 'org/Qwen3-Coder-Next-4bit'")
         XCTAssertEqual(backend.statusAgent, "claude", "stored like any Claude session")
-        XCTAssertEqual(LaneResume.command(for: backend.command), "'/usr/bin/true' --continue --model 'org/Big-Model-4bit'",
+        XCTAssertEqual(LaneResume.command(for: backend.command), "'claude-local' --continue --model 'org/Qwen3-Coder-Next-4bit'",
                        "Resume goes through the same launcher and model")
-        XCTAssertEqual(store.startChoice(of: made.id)?.agent.id, "local:org/Big-Model-4bit")
+        XCTAssertEqual(store.startChoice(of: made.id)?.agent.id, "local:org/Qwen3-Coder-Next-4bit")
+        XCTAssertNil(store.lastStartChoice, "a local model is never made the default")
         store.detachAll()
     }
 
-    func testALocalServerThatDoesNotAnswerDisablesLocalModels() async {
+    func testALauncherWithNothingLoadedShowsOneDisabledItemAndTheFlagHidesThem() async {
         let store = makeStore()
-        store.localModelFetch = { _ in nil }
-        store.localAgentsEnabled = true
-        store.defaults.set("http://models.invalid", forKey: store.keys.localAgentServer)
+        store.localModelList = { _, _ in .ready([]) }
         await probe(store)
         for _ in 0..<200 where store.localModelsAsking { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(store.startMenu(for: nil).first?.items.last?.disabledReason, "The local model server isn’t answering.")
+        XCTAssertEqual(store.startMenu(for: nil).first?.items.last?.disabledReason, "No local model loaded.")
+        store.localAgentsEnabled = false
+        XCTAssertFalse(store.startMenu(for: nil).first!.items.contains { $0.agent.isLocalModel })
         store.detachAll()
     }
 
-    func testTheServerStateListsOnlyModelsWhoseRunnersAreAllReady() {
-        let json = #"""
-        {"instances": {
-          "a": {"MlxInstance": {"shardAssignments": {"modelId": "org/Ready"}, "runners": {"r1": {"RunnerReady": {}}, "r2": "RunnerReady"}}},
-          "b": {"shardAssignments": {"modelId": "org/Loading"}, "runners": [{"status": "RunnerReady"}, {"status": "RunnerLoading"}]},
-          "c": {"shardAssignments": {"modelId": "bad model"}, "runners": ["RunnerReady"]}
-        }}
-        """#
-        XCTAssertEqual(LocalModels.parse(Data(json.utf8)), ["org/Ready"])
+    func testTheLauncherListAndShortNames() {
+        let json = #"[{"model": "org/Ready-4bit", "ready": true, "context": 32768, "url": "u"}, {"model": "org/Loading", "ready": false}, {"model": "bad model", "ready": true}]"#
+        XCTAssertEqual(LocalModels.parse(Data(json.utf8)), ["org/Ready-4bit"])
         XCTAssertNil(LocalModels.parse(Data("not json".utf8)))
-        XCTAssertEqual(LocalModels.title(of: "org/sub/Model-8bit"), "Local · Model-8bit")
+        XCTAssertEqual(LocalModels.title(of: "mlx-community/Qwen3-Coder-Next-4bit"), "Local · Qwen3 Coder Next")
+        XCTAssertEqual(LocalModels.title(of: "org/Model-Q4_K_M"), "Local · Model")
+        XCTAssertEqual(LocalModels.title(of: "Plain"), "Local · Plain")
     }
 
     // MARK: The probe
@@ -255,18 +248,13 @@ final class StartWithAgentTests: XCTestCase {
         let end = "<<agentsmate:x:agents>>"
         XCTAssertEqual(AgentProbe.parse("claude\nrm\n\(end)\ncodex\n", programs: ["claude", "codex"], end: end), ["claude"])
         let models = "<<agentsmate:x:models>>"
-        let ready = #"{"instances": [{"shardAssignments": {"modelId": "org/M"}, "runners": ["RunnerReady"]}]}"#
-        XCTAssertEqual(AgentProbe.parseAnswer("claude\n\(models)\n\(ready)\n\n\(end)\n", programs: ["claude"], end: end, models: models),
+        let listed = #"[{"model": "org/M", "ready": true}]"#
+        XCTAssertEqual(AgentProbe.parseAnswer("claude\n\(models)\n\(listed)\n\nlisted\n\(end)\n", programs: ["claude"], end: end, models: models),
                        AgentProbe.Answer(programs: ["claude"], localModels: .ready(["org/M"])))
-        XCTAssertEqual(AgentProbe.parseAnswer("\(models)\nnotset\n\n\(end)\n", programs: [], end: end, models: models)?.localModels, .notSet)
-        XCTAssertEqual(AgentProbe.parseAnswer("\(models)\n\nunreachable\n\n\(end)\n", programs: [], end: end, models: models)?.localModels,
-                       .unreachable)
-        XCTAssertTrue(AgentProbe.script(programs: ["claude"], end: end, models: models,
-                                        localServer: .init(domain: "app.id", key: "k")).contains("defaults read 'app.id' 'k'"))
-        XCTAssertNil(AgentProbe.parse("claude\n", programs: ["claude"], end: end), "no end mark is no answer")
-        XCTAssertFalse(AgentProbe.script(programs: ["claude", "a;b", "-x"], end: end).contains("a;b"))
-        XCTAssertNil(AgentProbe.command(host: "-oProxyCommand=x", programs: ["claude"], end: end, config: .init()))
-        let command = AgentProbe.command(host: "mini", programs: ["claude"], end: end, config: .init())
-        XCTAssertTrue(command?.arguments.contains("BatchMode=yes") == true)
+        XCTAssertEqual(AgentProbe.parseAnswer("\(models)\nmissing\n\(end)\n", programs: [], end: end, models: models)?.localModels, .missing)
+        XCTAssertEqual(AgentProbe.parseAnswer("\(models)\n\nlisted\n\(end)\n", programs: [], end: end, models: models)?.localModels,
+                       .ready([]), "a launcher that fails has nothing loaded")
+        XCTAssertTrue(AgentProbe.script(programs: ["claude"], end: end, models: models, localLauncher: "claude-local")
+            .contains("'claude-local' --list --json"))
     }
 }

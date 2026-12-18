@@ -26,9 +26,12 @@ final class StartWithRenderTests: XCTestCase {
                                                          .init(name: "mini", role: .lane, platform: "mac"),
                                                          .init(name: "lap", role: .client, platform: "mac")], selfName: "lap"))
         store.liveSelfNameOverride = "lap"
-        store.agentProbe = { host, _, _, _ in host == "desk" ? AgentProbe.Answer(programs: ["claude"]) : nil }
+        store.agentProbe = { host, _, _, _ in
+            host == "desk" ? AgentProbe.Answer(programs: ["claude"], localModels: .ready(["org/Qwen3-Coder-Next-4bit"])) : nil
+        }
+        store.localModelList = { _, _ in .ready(["mlx-community/Qwen3-Coder-Next-4bit"]) }
         store.refreshAgentAvailability()
-        for _ in 0..<100 where !store.agentProbesGoing.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !store.agentProbesGoing.isEmpty || store.localModelsAsking { try await Task.sleep(for: .milliseconds(10)) }
         var used = AgentLane(id: "used", title: "Garden planner", directory: URL(fileURLWithPath: "/tmp"), backendID: "bg")
         used.agentSessionID = "abc123"
         store.add(used, open: false, origin: .system)
@@ -55,7 +58,7 @@ final class StartWithRenderTests: XCTestCase {
                 session.runState = .stopped
                 try write(LaneStoppedPane(session: session, store: store), width: 640, height: 360, appearance: appearance,
                           name: "pane-\(id)-closed-\(mode)")
-                try write(MenuPicture(sections: store.startMenu(for: id)), width: 340, height: 300, appearance: appearance,
+                try write(MenuPicture(sections: store.startMenu(for: id)), width: 340, height: 340, appearance: appearance,
                           name: "pane-\(id)-open-\(mode)")
             }
         }
