@@ -111,6 +111,8 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     @Published public internal(set) var summary: String?
     /// The person's last few prompts in this lane, from its conversation file.
     @Published public internal(set) var recentPrompts: [String] = []
+    /// Where the session has been working, from its conversation on this Mac.
+    @Published public internal(set) var workTrail = SessionWorkTrail()
     /// The agent's last reply, from its conversation file.
     @Published public internal(set) var lastReply: String?
     /// Pull request links the agent posted in its replies, oldest first.
@@ -555,6 +557,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
         if transcript.lastReply != lastReply { lastReply = transcript.lastReply }
         if transcript.pullRequestLinks != pullRequestLinks { pullRequestLinks = transcript.pullRequestLinks }
         if transcript.openBackgroundTasks != openBackgroundTasks { openBackgroundTasks = transcript.openBackgroundTasks }
+        if transcript.workTrail != workTrail { workTrail = transcript.workTrail }
     }
 
     /// Takes effect the next time the lane is attached.

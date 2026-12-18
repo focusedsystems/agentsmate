@@ -3,6 +3,8 @@ import DevMateUI
 import SwiftUI
 import XCTest
 @testable import AgentsMate
+@testable import AgentsMateChanges
+import AgentsMateStatus
 
 /// Renders the Changes column in a window like Agents mode's, at its default
 /// width and after a drag, to PNG files. Runs only when `CHANGES_COLUMN_PNG_DIR`
@@ -24,7 +26,7 @@ final class ChangesColumnRenderTests: XCTestCase {
                               backing: .buffered, defer: false)
         window.contentView = host
         model.start()
-        settle(host, seconds: 3)
+        settle(host, seconds: 5)
         try png(host).write(to: URL(fileURLWithPath: out).appendingPathComponent("changes-1600-default.png"))
 
         let handle = try XCTUnwrap(find(ColumnResizeHandle.HandleView.self, in: host))
@@ -136,5 +138,75 @@ final class ChangesColumnRenderTests: XCTestCase {
     private func mouse(_ type: NSEvent.EventType, x: CGFloat, window: NSWindow) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 450), modifierFlags: [], timestamp: 0,
                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+}
+
+/// Renders the real Changes column for a session that works in a worktree,
+/// and for one whose worktree was removed, light and dark, to PNG files in
+/// `CHANGES_FOLLOW_PNG_DIR`. The window is never shown.
+@MainActor
+final class ChangesFollowRenderTests: XCTestCase {
+    func testRenderWorktreeAndRemovedWorktree() throws {
+        guard let out = ProcessInfo.processInfo.environment["CHANGES_FOLLOW_PNG_DIR"] else {
+            throw XCTSkip("set CHANGES_FOLLOW_PNG_DIR to render")
+        }
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let repo = try ExampleRepository()
+        defer { repo.remove() }
+        // Clutter in the main checkout the column must not show.
+        try repo.write("notes/scratch.txt", "scratch\n")
+        let commit = try repo.commitInWorktree()
+        try repo.write("Profiles/three.plist", "<plist>three</plist>\n", in: repo.worktree)
+
+        let suite = "agentsmate-render-\(UUID().uuidString)"
+        let config = AgentLaneStore.Configuration(termProgram: "T", sessionFileDirectory: nil, workspaceFile: nil,
+                                                  findsDetachedSessions: false, sharedLanes: nil)
+        let store = AgentLaneStore(configuration: config, backends: [], statusFeed: nil, defaults: UserDefaults(suiteName: suite)!)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        func context(_ trail: SessionWorkTrail) -> LaneInspectorContext {
+            LaneInspectorContext(laneID: "lane-\(UUID().uuidString)", title: "Fix profiles", folder: repo.path, host: .thisMac,
+                                 hostPlatform: nil, branch: nil, pullRequest: nil, turnEndedAt: nil, workTrail: trail)
+        }
+        func render(_ trail: SessionWorkTrail, _ name: String) throws {
+            for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                let host = NSHostingView(rootView: AgentChangesColumn(store: store, context: context(trail), options: AgentChangesOptions())
+                    // A window that is never shown is never in front; the column reads only for one that is.
+                    .environment(\.appearsActive, true)
+                    .frame(width: 520, height: 640))
+                host.appearance = NSAppearance(named: appearance)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640), styleMask: [.titled],
+                                      backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: appearance)
+                window.contentView = host
+                settle(host, seconds: 5)
+                try png(host).write(to: URL(fileURLWithPath: out).appendingPathComponent("changes-follow-\(name)-\(look).png"))
+            }
+        }
+
+        try render(repo.trail(commit: commit), "worktree")
+
+        var touches = repo.trail(commit: commit).touches
+        touches.append(.init(path: repo.worktree, base: repo.path, removesWorktree: true))
+        try repo.git("worktree", "remove", "--force", ".worktrees/fix-profiles")
+        try render(SessionWorkTrail(touches: touches, commits: repo.trail(commit: commit).commits), "removed")
+
+        try repo.git("branch", "-D", "fix-profiles")
+        try render(SessionWorkTrail(touches: touches), "removed-unknown")
+    }
+
+    private func settle(_ host: NSView, seconds: Double) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
+    private func png(_ host: NSView) throws -> Data {
+        host.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 }
