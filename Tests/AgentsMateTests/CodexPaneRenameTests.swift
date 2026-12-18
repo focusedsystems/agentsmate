@@ -678,6 +678,27 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Sidebar")
     }
 
+    func testANameReadBackBeforeItsWriteEndsIsStillHeldAndTypedIntoThePane() async throws {
+        try "".write(to: index, atomically: true, encoding: .utf8)
+        box.snapshot = snapshot(holding: own)
+        let store = store()
+        let home = self.home!
+        // Codex shows the name, and a sweep reads it, before the write is known to be done.
+        store.codexThreadRenamer = { [weak store] thread, name in
+            let outcome = CodexThreadRename.rename(thread: thread, to: name, environment: ["CODEX_HOME": home.path])
+            for _ in 0..<100 {
+                if await MainActor.run(body: { store?.sessions["a"]?.sessionTitle == name }) { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return outcome
+        }
+        await pump(store) { store.codexBindings["a"] != nil }
+        store.rename("a", to: "Sidebar")
+        await pump(store) { store.sessions["a"]?.titleSync.heldName == "Sidebar" && pane.renames == 1 }
+        XCTAssertEqual(store.sessions["a"]?.titleSync.heldName, "Sidebar", "a new chat may still get a made-up title")
+        XCTAssertEqual(pane.name, "Sidebar", "the open chat is given the name too")
+    }
+
     func testANameAnotherMacGaveTheRowIsGivenToTheChatOpenHere() async throws {
         try writeIndex([(own, "Old")])
         box.snapshot = snapshot(holding: own)
