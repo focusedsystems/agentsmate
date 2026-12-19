@@ -38,11 +38,11 @@ public enum WorkspaceState: Equatable, Sendable {
     /// This many sessions run in the folder.
     case running(Int)
 
-    /// "running" for one, "N running" for more, "stopped"; nothing for a folder with no row.
+    /// "running" for one, "N running" for more; nothing for a folder with no row or none running, since stopped is the
+    /// normal state and needs no mark.
     public var text: String? {
         switch self {
-        case .none: nil
-        case .stopped: "stopped"
+        case .none, .stopped: nil
         case .running(let count): count == 1 ? "running" : "\(count) running"
         }
     }
@@ -87,10 +87,13 @@ enum NewSessionMenuNode: Equatable {
     case workspace(WorkspaceMenuRow)
     /// A palette over every workspace.
     case openWorkspace(enabled: Bool)
-    /// The folder-choosing starts: Claude…, Codex…, Terminal (zsh)….
-    case otherFolder([NewSessionMenuEntry])
-    /// Starting an agent in a folder still to be chosen, on one Mac: the agents the app added on this Mac, shown with
-    /// Other Folder's items; another Mac's agents in a submenu of their own.
+    /// A submenu of workspaces: one group's folders, or the folders of no group ("Other").
+    case group(title: String, rows: [WorkspaceMenuRow])
+    /// One Other Folder submenu: this Mac's folder-choosing starts (Claude…, Codex…, Terminal (zsh)…) first, then each
+    /// other Mac as a submenu of its own agents.
+    case otherFolder(local: [NewSessionMenuEntry], hosts: [StartMenuSection])
+    /// Starting an agent in a folder still to be chosen on this Mac: the agents the app added here, such as a local
+    /// model, shown at the top level.
     case startOn(StartMenuSection)
     case separator
 }
@@ -322,9 +325,47 @@ extension AgentLaneStore {
 
     // MARK: The menu
 
-    /// The New Session menu, from one definition, top to bottom: Default Agent in …; the workspaces, each section's under
-    /// its own heading; Open Workspace…; Other Folder; Open Past Session… and Open Session by ID…. There are no submenus
-    /// but Other Folder, at any count: a long list scrolls.
+    /// The menu stays flat below this many items; past it the folders nest.
+    static let nestingThreshold = 15
+    /// The most running folders listed at the top level; the rest stay in their group.
+    static let runningOnTopCap = 8
+
+    /// The entries once per folder and Mac: the first, in the sidebar's order, stands for the others.
+    private func uniquePlaces(_ entries: [Configuration.WorkspaceEntry]) -> [Configuration.WorkspaceEntry] {
+        var seen = Set<String>()
+        return entries.filter {
+            seen.insert((Self.normalizedHost($0.host) ?? "") + "\u{1}" + LaneStatusMatch.normalizedPath($0.folder.path)).inserted
+        }
+    }
+
+    /// The folders of the whole menu: running ones on top, then one submenu per group. A group of one folder shows
+    /// that folder directly, and so do the folders of no group when there is only one.
+    private func nestedWorkspaceNodes(_ rows: [WorkspaceMenuRow]) -> [NewSessionMenuNode] {
+        var nodes: [NewSessionMenuNode] = []
+        let top = rows.filter { if case .running = $0.state { true } else { false } }.prefix(Self.runningOnTopCap)
+        let onTop = Set(top.map(\.entry.id))
+        nodes += top.map { .workspace($0) }
+        var order: [String?] = []
+        var byGroup: [String?: [WorkspaceMenuRow]] = [:]
+        for row in rows {
+            if byGroup[row.entry.section] == nil { order.append(row.entry.section) }
+            byGroup[row.entry.section, default: []].append(row)
+        }
+        for key in order {
+            let members = byGroup[key] ?? []
+            if members.count == 1 {
+                if !onTop.contains(members[0].entry.id) { nodes.append(.workspace(members[0])) }
+            } else {
+                nodes.append(.group(title: key ?? "Other", rows: members))
+            }
+        }
+        return nodes
+    }
+
+    /// The New Session menu, from one definition, top to bottom: Default Agent in …; the workspaces; Open Workspace…;
+    /// Other Folder; the local model; Open Past Session… and Open Session by ID…. A short menu lists the workspaces flat,
+    /// each section under its heading. A long one nests them: the running ones on top, then a submenu per section.
+    /// A section's own + lists just that section, flat.
     func newSessionMenuNodes(scope: NewSessionMenuScope = .all) -> [NewSessionMenuNode] {
         var groupsOfNodes: [[NewSessionMenuNode]] = []
         let commands = newSessionMenuEntries(includingMainFolder: true)
@@ -334,38 +375,52 @@ extension AgentLaneStore {
         let all = workspaceEntries()
         let shown: [Configuration.WorkspaceEntry]
         switch scope {
-        case .all: shown = all
+        case .all: shown = uniquePlaces(all)
         case .section(let name): shown = all.filter { $0.section == name }
         }
         let names = workspaceDisplayNames(all)
-        if !shown.isEmpty {
-            var nodes: [NewSessionMenuNode] = []
-            var current: String?
-            var started = false
-            for entry in shown {
-                if !started || current != entry.section {
-                    started = true
-                    current = entry.section
-                    if let section = entry.section, configuration.showsSectionHeadings { nodes.append(.header(section)) }
-                }
-                nodes.append(.workspace(WorkspaceMenuRow(entry: entry, state: workspaceState(entry),
-                                                         displayName: names[entry.id] ?? entry.name,
-                                                         canStartNew: canStartNewSession(in: entry))))
-            }
-            groupsOfNodes.append(nodes)
-        }
 
-        var folderGroup: [NewSessionMenuNode] = [.openWorkspace(enabled: !all.isEmpty)]
         let starts = commands.filter { if case .agent = $0 { true } else if case .terminal = $0 { true } else { false } }
-        if !starts.isEmpty { folderGroup.append(.otherFolder(starts)) }
+        var hostSections: [StartMenuSection] = []
+        var localExtras: [NewSessionMenuNode] = []
         for var section in startMenu(for: nil) {
             // This Mac's Claude and Codex are Other Folder's own items.
             if section.place == .thisMac { section.items.removeAll { $0.agent.kind != nil } }
-            if !section.items.isEmpty { folderGroup.append(.startOn(section)) }
+            guard !section.items.isEmpty else { continue }
+            if section.place == .thisMac { localExtras.append(.startOn(section)) } else { hostSections.append(section) }
         }
-        groupsOfNodes.append(folderGroup)
-
+        var folderGroup: [NewSessionMenuNode] = [.openWorkspace(enabled: !all.isEmpty)]
+        if !starts.isEmpty || !hostSections.isEmpty { folderGroup.append(.otherFolder(local: starts, hosts: hostSections)) }
+        folderGroup += localExtras
         let opens = commands.filter { if case .openPastSession = $0 { true } else if case .openSessionByID = $0 { true } else { false } }
+
+        if !shown.isEmpty {
+            let rows = shown.map {
+                WorkspaceMenuRow(entry: $0, state: workspaceState($0), displayName: names[$0.id] ?? $0.name,
+                                 canStartNew: canStartNewSession(in: $0))
+            }
+            let flat: [NewSessionMenuNode]
+            var headings: [NewSessionMenuNode] = []
+            var current: String?
+            var started = false
+            for row in rows {
+                if !started || current != row.entry.section {
+                    started = true
+                    current = row.entry.section
+                    if let section = row.entry.section, configuration.showsSectionHeadings { headings.append(.header(section)) }
+                }
+                headings.append(.workspace(row))
+            }
+            flat = headings
+            let total = flat.count + mainFolder.count + folderGroup.count + opens.count
+            if scope == .all, configuration.showsSectionHeadings, total >= Self.nestingThreshold {
+                groupsOfNodes.append(nestedWorkspaceNodes(rows))
+            } else {
+                groupsOfNodes.append(flat)
+            }
+        }
+
+        groupsOfNodes.append(folderGroup)
         if !opens.isEmpty { groupsOfNodes.append(opens.map { .command($0) }) }
 
         return groupsOfNodes.enumerated().flatMap { index, nodes in
@@ -484,8 +539,6 @@ enum NewSessionMenuBuilder {
         menu.controller = controller
         store.refreshAgentAvailability()
         let nodes = store.newSessionMenuNodes(scope: scope)
-        let rows = nodes.compactMap { node -> WorkspaceMenuRow? in if case .workspace(let row) = node { row } else { nil } }
-        let tab = tabStop(for: rows)
         for node in nodes {
             switch node {
             case .separator:
@@ -495,25 +548,15 @@ enum NewSessionMenuBuilder {
                 item.isEnabled = false
                 menu.addItem(item)
             case .workspace(let row):
-                let item = NSMenuItem(title: row.displayName, action: #selector(NewSessionMenuController.workspaceItem(_:)), keyEquivalent: "")
-                item.target = controller
-                item.representedObject = WorkspaceEntryBox(row.entry)
-                item.image = image(for: row.entry.icon)
-                item.attributedTitle = attributedTitle(for: row, tab: tab)
-                item.toolTip = [row.displayName, row.state.text].compactMap { $0 }.joined(separator: ", ")
+                addWorkspaceItems(row, to: menu, controller: controller)
+            case .group(let title, let rows):
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.image = image(for: nil)
+                let submenu = NSMenu(title: title)
+                submenu.autoenablesItems = false
+                for row in rows { addWorkspaceItems(row, to: submenu, controller: controller) }
+                item.submenu = submenu
                 menu.addItem(item)
-                // Holding ⌥ swaps it for a new session in the same workspace.
-                let alternate = NSMenuItem(title: row.newSessionTitle, action: #selector(NewSessionMenuController.newSessionItem(_:)), keyEquivalent: "")
-                alternate.target = controller
-                alternate.representedObject = WorkspaceEntryBox(row.entry)
-                alternate.image = item.image
-                alternate.isAlternate = true
-                if !row.canStartNew {
-                    alternate.isEnabled = false
-                    alternate.toolTip = "A new session can't be started on \(row.entry.host ?? "that Mac") from here"
-                }
-                alternate.keyEquivalentModifierMask = .option
-                menu.addItem(alternate)
             case .openWorkspace(let enabled):
                 let item = NSMenuItem(title: "Open Workspace…", action: #selector(NewSessionMenuController.paletteItem(_:)), keyEquivalent: "")
                 item.target = controller
@@ -529,35 +572,67 @@ enum NewSessionMenuBuilder {
                 }
                 item.toolTip = "Type to find any workspace and open it"
                 menu.addItem(item)
-            case .otherFolder(let entries):
+            case .otherFolder(let local, let hosts):
                 let item = NSMenuItem(title: "Other Folder", action: nil, keyEquivalent: "")
                 let submenu = NSMenu(title: "Other Folder")
                 submenu.autoenablesItems = false
-                for entry in entries { submenu.addItem(commandItem(entry, store: store, controller: controller)) }
+                for entry in local { submenu.addItem(commandItem(entry, store: store, controller: controller)) }
+                for section in hosts {
+                    guard case .host(let name) = section.place else { continue }
+                    let hostItem = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+                    let hostMenu = NSMenu(title: name)
+                    hostMenu.autoenablesItems = false
+                    startItems(section, controller: controller).forEach(hostMenu.addItem)
+                    hostItem.submenu = hostMenu
+                    submenu.addItem(hostItem)
+                }
                 item.submenu = submenu
                 menu.addItem(item)
             case .command(let entry):
                 menu.addItem(commandItem(entry, store: store, controller: controller))
             case .startOn(let section):
-                let items = section.items.map { start -> NSMenuItem in
-                    let item = NSMenuItem(title: start.title, action: #selector(NewSessionMenuController.startItem(_:)), keyEquivalent: "")
-                    item.target = controller
-                    item.representedObject = StartMenuItemBox(start)
-                    item.isEnabled = start.isEnabled
-                    item.state = start.isCurrent ? .on : .off
-                    item.toolTip = start.disabledReason ?? "Pick a folder, then start \(start.agent.title) there"
-                    return item
-                }
-                guard case .host(let name) = section.place else { items.forEach(menu.addItem); continue }
-                let item = NSMenuItem(title: "Other Folder on \(name)", action: nil, keyEquivalent: "")
-                let submenu = NSMenu(title: item.title)
-                submenu.autoenablesItems = false
-                items.forEach(submenu.addItem)
-                item.submenu = submenu
-                menu.addItem(item)
+                startItems(section, controller: controller).forEach(menu.addItem)
             }
         }
         return menu
+    }
+
+    @MainActor
+    private static func startItems(_ section: StartMenuSection, controller: NewSessionMenuController) -> [NSMenuItem] {
+        section.items.map { start -> NSMenuItem in
+            let item = NSMenuItem(title: start.title, action: #selector(NewSessionMenuController.startItem(_:)), keyEquivalent: "")
+            item.target = controller
+            item.representedObject = StartMenuItemBox(start)
+            item.isEnabled = start.isEnabled
+            item.state = start.isCurrent ? .on : .off
+            item.toolTip = start.disabledReason ?? "Pick a folder, then start \(start.agent.title) there"
+            return item
+        }
+    }
+
+    /// A workspace's item with its ⌥ alternate. The running count is the item's own badge, so the title stays the
+    /// name and type-to-select matches it.
+    @MainActor
+    private static func addWorkspaceItems(_ row: WorkspaceMenuRow, to menu: NSMenu, controller: NewSessionMenuController) {
+        let item = NSMenuItem(title: row.displayName, action: #selector(NewSessionMenuController.workspaceItem(_:)), keyEquivalent: "")
+        item.target = controller
+        item.representedObject = WorkspaceEntryBox(row.entry)
+        item.image = image(for: row.entry.icon)
+        if let text = row.state.text { item.badge = NSMenuItemBadge(string: text) }
+        item.toolTip = [row.displayName, row.state.text].compactMap { $0 }.joined(separator: ", ")
+        menu.addItem(item)
+        // Holding ⌥ swaps it for a new session in the same workspace.
+        let alternate = NSMenuItem(title: row.newSessionTitle, action: #selector(NewSessionMenuController.newSessionItem(_:)), keyEquivalent: "")
+        alternate.target = controller
+        alternate.representedObject = WorkspaceEntryBox(row.entry)
+        alternate.image = item.image
+        alternate.isAlternate = true
+        if !row.canStartNew {
+            alternate.isEnabled = false
+            alternate.toolTip = "A new session can't be started on \(row.entry.host ?? "that Mac") from here"
+        }
+        alternate.keyEquivalentModifierMask = .option
+        menu.addItem(alternate)
     }
 
     @MainActor
@@ -583,46 +658,6 @@ enum NewSessionMenuBuilder {
             item.toolTip = "Open a running Claude background session as a lane, from its id"
         }
         return item
-    }
-
-    private static var menuFont: NSFont { NSFont.menuFont(ofSize: 0) }
-
-    /// The right tab stop, wide enough for the longest name and the longest state, with a gap between.
-    private static func tabStop(for rows: [WorkspaceMenuRow]) -> CGFloat {
-        let attributes: [NSAttributedString.Key: Any] = [.font: menuFont]
-        let names = rows.map { ($0.displayName as NSString).size(withAttributes: attributes).width }.max() ?? 0
-        let states = rows.compactMap { stateString($0.state) }.map { ($0.string as NSString).size(withAttributes: attributes).width }.max() ?? 0
-        return min(ceil(names + 24 + states), 480)
-    }
-
-    private static func stateString(_ state: WorkspaceState) -> NSAttributedString? {
-        guard let text = state.text else { return nil }
-        let result = NSMutableAttributedString()
-        switch state {
-        case .running:
-            result.append(NSAttributedString(string: "●", attributes: [.foregroundColor: NSColor.systemGreen, .font: menuFont]))
-        default:
-            result.append(NSAttributedString(string: "○", attributes: [.font: menuFont]))
-        }
-        result.append(NSAttributedString(string: " " + text, attributes: [.font: menuFont]))
-        return result
-    }
-
-    /// The name, then the state at a right tab stop. The state keeps the item's own text colour, so it follows the
-    /// highlight; only the running dot is green.
-    static func attributedTitle(for row: WorkspaceMenuRow, tab: CGFloat) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.tabStops = [NSTextTab(textAlignment: .right, location: tab, options: [:])]
-        style.lineBreakMode = .byTruncatingTail
-        let result = NSMutableAttributedString(string: row.displayName, attributes: [.font: menuFont, .paragraphStyle: style])
-        if let state = stateString(row.state) {
-            result.append(NSAttributedString(string: "\t", attributes: [.font: menuFont, .paragraphStyle: style]))
-            let range = NSRange(location: 0, length: state.length)
-            let styled = NSMutableAttributedString(attributedString: state)
-            styled.addAttribute(.paragraphStyle, value: style, range: range)
-            result.append(styled)
-        }
-        return result
     }
 
     @MainActor

@@ -76,15 +76,6 @@ final class WorkspaceMenuTests: XCTestCase {
         store.detachAll()
     }
 
-    func testNoSubmenuAtAnyCount() {
-        let store = makeStore(workspaces: { [self] in (0..<80).map { entry("Meadow\($0)", "S\($0 % 7)") } })
-        for i in 0..<7 { store.layout.addSection("S\(i)") }
-        let menu = menu(store)
-        XCTAssertEqual(menu.items.filter { $0.submenu != nil }.map(\.title), ["Other Folder"])
-        XCTAssertEqual(menu.items.filter { !$0.isAlternate && $0.action != nil && $0.title.hasPrefix("Meadow") }.count, 80)
-        store.detachAll()
-    }
-
     func testEveryWorkspaceHasAnOptionAlternateThatAlwaysStartsANewSession() {
         let store = makeStore(workspaces: { [self] in [entry("Hive", "Orchard")] })
         let menu = menu(store)
@@ -99,7 +90,7 @@ final class WorkspaceMenuTests: XCTestCase {
 
     func testTheStateTextForNoneStoppedOneAndTwoRunning() {
         XCTAssertNil(WorkspaceState.none.text)
-        XCTAssertEqual(WorkspaceState.stopped.text, "stopped")
+        XCTAssertNil(WorkspaceState.stopped.text, "stopped is the normal state and carries no mark")
         XCTAssertEqual(WorkspaceState.running(1).text, "running")
         XCTAssertEqual(WorkspaceState.running(2).text, "2 running")
 
@@ -119,7 +110,8 @@ final class WorkspaceMenuTests: XCTestCase {
         XCTAssertEqual(byName["Loft"], .stopped)
         XCTAssertEqual(byName["Pond"], WorkspaceState.none)
         let item = menu(store).items.first { ($0.representedObject as? WorkspaceEntryBox)?.entry.name == "Hive" && !$0.isAlternate }
-        XCTAssertTrue(item?.attributedTitle?.string.hasSuffix("2 running") == true, item?.attributedTitle?.string ?? "")
+        XCTAssertEqual(item?.badge?.stringValue, "2 running")
+        XCTAssertEqual(item?.title, "Hive")
         store.detachAll()
     }
 

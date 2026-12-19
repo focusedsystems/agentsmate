@@ -179,7 +179,7 @@ final class StartWithAgentTests: XCTestCase {
         let picked = folder!
         store.configuration.chooseFolder = { _ in picked }
         let nodes = store.newSessionMenuNodes()
-        let elsewhere = nodes.compactMap { node -> StartMenuSection? in if case .startOn(let s) = node { s } else { nil } }
+        let elsewhere = nodes.flatMap { node -> [StartMenuSection] in if case .otherFolder(_, let hosts) = node { hosts } else { [] } }
         XCTAssertEqual(elsewhere.map(\.place), [.host("desk"), .host("mini")], "this Mac's Claude and Codex stay in Other Folder")
         let made = await store.startNewSession(.codex, at: .host("mini"), in: LaneGroup(section: nil, lanes: []))
         XCTAssertEqual(made?.lane.host, "mini")
