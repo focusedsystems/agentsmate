@@ -519,6 +519,62 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertNil(store.sessions["a"]?.customTitle)
     }
 
+    // MARK: Clients of Codex's daemon
+
+    private func footer(_ name: String, notice: String = "") -> String {
+        "  an answer with · dots · in it\n\n› Ask Codex to do anything\n\n  GPT-9 medium · ~/w/app · \(name)\(notice)\n  ? for shortcuts\n\n"
+    }
+
+    func testAScreenNamesItsThreadOnlyByTheWholeNameInCodexsFooter() {
+        let names = [a1: "Compare sources", a2: "Area · Compare sources"]
+        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Compare sources"), names: names), a1)
+        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Area · Compare sources"), names: names), a2)
+        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Compare sources", notice: "      3 warnings · f2 to view"), names: names), a1)
+        XCTAssertNil(CodexHolders.shownThread(inScreen: footer("Compare sour"), names: names), "a cut name")
+        XCTAssertNil(CodexHolders.shownThread(inScreen: "talk of · Compare sources\n", names: names), "not the footer")
+        XCTAssertNil(CodexHolders.shownThread(inScreen: footer("Same"), names: [a1: "Same", a2: "Same"]), "two threads have the name")
+    }
+
+    private func daemonLook(_ screen: CodexHolders.LightResult?, holder: String = "/x/bin/codex app-server --listen unix:// --managed-daemon") throws
+        -> (snapshot: CodexHostSnapshot, commands: [CodexHolders.LightCommand]) {
+        try makeLockFolder()
+        let index = home.appendingPathComponent("codex/session_index.jsonl")
+        try Data("{\"id\":\"\(a1)\",\"thread_name\":\"Compare sources\"}\n".utf8).write(to: index)
+        let start = "Mon Dec 21 11:56:47 2026"
+        let processes = "101 1 ?? \(start) \(holder)\n200 1 ttys001 \(start) /x/bin/codex\n"
+        let results = [ok(lsofText([a1]), status: 1), ok(processes), ok("cx-one\t200\tcodex\n"), screen]
+        var commands: [CodexHolders.LightCommand] = []
+        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: environment) { command, _ in
+            commands.append(command)
+            return results[commands.count - 1]
+        }
+        return (try XCTUnwrap(snapshot), commands)
+    }
+
+    func testALookReadsTheScreenOfADaemonsClientAndOnlyThen() throws {
+        let look = try daemonLook(ok(footer("Compare sources")))
+        XCTAssertEqual(look.commands.last?.arguments, ["-u", "capture-pane", "-p", "-t", "=cx-one:"])
+        XCTAssertEqual(look.snapshot.shownThreads, ["cx-one": a1])
+        XCTAssertEqual(try daemonLook(nil).snapshot.shownThreads, [:], "a screen that cannot be read fails nothing else")
+        let app = try daemonLook(nil, holder: "/Applications/ChatGPT.app/x/codex app-server")
+        XCTAssertEqual(app.commands.count, 3, "ChatGPT's threads are never a pane's")
+    }
+
+    func testARowOnADaemonsClientFollowsItsSessionsName() async throws {
+        try writeIndex([(a1, "Codex's own name")])
+        var snapshot = try daemonLook(ok(footer("Compare sources"))).snapshot
+        snapshot.shownThreads = ["cx-one": a1]
+        box.snapshot = snapshot
+        let store = store()
+        store.setName("a", to: "Amazon 4")
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Codex's own name", "a numbered name the app made gives way")
+        XCTAssertNil(store.codexBindings["a"]?.panePID, "nothing is typed: the daemon shows a new name itself")
+        try writeIndex([(a1, "Codex's own name"), (a1, "Renamed in the session")])
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in the session")
+    }
+
     // MARK: A name that is only the tmux session name
 
     private func match(_ store: AgentLaneStore, thread: String = a1, now: Date) throws {

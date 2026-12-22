@@ -6909,7 +6909,9 @@ public final class AgentLaneStore: ObservableObject {
             }
             return
         }
+        // What a pane holds itself comes first; a client of Codex's daemon holds nothing, and its screen says.
         let found = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
+            .merging(snapshot.shownThreads) { held, _ in held }
         // A thread the status of a row that is not looked at names is that row's, and two rows never share one.
         // A looked-at row's record proves nothing (a nested run writes it too); its pane decides.
         let owned = Set(sessions.filter { current[$0.key] == nil }.compactMap { $0.value.record?.sessionID?.lowercased() })
@@ -6921,6 +6923,7 @@ public final class AgentLaneStore: ObservableObject {
                 dropCodexBinding(id)
                 continue
             }
+            // None for a daemon's client: the daemon shows a new name in the open chat itself, so nothing is typed.
             let pane = CodexHolders.panePID(holding: thread, session: ask.session, in: snapshot)
             if var same = codexBindings[id], same.session == ask.session, same.thread == thread {
                 same.confirmedAt = now
