@@ -521,18 +521,33 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
 
     // MARK: Clients of Codex's daemon
 
-    private func footer(_ name: String, notice: String = "") -> String {
-        "  an answer with · dots · in it\n\n› Ask Codex to do anything\n\n  GPT-9 medium · ~/w/app · \(name)\(notice)\n  ? for shortcuts\n\n"
+    private func drawn(_ name: String, notice: String = "", cursorY: Int = 3, mode: Int = 0) -> String {
+        "%1\t200\t\(mode)\tcodex\t1\t2\t\(cursorY)\t0\t120\n"
+            + "  an answer\n  m · ~/w · Fake\n\n› \u{1B}[2mAsk Codex to do anything\u{1B}[0m\n\n  GPT-9 medium · ~/w/app · \(name)\(notice)\n  ? for shortcuts\n\n"
+    }
+    private func shown(_ output: String, _ names: [String: String]) throws -> String? {
+        CodexHolders.shownThread(on: try XCTUnwrap(CodexPaneRename.parseScreen(output)), names: names)
     }
 
-    func testAScreenNamesItsThreadOnlyByTheWholeNameInCodexsFooter() {
+    func testAScreenNamesItsThreadOnlyByTheWholeNameInCodexsFooter() throws {
         let names = [a1: "Compare sources", a2: "Area · Compare sources"]
-        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Compare sources"), names: names), a1)
-        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Area · Compare sources"), names: names), a2)
-        XCTAssertEqual(CodexHolders.shownThread(inScreen: footer("Compare sources", notice: "      3 warnings · f2 to view"), names: names), a1)
-        XCTAssertNil(CodexHolders.shownThread(inScreen: footer("Compare sour"), names: names), "a cut name")
-        XCTAssertNil(CodexHolders.shownThread(inScreen: "talk of · Compare sources\n", names: names), "not the footer")
-        XCTAssertNil(CodexHolders.shownThread(inScreen: footer("Same"), names: [a1: "Same", a2: "Same"]), "two threads have the name")
+        XCTAssertEqual(try shown(drawn("Compare sources"), names), a1)
+        XCTAssertEqual(try shown(drawn("Area · Compare sources"), names), a2)
+        XCTAssertEqual(try shown(drawn("Compare sources", notice: "      3 warnings · f2 to view"), names), a1)
+        XCTAssertEqual(try shown(drawn("Compare sources · Main [default]"), names), a1, "the agent's label is not the name")
+        XCTAssertNil(try shown(drawn("Compare sources · more"), names))
+        XCTAssertNil(try shown(drawn("Compare sour"), names), "a cut name")
+        XCTAssertNil(try shown(drawn("Same"), [a1: "Same", a2: "Same"]), "two threads have the name")
+    }
+
+    func testAChatsOwnWordsNeverPassForTheFooter() throws {
+        let names = [a1: "Fake", a2: "Real"]
+        XCTAssertEqual(try shown(drawn("Real"), names), a2)
+        XCTAssertNil(try shown(drawn("Fake", cursorY: 0), names), "the cursor is not in the box")
+        XCTAssertNil(try shown(drawn("Fake", mode: 1), names), "copy mode shows old lines")
+        let head = "%1\t200\t0\tcodex\t1\t2\t1\t0\t120\n"
+        XCTAssertNil(try shown(head + "  an answer\n  m · ~/w · Fake\n", names), "no input box above it")
+        XCTAssertNil(try shown(head + "  m · ~/w · Fake\n› 1. Yes, proceed\n  2. No\n  Press enter\n", names), "a question has the screen")
     }
 
     private func daemonLook(_ screen: CodexHolders.LightResult?, holder: String = "/x/bin/codex app-server --listen unix:// --managed-daemon") throws
@@ -552,24 +567,35 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
     }
 
     func testALookReadsTheScreenOfADaemonsClientAndOnlyThen() throws {
-        let look = try daemonLook(ok(footer("Compare sources")))
-        XCTAssertEqual(look.commands.last?.arguments, ["-u", "capture-pane", "-p", "-t", "=cx-one:"])
+        let look = try daemonLook(ok(drawn("Compare sources")))
+        XCTAssertEqual(look.commands.last?.arguments, CodexPaneRename.describeArguments("=cx-one:"))
         XCTAssertEqual(look.snapshot.shownThreads, ["cx-one": a1])
         XCTAssertEqual(try daemonLook(nil).snapshot.shownThreads, [:], "a screen that cannot be read fails nothing else")
         let app = try daemonLook(nil, holder: "/Applications/ChatGPT.app/x/codex app-server")
         XCTAssertEqual(app.commands.count, 3, "ChatGPT's threads are never a pane's")
     }
 
+    func testACodexHoldingItsChatAndHelpersIsMatchedToTheChatOnItsScreen() throws {
+        var snapshot = held(a1, session: "cx-one", pane: 100)
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), [:], "one thread needs no screen")
+        snapshot.holders[a2] = [101]
+        XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), [:])
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), ["cx-one": [a1, a2]])
+        snapshot.panes.append(CodexTmuxPane(session: "cx-one", pid: 300, command: "zsh"))
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), [:], "with two panes the screen read may be the other one")
+    }
+
     func testARowOnADaemonsClientFollowsItsSessionsName() async throws {
         try writeIndex([(a1, "Codex's own name")])
-        var snapshot = try daemonLook(ok(footer("Compare sources"))).snapshot
+        var snapshot = try daemonLook(ok(drawn("Compare sources"))).snapshot
         snapshot.shownThreads = ["cx-one": a1]
         box.snapshot = snapshot
         let store = store()
         store.setName("a", to: "Amazon 4")
         await pump(store)
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Codex's own name", "a numbered name the app made gives way")
-        XCTAssertNil(store.codexBindings["a"]?.panePID, "nothing is typed: the daemon shows a new name itself")
+        XCTAssertEqual(store.codexBindings["a"]?.fromScreen, true)
+        XCTAssertEqual(store.codexDaemonPanes["a"]?.panePID, 200, "a name from the row is typed there, not written to the thread")
         try writeIndex([(a1, "Codex's own name"), (a1, "Renamed in the session")])
         await pump(store)
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in the session")
