@@ -173,15 +173,48 @@ enum CodexPaneRename {
         return text.count >= 10 && text.allSatisfy { $0 == "─" }
     }
 
+    private static func isBlank(_ line: Line) -> Bool { line.string.allSatisfy(\.isWhitespace) }
+
+    private static func ruledBox(in lines: [Line]) -> Range<Int>? {
+        guard let last = lines.lastIndex(where: { !isBlank($0) }),
+              let lower = lines[...last].lastIndex(where: isRule), last - lower <= 3,
+              let upper = lines[..<lower].lastIndex(where: isRule), lower - upper >= 2 else { return nil }
+        return (upper + 1)..<lower
+    }
+
+    /// A box drawn as a shaded block: rows from `›` on with no blank one among them, a blank row above and one
+    /// below, then Codex's footer. Without the footer there is no box, so nothing in a chat's own words passes for one.
+    private static func shadedBox(in lines: [Line]) -> Range<Int>? {
+        guard let footer = footerRow(in: lines), footer >= 3, isBlank(lines[footer - 1]) else { return nil }
+        let lower = footer - 1
+        var top = lower - 1
+        while top > 0, !isBlank(lines[top - 1]) { top -= 1 }
+        guard top >= 1, top < lower, !isBlank(lines[top]) else { return nil }
+        return top..<lower
+    }
+
+    /// The parts of Codex's footer, "model · folder" and then the chat's name when it has one, or nil for any other line.
+    static func footerParts(_ line: Line) -> [String]? {
+        // A notice may stand at the right edge of the same line, well apart.
+        let text = line.string.trimmingCharacters(in: .whitespaces).components(separatedBy: "   ").first ?? ""
+        let parts = text.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count >= 2, parts[1].hasPrefix("~") || parts[1].hasPrefix("/") else { return nil }
+        return parts
+    }
+
+    /// The row of Codex's footer: the last line drawn, or the one above it (the shortcuts line is below it).
+    static func footerRow(in lines: [Line]) -> Int? {
+        guard let last = lines.lastIndex(where: { !isBlank($0) }) else { return nil }
+        return (max(0, last - 1)...last).reversed().first { footerParts(lines[$0]) != nil }
+    }
+
     /// Codex's input box at the bottom of the screen: the rows between its two rules, the first starting with
     /// `›`, with the lower rule close to the last line drawn (only Codex's footer is below it), and the cursor in
-    /// the box. Nil when there is none: a dialog, a menu or the transcript view has the screen.
+    /// the box. A Codex that shades its box instead of ruling it has it directly above its footer (``shadedBox(in:)``).
+    /// Nil when there is none: a dialog, a menu or the transcript view has the screen.
     static func composer(in screen: Screen) -> (rows: Range<Int>, content: Composer)? {
         let lines = screen.lines
-        guard let last = lines.lastIndex(where: { !$0.string.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
-        guard let lower = lines[...last].lastIndex(where: isRule), last - lower <= 3,
-              let upper = lines[..<lower].lastIndex(where: isRule), lower - upper >= 2 else { return nil }
-        let rows = (upper + 1)..<lower
+        guard let rows = ruledBox(in: lines) ?? shadedBox(in: lines) else { return nil }
         guard lines[rows.lowerBound].text.first == "›", rows.contains(screen.cursorY) else { return nil }
         // The two columns before the text are the prompt; what is drawn dim is Codex's placeholder or a hint.
         var typed = ""

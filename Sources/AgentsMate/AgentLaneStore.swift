@@ -4323,7 +4323,7 @@ public final class AgentLaneStore: ObservableObject {
         let thread: String
         var pane: (session: String, pid: Int32)?
         if let row = codexTmuxRows()[id] {
-            if let binding = codexBindings[id], binding.session == row.ask.session,
+            if let binding = codexBindings[id], !binding.fromScreen, binding.session == row.ask.session,
                now.timeIntervalSince(binding.confirmedAt) <= Self.codexRenameFreshness {
                 thread = binding.thread
                 pane = binding.panePID.map { (row.ask.session, $0) }
@@ -6729,6 +6729,9 @@ public final class AgentLaneStore: ObservableObject {
         var generation: Int
         /// The process of the pane the thread was found in.
         var panePID: Int32? = nil
+        /// Read from the pane's screen, not from what it holds open: good for following the chat's name, never
+        /// for writing one to the thread. A name for it is typed into the pane, which names what it really shows.
+        var fromScreen = false
     }
 
     /// A name to type into the Codex open in a row's pane (``CodexPaneRename``), so the chat on screen shows it.
@@ -6909,7 +6912,9 @@ public final class AgentLaneStore: ObservableObject {
             }
             return
         }
-        let found = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
+        // The locks come first; where they cannot say (a client of Codex's daemon, several threads), the screen does.
+        let locked = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
+        let found = locked.merging(snapshot.shownThreads) { held, _ in held }
         // A thread the status of a row that is not looked at names is that row's, and two rows never share one.
         // A looked-at row's record proves nothing (a nested run writes it too); its pane decides.
         let owned = Set(sessions.filter { current[$0.key] == nil }.compactMap { $0.value.record?.sessionID?.lowercased() })
@@ -6921,17 +6926,18 @@ public final class AgentLaneStore: ObservableObject {
                 dropCodexBinding(id)
                 continue
             }
+            let fromScreen = locked[ask.session] == nil
             let pane = CodexHolders.panePID(holding: thread, session: ask.session, in: snapshot)
-            if var same = codexBindings[id], same.session == ask.session, same.thread == thread {
+            if var same = codexBindings[id], same.session == ask.session, same.thread == thread, same.fromScreen == fromScreen {
                 same.confirmedAt = now
                 same.panePID = pane
                 codexBindings[id] = same
                 continue
             }
-            let changed = codexBindings[id] != nil
+            let changed = codexBindings[id].map { $0.session != ask.session || $0.thread != thread } ?? false
             codexBindingGeneration += 1
             codexBindings[id] = CodexBinding(session: ask.session, thread: thread, confirmedAt: now, generation: codexBindingGeneration,
-                                             panePID: pane)
+                                             panePID: pane, fromScreen: fromScreen)
             if let session = sessions[id] {
                 let before = session.titleSync
                 session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle,
@@ -6940,7 +6946,10 @@ public final class AgentLaneStore: ObservableObject {
             }
         }
         for (id, ask) in asked where current[id]?.ask == ask {
-            if codexBindings[id] == nil, let pane = CodexHolders.daemonClientPane(session: ask.session, in: snapshot) {
+            // A name for a chat known only from its screen is typed into the pane, as for one not known at all.
+            let shown = codexBindings[id]?.fromScreen == true ? snapshot.panes.first { $0.session == ask.session }?.pid : nil
+            if codexBindings[id].map(\.fromScreen) ?? true,
+               let pane = shown ?? CodexHolders.daemonClientPane(session: ask.session, in: snapshot) {
                 codexDaemonPanes[id] = CodexDaemonPane(session: ask.session, panePID: pane, seenAt: now)
             } else {
                 codexDaemonPanes[id] = nil
