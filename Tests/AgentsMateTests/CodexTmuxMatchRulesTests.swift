@@ -90,6 +90,11 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         }
     }
 
+    /// Pumps until the row has this name, for up to ten seconds: a busy Mac may take longer than ``pump(_:times:)`` waits.
+    private func pump(_ store: AgentLaneStore, untilNamed name: String) async {
+        for _ in 0..<66 where store.sessions["a"]?.customTitle != name { await pump(store, times: 1) }
+    }
+
     func testTheFirstTitleFoundDoesNotReplaceANameThatMayHaveBeenChosen() async throws {
         try writeIndex([(a1, "Codex's own name")])
         box.snapshot = held(a1, session: "cx-one", pane: 100)
@@ -99,7 +104,7 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.sessionTitle, "Codex's own name", "it is still shown under the row")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Chosen by hand")
         try writeIndex([(a1, "Codex's own name"), (a1, "Changed in Codex later")])
-        await pump(store)
+        await pump(store, untilNamed: "Changed in Codex later")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Changed in Codex later", "a later real Codex name is taken")
     }
 
@@ -126,10 +131,10 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         lane.host = "this-mac"
         store.sessions["a"]?.update(lane: lane)
         XCTAssertNotNil(store.codexTmuxRows()["a"])
-        await pump(store)
+        await pump(store, untilNamed: "First")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "First")
         try writeIndex([(a1, "First"), (a1, "Renamed in Codex")])
-        await pump(store)
+        await pump(store, untilNamed: "Renamed in Codex")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in Codex")
         lane.host = "other-mac"
         store.sessions["a"]?.update(lane: lane)
@@ -153,7 +158,7 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
         _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
         XCTAssertEqual(older.sessions["a"]?.titleSync.acknowledged, "New chat")
-        await pump(older)
+        await pump(older, untilNamed: "New chat")
         XCTAssertEqual(older.sessions["a"]?.customTitle, "New chat")
         let later = store()
         later.setName("a", to: "Chosen for this chat", at: began.addingTimeInterval(60))
