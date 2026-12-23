@@ -4251,7 +4251,7 @@ public final class AgentLaneStore: ObservableObject {
     /// An attached Codex lane in a tmux session of this Mac, confirmed as Codex by its own status or by
     /// the thread its session was matched to. Only the row's message depends on it.
     func isTmuxCodexAttached(_ session: AgentLaneSession) -> Bool {
-        guard session.isAttached, session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
+        guard session.isAttached, isThisMac(session.lane.host), SessionIdentity.agentName(of: session.backend) == "codex",
               let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
               session.lane.sessionName != nil || session.isPresentByName else { return false }
         return session.record?.agent == "codex" || codexBindings[session.id] != nil
@@ -4343,7 +4343,7 @@ public final class AgentLaneStore: ObservableObject {
                 startCodexThreadBinding(now: now)
                 return
             }
-        } else if session.remoteStatus != nil || remoteStatusHost(for: session.lane) != nil || session.lane.host != nil {
+        } else if session.remoteStatus != nil || remoteStatusHost(for: session.lane) != nil || !isThisMac(session.lane.host) {
             // The Mac the chat runs on takes the name from the shared list and gives it to the chat there.
             session.showRenameNotice("Rename queued: the Mac this Codex chat runs on gives it the name", for: nil, kind: .waiting)
             return
@@ -6838,9 +6838,18 @@ public final class AgentLaneStore: ObservableObject {
                 count[name, default: 0] += 1
             }
         }
+        // A lane list may give a row this Mac's own name as its host: that row runs here as much as one with none.
+        var here: [String: Bool] = [:]
+        func isHere(_ host: String?) -> Bool {
+            guard let host else { return true }
+            if let known = here[host] { return known }
+            let answer = isThisMac(host)
+            here[host] = answer
+            return answer
+        }
         var rows: [AgentLane.ID: (ask: CodexAsk, tmux: String)] = [:]
         for (id, session) in sessions {
-            guard session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
+            guard isHere(session.lane.host), SessionIdentity.agentName(of: session.backend) == "codex",
                   session.record?.agent ?? "codex" == "codex",
                   let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
                   let name = session.lane.sessionName ?? command.sessionName(for: session.lane),
@@ -6919,7 +6928,9 @@ public final class AgentLaneStore: ObservableObject {
         let found = locked.merging(snapshot.shownThreads) { held, _ in held }
         // A thread the status of a row that is not looked at names is that row's, and two rows never share one.
         // A looked-at row's record proves nothing (a nested run writes it too); its pane decides.
+        // Nor does any record prove who has a thread of Codex's daemon: all its chats report under one lane.
         let owned = Set(sessions.filter { current[$0.key] == nil }.compactMap { $0.value.record?.sessionID?.lowercased() })
+            .subtracting(CodexHolders.daemonThreads(in: snapshot).map { $0.lowercased() })
         var claims: [String: Int] = [:]
         for (id, ask) in asked where current[id]?.ask == ask { if let t = found[ask.session] { claims[t, default: 0] += 1 } }
         for (id, ask) in asked {
@@ -6943,7 +6954,8 @@ public final class AgentLaneStore: ObservableObject {
             if let session = sessions[id] {
                 let before = session.titleSync
                 session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle,
-                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session) || isAppMadeName(id))
+                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session) || isAppMadeName(id)
+                                                      || nameIsOlderThanThread(id, thread: thread))
                 if session.titleSync != before { saveTitleSync(id) }
             }
         }
@@ -7003,6 +7015,13 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], (session.lane.sessionName ?? session.backend.sessionName(for: session.lane)) == name,
               session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == name else { return false }
         return sharedListTitles(for: id).allSatisfy { $0 == name }
+    }
+
+    /// Whether the row was last named before this chat began: the name was for an earlier chat in the row, so the
+    /// chat's own title takes it. Not known, and so false, for a name with no time or a thread id that holds none.
+    func nameIsOlderThanThread(_ id: AgentLane.ID, thread: String) -> Bool {
+        guard let named = nameChangedAt[id], let began = CodexHolders.began(thread) else { return false }
+        return named < began
     }
 
     /// A title read for a matched thread is taken only while that exact match is current, was confirmed
