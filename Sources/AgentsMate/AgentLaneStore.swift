@@ -6132,6 +6132,8 @@ public final class AgentLaneStore: ObservableObject {
         if session.lane.statusMatch == nil, own != .none, let command = session.backend as? CommandLaneBackend, command.tmuxSessions != nil,
            SessionIdentity.agentName(of: command) == "codex" {
             own = .firstOf([.lane(LaneStatus.appLaneKey(session.lane.id)), own])
+            // A chat in Codex's shared daemon reports under its own id and no lane: the row whose pane shows it has it.
+            if let thread = codexOwnThread(session.lane.id) { own = .firstOf([.session(thread), own]) }
         }
         // The session the row's terminal attached, by its exact short id, and the conversation the list says it is in now:
         // after a resume that is not the one a name or an old id points at.

@@ -361,6 +361,24 @@ final class NestedCodexRunTests: XCTestCase {
         XCTAssertTrue(NestedCodexRun.isNested(notifier: 80, lookup: lookup(nested)))
     }
 
+    func testAChatInCodexsDaemonIsFromTheAppServerAndAToolRunUnderItIsNot() {
+        let table: [Int32: (Int32, String)] = [90: (80, "SkyComputerUse"), 80: (70, "codex"), 70: (1, "codex"),
+                                               60: (55, "codex"), 55: (80, "zsh"), 50: (40, "codex"), 40: (1, "tmux")]
+        let arguments: [Int32: [String]] = [80: ["/r/codex", "app-server", "--listen", "unix://"],
+                                            70: ["/r/codex", "app-server", "daemon", "pid-update-loop"],
+                                            60: ["codex", "exec", "app-server"], 50: ["codex", "--flag", "resume", "x"]]
+        func fromServer(_ pid: Int32) -> Bool {
+            NestedCodexRun.isFromAppServer(notifier: pid, lookup: lookup(table), arguments: { arguments[$0] ?? [] })
+        }
+        XCTAssertTrue(fromServer(90))
+        XCTAssertTrue(fromServer(80))
+        XCTAssertFalse(fromServer(60), "a codex exec a chat in the daemon ran as a tool")
+        XCTAssertTrue(NestedCodexRun.isNested(notifier: 60, lookup: lookup(table)))
+        XCTAssertFalse(fromServer(50), "a lane's own Codex")
+        XCTAssertFalse(fromServer(9), "nothing readable")
+        XCTAssertEqual(NestedCodexRun.systemArguments(getpid()), CommandLine.arguments)
+    }
+
     func testAnUnreadableOrLoopingChainIsNotNested() {
         XCTAssertFalse(NestedCodexRun.isNested(notifier: 9, lookup: lookup([:])))
         let loop: [Int32: (Int32, String)] = [9: (8, "codex"), 8: (7, "zsh"), 7: (8, "zsh")]
