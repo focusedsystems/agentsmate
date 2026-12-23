@@ -325,6 +325,14 @@ enum CodexHolders {
         return panes.count == 1 ? panes[0].pid : nil
     }
 
+    /// When a thread began, from its id: a version 7 UUID starts with the time in milliseconds. Nil for any other id.
+    static func began(_ thread: String) -> Date? {
+        guard UUID(uuidString: thread) != nil else { return nil }
+        let digits = thread.filter { $0 != "-" }
+        guard digits.dropFirst(12).first == "7", let ms = UInt64(digits.prefix(12), radix: 16) else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+
     /// The threads Codex's own background daemon holds, and nothing else: not ChatGPT's app server's.
     static func daemonThreads(in snapshot: CodexHostSnapshot) -> Set<String> {
         Set(snapshot.holders.filter { _, pids in
