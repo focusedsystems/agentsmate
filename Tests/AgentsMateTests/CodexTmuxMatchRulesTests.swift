@@ -103,6 +103,20 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Changed in Codex later", "a later real Codex name is taken")
     }
 
+    func testARowTakesTheStatusOfTheChatItsPaneShowsWhateverLaneOrNoneItNames() async throws {
+        try writeIndex([(a1, "Name")])
+        box.snapshot = held(a1, session: "cx-one", pane: 100)
+        let store = store()
+        await pump(store)
+        let session = try XCTUnwrap(store.sessions["a"])
+        let mine = LaneStatus(agent: "codex", state: .waitingForInput, lane: nil, sessionID: a1, event: "agent-turn-complete")
+        let other = LaneStatus(agent: "codex", state: .done, lane: "cx-one", sessionID: a2, event: "agent-turn-complete")
+        XCTAssertEqual(store.statusMatch(for: session, records: [other, mine]).find(in: [other, mine])?.sessionID, a1)
+        store.codexBindings["a"] = nil
+        XCTAssertEqual(store.statusMatch(for: session, records: [other, mine]).find(in: [other, mine])?.sessionID, a2,
+                       "with no chat known, the lane's own record as before")
+    }
+
     func testARowWithNoNameOfItsOwnTakesTheFirstTitle() async throws {
         try writeIndex([(a1, "Codex's own name")])
         box.snapshot = held(a1, session: "cx-one", pane: 100)
