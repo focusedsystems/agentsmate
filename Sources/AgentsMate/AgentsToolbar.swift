@@ -305,6 +305,13 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
                 AgentsSidebarToggle(visibility: sidebar)
             }
         }
+        // An app whose lanes are in the dock has no split view to collapse:
+        // its toggle hides the dock's list, from the same place.
+        if sidebar == nil, let agent, agent.isOn, let store = agent.store {
+            ToolbarItem(placement: .navigation) {
+                AgentsDockListToggle(store: store)
+            }
+        }
         // Browser-style history, mirrored on the app's own shortcuts.
         ToolbarItemGroup(placement: .navigation) {
             AgentsToolbarHistoryButtons(history)
@@ -633,6 +640,21 @@ struct AgentsSidebarToggle: View {
             Label(visibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar", systemImage: "sidebar.left")
         }
         .help(visibility == .detailOnly ? "Show the sidebar (⌃⌘S)" : "Hide the sidebar (⌃⌘S)")
+    }
+}
+
+/// The same button for the lane list of ``AgentLaneDock``.
+struct AgentsDockListToggle: View {
+    @ObservedObject var store: AgentLaneStore
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { store.toggleDockList() }
+        } label: {
+            Label(store.dockListHidden ? "Show Sidebar" : "Hide Sidebar", systemImage: "sidebar.left")
+        }
+        .keyboardShortcut("s", modifiers: [.command, .control])
+        .help(store.dockListHidden ? "Show the sidebar (⌃⌘S)" : "Hide the sidebar (⌃⌘S)")
     }
 }
 

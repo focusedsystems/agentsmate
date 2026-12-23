@@ -699,6 +699,7 @@ public final class AgentLaneStore: ObservableObject {
         self.keys = AgentsModeKeys(prefix: configuration.defaultsPrefix)
         self.statusFeed = statusFeed
         self.defaults = defaults
+        dockListHidden = defaults.bool(forKey: keys.dockListHidden)
         for backend in backends { self.backends[backend.id] = backend }
         self.selectedID = defaults.string(forKey: keys.selectedLane)
         self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
@@ -3090,7 +3091,18 @@ public final class AgentLaneStore: ObservableObject {
     @Published public var dockMaximized = false {
         didSet { defaults.set(dockMaximized, forKey: keys.dockMaximized) }
     }
+    /// The dock's lane list is hidden, leaving the terminal the whole width.
+    @Published public private(set) var dockListHidden = false
     private weak var focusBeforeDock: NSResponder?
+
+    /// Hide or show the dock's lane list, and remember it. Hiding it hands
+    /// the keyboard to the terminal, so no key goes to a list nobody sees.
+    public func toggleDockList() {
+        dockListHidden.toggle()
+        defaults.set(dockListHidden, forKey: keys.dockListHidden)
+        guard dockListHidden, let view = selectedID.flatMap({ sessions[$0]?.view }), let window = view.window else { return }
+        window.makeFirstResponder(view)
+    }
 
     /// Open the dock in the mode it was last in, starting a lane if there
     /// is none, and give the selected terminal the keyboard.
@@ -7186,6 +7198,7 @@ public struct AgentsModeKeys: Sendable {
     public var dockHeight: String { prefix + "dockHeight" }
     public var dockMaximized: String { prefix + "dockMaximized" }
     public var dockListWidth: String { prefix + "dockListWidth" }
+    public var dockListHidden: String { prefix + "dockListHidden" }
     public var backendOverrides: String { prefix + "backendOverrides" }
     /// Set once a client has run the app's rows on the agents the shared list holds.
     public var sharedAgentsTaken: String { prefix + "sharedAgentsTaken" }

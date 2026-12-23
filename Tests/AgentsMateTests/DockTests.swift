@@ -1,8 +1,12 @@
+import SwiftUI
 import XCTest
 @testable import AgentsMate
 
 @MainActor
 final class DockTests: XCTestCase {
+    // The dock reads the key window, and there is no app until something asks for one.
+    override func setUp() { _ = NSApplication.shared }
+
     func testShowHideAndShortcuts() {
         let defaults = UserDefaults(suiteName: "agentsmate-dock-\(UUID().uuidString)")!
         let store = AgentLaneStore(configuration: .init(termProgram: "T", shortcuts: .all, sessionFileDirectory: nil),
@@ -20,6 +24,47 @@ final class DockTests: XCTestCase {
         XCTAssertTrue(store.dockMaximized, "the dock opens in the mode it was last in")
         store.detachAll()
     }
+
+    func testTheHiddenListIsRememberedAndTheTerminalTakesItsWidth() throws {
+        let defaults = UserDefaults(suiteName: "agentsmate-dock-\(UUID().uuidString)")!
+        func make() -> AgentLaneStore {
+            AgentLaneStore(configuration: .init(termProgram: "T", sessionFileDirectory: nil),
+                           backends: [CommandLaneBackend.shell], statusFeed: nil, defaults: defaults)
+        }
+        let store = make()
+        XCTAssertFalse(store.dockListHidden)
+        store.enterAgentsMode()
+        let host = NSHostingView(rootView: AgentLaneDock(store: store) { Color.red.background(WidthProbe()) })
+        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
+        func detailWidth() throws -> CGFloat {
+            for _ in 0..<10 { host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.03)) }
+            func find(_ view: NSView) -> NSView? { view is WidthProbe.Probe ? view : view.subviews.lazy.compactMap(find).first }
+            return try XCTUnwrap(find(host)).frame.width
+        }
+        func draw(_ name: String) throws {
+            guard let out = ProcessInfo.processInfo.environment["DOCK_PNG_DIR"] else { return }
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
+        }
+        let beside = try detailWidth()
+        try draw("dock-shown.png")
+        XCTAssertLessThan(beside, 1200 - AgentLaneStore.sidebarBaseMinimumWidth + 1)
+        store.toggleDockList()
+        XCTAssertEqual(try detailWidth(), 1200, accuracy: 1)
+        try draw("dock-hidden.png")
+        XCTAssertTrue(make().dockListHidden, "and it stays hidden the next time the app opens")
+        store.toggleDockList()
+        XCTAssertEqual(try detailWidth(), beside, accuracy: 1)
+        XCTAssertFalse(make().dockListHidden)
+        store.detachAll()
+    }
+}
+
+private struct WidthProbe: NSViewRepresentable {
+    final class Probe: NSView {}
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
 }
 
 @MainActor
