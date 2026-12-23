@@ -103,6 +103,50 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Changed in Codex later", "a later real Codex name is taken")
     }
 
+    func testARowWhoseHostIsThisMacsOwnNameFollowsItsChat() async throws {
+        try writeIndex([(a1, "First")])
+        box.snapshot = held(a1, session: "cx-one", pane: 100)
+        let store = store()
+        store.liveSelfNameOverride = "this-mac"
+        var lane = try XCTUnwrap(store.lanes.first { $0.id == "a" })
+        lane.host = "this-mac"
+        store.sessions["a"]?.update(lane: lane)
+        XCTAssertNotNil(store.codexTmuxRows()["a"])
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "First")
+        try writeIndex([(a1, "First"), (a1, "Renamed in Codex")])
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in Codex")
+        lane.host = "other-mac"
+        store.sessions["a"]?.update(lane: lane)
+        XCTAssertNil(store.codexTmuxRows()["a"], "a row on another Mac is still not looked at")
+    }
+
+    func testAChatStartedAfterTheRowWasNamedGivesTheRowItsName() async throws {
+        // Version 7 ids: the first began in 2026, the second long before the row was named.
+        let began = Date(timeIntervalSince1970: 1_797_980_000)
+        let new = String(format: "%012llx", UInt64(began.timeIntervalSince1970 * 1000))
+        let thread = "\(new.prefix(8))-\(new.suffix(4))-7111-8111-111111111111"
+        XCTAssertEqual(CodexHolders.began(thread), began)
+        XCTAssertNil(CodexHolders.began(a1))
+        XCTAssertNil(CodexHolders.began("not an id"))
+        try writeIndex([(thread, "New chat")])
+        box.snapshot = held(thread, session: "cx-one", pane: 100)
+        let older = store()
+        older.setName("a", to: "Old chat’s name", at: began.addingTimeInterval(-60))
+        // As a build that kept the old name left it: the new chat's title already settled.
+        older.sessions["a"]?.titleSync.matchedToThread(changed: false, rowName: "Old chat’s name")
+        _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
+        _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
+        XCTAssertEqual(older.sessions["a"]?.titleSync.acknowledged, "New chat")
+        await pump(older)
+        XCTAssertEqual(older.sessions["a"]?.customTitle, "New chat")
+        let later = store()
+        later.setName("a", to: "Chosen for this chat", at: began.addingTimeInterval(60))
+        await pump(later)
+        XCTAssertEqual(later.sessions["a"]?.customTitle, "Chosen for this chat")
+    }
+
     func testARowWithNoNameOfItsOwnTakesTheFirstTitle() async throws {
         try writeIndex([(a1, "Codex's own name")])
         box.snapshot = held(a1, session: "cx-one", pane: 100)
