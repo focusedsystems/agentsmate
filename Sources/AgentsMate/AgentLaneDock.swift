@@ -43,9 +43,16 @@ public struct AgentLaneDock<Accessory: View, Empty: View>: View {
             VStack(spacing: 0) {
                 if !store.dockMaximized { divider }
                 HStack(spacing: 0) {
+                    // Hidden, the list stays as it was at no width, so its
+                    // search, filters and scroll position are there on return.
                     AgentLaneSidebar(store: store, labels: labels, rowActions: rowActions, inDock: true) { accessory }
                         .frame(width: shownListWidth)
-                    listDivider
+                        .frame(width: store.dockListHidden ? 0 : shownListWidth, alignment: .trailing)
+                        .clipped()
+                        .disabled(store.dockListHidden)
+                        .allowsHitTesting(!store.dockListHidden)
+                        .accessibilityHidden(store.dockListHidden)
+                    if !store.dockListHidden { listDivider }
                     AgentLaneDetail(store: store, labels: labels, rowActions: rowActions) { empty }
                 }
                 .frame(height: store.dockMaximized ? nil : CGFloat(liveHeight ?? height))
