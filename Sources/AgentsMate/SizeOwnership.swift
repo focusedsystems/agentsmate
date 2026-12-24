@@ -27,6 +27,9 @@ public final class SizeOwnership {
 
     /// Input more recent than this makes this Mac the one in use.
     public static let recentInput: TimeInterval = 60
+    /// Input more recent than this lets a terminal on screen take back a size another terminal set, so a person
+    /// reading without touching anything still sees the session at this Mac's size.
+    public static let recentUse: TimeInterval = 600
     /// A key or click after this long without one in this app takes every session's size again.
     public static let quietBeforeHandOver: TimeInterval = 5
 
