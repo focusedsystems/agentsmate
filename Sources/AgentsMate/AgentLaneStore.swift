@@ -6170,7 +6170,7 @@ public final class AgentLaneStore: ObservableObject {
         for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
         // Rows whose session has just started running while a rename of the person's waits for it.
         var startedRunning: [AgentLane.ID] = []
-        let listedLive = backends.values.lazy.compactMap { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }.first
+        let listedLive = backends.values.firstResult { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }
         let codexRows = codexTmuxRows()
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
