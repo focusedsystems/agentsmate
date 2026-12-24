@@ -109,23 +109,26 @@ final class SizeOwnershipTests: XCTestCase {
 
         // Back to the idle Mac: one size, its current one.
         thereClock.idle = 0
+        // What is sent is counted here, not from the stub: on a busy machine it reads its size late.
+        var sent: [Int] = []
+        there.view.onSizeSent = { sent.append($0) }
+        let terminal = there.view.getTerminal(), cols = terminal.cols
+        let taken = "winch \(terminal.rows) \(cols)"
         there.ownership.noteInput()
-        XCTAssertTrue(wait { self.lines(thereLog).count == 2 })
+        XCTAssertTrue(wait { self.lines(thereLog).last == taken }, "\(lines(thereLog))")
         settle(0.5)
-        XCTAssertEqual(lines(thereLog).last, "winch \(there.view.getTerminal().rows) \(there.view.getTerminal().cols)")
-        XCTAssertEqual(lines(thereLog).count, 2, "taken once")
+        XCTAssertEqual(sent, [cols], "taken once")
 
         // A key soon after does nothing more; after a quiet spell the same size is taken again, so a session
         // another Mac resized meanwhile comes back.
         there.ownership.noteInput()
         settle(0.5)
-        XCTAssertEqual(lines(thereLog).count, 2)
+        XCTAssertEqual(sent, [cols])
         there.clock.now += SizeOwnership.quietBeforeHandOver + 1
         there.ownership.noteInput()
         // `claude attach` drops a signal that brings no new size, so it gets one column less and then the size.
-        XCTAssertTrue(wait { self.lines(thereLog).count == 4 }, "\(lines(thereLog))")
-        let terminal = there.view.getTerminal()
-        XCTAssertEqual(lines(thereLog).suffix(2), ["winch \(terminal.rows) \(terminal.cols - 1)", "winch \(terminal.rows) \(terminal.cols)"])
+        XCTAssertTrue(wait { sent.count == 3 && self.lines(thereLog).last == taken }, "\(sent) \(lines(thereLog))")
+        XCTAssertEqual(sent, [cols, cols - 1, cols])
         here.view.terminate(); there.view.terminate()
     }
 
@@ -158,6 +161,10 @@ final class SizeOwnershipTests: XCTestCase {
         redraw(cols / 2)
         XCTAssertTrue(wait { here.view.sizesSent == 2 && self.lines(log).last == "winch \(here.view.getTerminal().rows) \(cols)" }, "\(lines(log))")
 
+        redraw(cols)
+        settle(1.5)
+        XCTAssertEqual(here.view.sizesSent, 2, "the session took it, so it is not asked again")
+
         // The other Mac takes it again and this one has not been touched since: it stays there.
         clock.now += 5; clock.idle += 5
         redraw(cols / 2)
@@ -168,6 +175,26 @@ final class SizeOwnershipTests: XCTestCase {
         redraw(cols + 30)
         XCTAssertTrue(here.view.drawnAtAnotherWidth, "a wider session runs on into the next row")
         XCTAssertTrue(wait { here.view.sizesSent == 4 }, "\(lines(log))")
+        here.view.terminate()
+    }
+
+    /// A session that missed the change, as on a busy Mac, is asked again with longer between the sizes, and not for ever.
+    func testASessionThatMissedItsSizeIsAskedAgainAFewTimes() throws {
+        let (here, clock) = viewer(width: 1100, height: 640)
+        let log = dir.appendingPathComponent("missed.log")
+        here.view.startProcess(executable: "/bin/sh", args: ["-c", try attachStub(), "claude", "attach", "session"],
+                               environment: environment(["SIZE_LOG=\(log.path)"]))
+        XCTAssertTrue(wait { self.lines(log).first == "start" })
+        let cols = here.view.getTerminal().cols
+        var sent: [Int] = []
+        here.view.onSizeSent = { sent.append($0) }
+        clock.idle = 1
+        let rule = String(repeating: "\u{2500}", count: cols / 2)
+        here.view.dataReceived(slice: ArraySlice(Array("\u{1b}[2J\u{1b}[H\(rule)\r\n".utf8)))
+        XCTAssertTrue(wait { sent.count == 4 }, "\(sent)")
+        XCTAssertTrue(wait { sent.count == 6 }, "\(sent)")
+        settle(1.5)
+        XCTAssertEqual(sent, [cols - 1, cols, cols - 1, cols, cols - 1, cols])
         here.view.terminate()
     }
 

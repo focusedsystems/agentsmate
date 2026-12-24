@@ -89,6 +89,7 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
         lastResizeSent = ProcessInfo.processInfo.systemUptime
         sentSize = (size.ws_col, size.ws_row)
         sizesSent += 1
+        onSizeSent?(Int(size.ws_col))
         _ = PseudoTerminalHelpers.setWinSize(masterPtyDescriptor: process.childfd, windowSize: &size)
     }
 
@@ -103,12 +104,18 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
     /// drops the signal when its terminal has the size it had, so its session stayed at the other Mac's size.
     private var programSizesOnSignal = false
     /// How long the program has to see the first of the two sizes ``nudgeSize()`` sends, over ssh too.
-    static let nudgeGap: TimeInterval = 0.15
+    /// On a busy Mac the program can read its size only after the second one is set, and then sees no change, so a
+    /// session still drawn at another width gets the two sizes again with longer between them, and no more after the last.
+    static let nudgeGaps: [TimeInterval] = [0.15, 0.6, 1.5]
+    /// How long the session has to redraw before it is looked at again.
+    static let nudgeCheck: TimeInterval = 1
+    /// Each width given to the program's terminal, for tests.
+    var onSizeSent: ((Int) -> Void)?
     private var nudging = false
 
     /// Give the terminal one column less and then its real size, which a program that ignores an unchanged size
     /// passes on, so the session is drawn at this terminal's size again.
-    private func nudgeSize() {
+    private func nudgeSize(attempt: Int = 0) {
         var size = getWindowSize()
         guard !nudging, size.ws_col > 2 else { return }
         nudging = true
@@ -116,11 +123,18 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
         sentSize = (size.ws_col, size.ws_row)
         lastResizeSent = ProcessInfo.processInfo.systemUptime
         sizesSent += 1
+        onSizeSent?(Int(size.ws_col))
         _ = PseudoTerminalHelpers.setWinSize(masterPtyDescriptor: process.childfd, windowSize: &size)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.nudgeGap) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.nudgeGaps[attempt]) { [weak self] in
             guard let self else { return }
             self.nudging = false
             self.sendSize()
+            guard attempt + 1 < Self.nudgeGaps.count else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.nudgeCheck) { [weak self] in
+                guard let self, self.process.running, self.window != nil, self.drawnAtAnotherWidth,
+                      self.sizeOwnership.secondsSinceInput() < SizeOwnership.recentUse else { return }
+                self.nudgeSize(attempt: attempt + 1)
+            }
         }
     }
 
