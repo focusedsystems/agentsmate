@@ -699,6 +699,7 @@ public final class AgentLaneStore: ObservableObject {
         self.keys = AgentsModeKeys(prefix: configuration.defaultsPrefix)
         self.statusFeed = statusFeed
         self.defaults = defaults
+        dockListHidden = defaults.bool(forKey: keys.dockListHidden)
         for backend in backends { self.backends[backend.id] = backend }
         self.selectedID = defaults.string(forKey: keys.selectedLane)
         self.hiddenSessions = defaults.stringArray(forKey: keys.hiddenSessions) ?? []
@@ -1698,7 +1699,9 @@ public final class AgentLaneStore: ObservableObject {
             "idle": defaults.bool(forKey: keys.filterIdle),
             "unread": defaults.bool(forKey: keys.filterUnread),
             "pinned": defaults.bool(forKey: keys.filterPinned),
-        ]
+        ].merging(Dictionary(uniqueKeysWithValues: AgentKindFilter.allCases.map {
+            ($0.sharedName, defaults.bool(forKey: keys.agentFilter($0)))
+        })) { a, _ in a }
     }
 
     private func filterKey(_ name: String) -> String? {
@@ -1709,7 +1712,7 @@ public final class AgentLaneStore: ObservableObject {
         case "idle": return keys.filterIdle
         case "unread": return keys.filterUnread
         case "pinned": return keys.filterPinned
-        default: return nil
+        default: return AgentKindFilter.allCases.first { $0.sharedName == name }.map { keys.agentFilter($0) }
         }
     }
 
@@ -3088,7 +3091,18 @@ public final class AgentLaneStore: ObservableObject {
     @Published public var dockMaximized = false {
         didSet { defaults.set(dockMaximized, forKey: keys.dockMaximized) }
     }
+    /// The dock's lane list is hidden, leaving the terminal the whole width.
+    @Published public private(set) var dockListHidden = false
     private weak var focusBeforeDock: NSResponder?
+
+    /// Hide or show the dock's lane list, and remember it. Hiding it hands
+    /// the keyboard to the terminal, so no key goes to a list nobody sees.
+    public func toggleDockList() {
+        dockListHidden.toggle()
+        defaults.set(dockListHidden, forKey: keys.dockListHidden)
+        guard dockListHidden, let view = selectedID.flatMap({ sessions[$0]?.view }), let window = view.window else { return }
+        window.makeFirstResponder(view)
+    }
 
     /// Open the dock in the mode it was last in, starting a lane if there
     /// is none, and give the selected terminal the keyboard.
@@ -3578,6 +3592,25 @@ public final class AgentLaneStore: ObservableObject {
     @Published public private(set) var hostListings: [String: HostSessionListing] = [:]
     /// Lane hosts that did not answer: their sessions are unknown, not gone.
     @Published public private(set) var unknownHosts: Set<String> = []
+    /// Which agents each other Mac has, by host name, for the Start With menus (``startMenu(for:)``).
+    @Published public internal(set) var agentAvailability: [String: HostAgentAvailability] = [:]
+    /// Hosts whose agents are being looked for now.
+    var agentProbesGoing: Set<String> = []
+    /// Looks for the programs on one host; tests replace it. Nil means the host did not answer.
+    var agentProbe: @Sendable (_ host: String, _ programs: [String], _ localLauncher: String?,
+                               _ config: HostSessionsConfiguration) async -> AgentProbe.Answer?
+        = { await AgentProbe.run(host: $0, programs: $1, localLauncher: $2, config: $3) }
+    /// Agents a session can start with besides Claude and Codex, such as an agent on a model that runs on the Mac. Each
+    /// names the backend the app registered for it. The Start With menus list them after Claude and Codex.
+    public var localStartAgents: [StartAgent] = [] { didSet { objectWillChange.send() } }
+    /// The local models loaded for this Mac, as its launcher lists them (see LocalModels.swift); unknown until asked.
+    /// Another Mac's are in ``agentAvailability``, listed by that Mac's own launcher.
+    @Published public internal(set) var localModels: LocalModelsState = .unknown
+    var localModelsAsking = false
+    var localModelsCheckedAt = Date.distantPast
+    /// Lists this Mac's loaded models with the launcher; tests replace it.
+    var localModelList: @Sendable (_ launcher: String, _ shell: String) async -> LocalModelsState
+        = { await LocalModels.list(launcher: $0, shell: $1) }
     /// The lane launch shows, waiting for its host to answer so its session
     /// can be attached. Cleared when anything else opens a lane.
     @Published private(set) var launchAttachPending: AgentLane.ID?
@@ -4230,7 +4263,7 @@ public final class AgentLaneStore: ObservableObject {
     /// An attached Codex lane in a tmux session of this Mac, confirmed as Codex by its own status or by
     /// the thread its session was matched to. Only the row's message depends on it.
     func isTmuxCodexAttached(_ session: AgentLaneSession) -> Bool {
-        guard session.isAttached, session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
+        guard session.isAttached, isThisMac(session.lane.host), SessionIdentity.agentName(of: session.backend) == "codex",
               let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
               session.lane.sessionName != nil || session.isPresentByName else { return false }
         return session.record?.agent == "codex" || codexBindings[session.id] != nil
@@ -4244,6 +4277,9 @@ public final class AgentLaneStore: ObservableObject {
     /// A Codex row is never typed into: its name is written to the thread itself (``flushCodexRename(_:name:now:)``).
     func flushPendingRename(_ id: AgentLane.ID, now: Date = Date()) {
         guard let session = sessions[id], let name = session.titleSync.pending else { return }
+        // A name being written to a Codex chat is settled by the end of that write, never by a sweep reading it
+        // back first: the write's end holds the name and gives it to the open chat (``flushCodexRename(_:name:now:)``).
+        if codexRenamesGoing[id] != nil { return }
         // The agent already has the name (it was given there, or sent before): nothing to send, nothing to say.
         if session.titleSync.settled(by: session.sessionTitle) {
             saveTitleSync(id)
@@ -4299,7 +4335,7 @@ public final class AgentLaneStore: ObservableObject {
         let thread: String
         var pane: (session: String, pid: Int32)?
         if let row = codexTmuxRows()[id] {
-            if let binding = codexBindings[id], binding.session == row.ask.session,
+            if let binding = codexBindings[id], !binding.fromScreen, binding.session == row.ask.session,
                now.timeIntervalSince(binding.confirmedAt) <= Self.codexRenameFreshness {
                 thread = binding.thread
                 pane = binding.panePID.map { (row.ask.session, $0) }
@@ -4319,7 +4355,7 @@ public final class AgentLaneStore: ObservableObject {
                 startCodexThreadBinding(now: now)
                 return
             }
-        } else if session.remoteStatus != nil || remoteStatusHost(for: session.lane) != nil || session.lane.host != nil {
+        } else if session.remoteStatus != nil || remoteStatusHost(for: session.lane) != nil || !isThisMac(session.lane.host) {
             // The Mac the chat runs on takes the name from the shared list and gives it to the chat there.
             session.showRenameNotice("Rename queued: the Mac this Codex chat runs on gives it the name", for: nil, kind: .waiting)
             return
@@ -4710,6 +4746,10 @@ public final class AgentLaneStore: ObservableObject {
         // Rows on one session cannot each take its title: it would paint
         // them all alike, so each keeps its own name.
         if sharesBackendSession(id) { return }
+        // The name a Codex write is still sending, read back before the write is known to be done: left for the
+        // write's end, which holds it and types it into the open chat. Settled here first, the write's end would
+        // find nothing waiting and do neither. The next sweep reads it again.
+        if let going = codexRenamesGoing[id], let title, LaneTitleSync.same(title, going) { return }
         // A held name gives way at once to one the person typed into Codex: only a title Codex made up is held off.
         if let held = session.titleSync.holdStarted, let title, !LaneTitleSync.same(title, session.titleSync.heldName),
            isCodexRow(session), codexRenameWasTyped(since: held, now: now) {
@@ -6104,6 +6144,8 @@ public final class AgentLaneStore: ObservableObject {
         if session.lane.statusMatch == nil, own != .none, let command = session.backend as? CommandLaneBackend, command.tmuxSessions != nil,
            SessionIdentity.agentName(of: command) == "codex" {
             own = .firstOf([.lane(LaneStatus.appLaneKey(session.lane.id)), own])
+            // A chat in Codex's shared daemon reports under its own id and no lane: the row whose pane shows it has it.
+            if let thread = codexOwnThread(session.lane.id) { own = .firstOf([.session(thread), own]) }
         }
         // The session the row's terminal attached, by its exact short id, and the conversation the list says it is in now:
         // after a resume that is not the one a name or an old id points at.
@@ -6128,7 +6170,7 @@ public final class AgentLaneStore: ObservableObject {
         for (id, own) in resolvedOwners where own.host == nil { ownerOfShort[own.agentID] = id }
         // Rows whose session has just started running while a rename of the person's waits for it.
         var startedRunning: [AgentLane.ID] = []
-        let listedLive = backends.values.lazy.compactMap { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }.first
+        let listedLive = backends.values.firstResult { ($0 as? ClaudeBackgroundLaneBackend)?.listedLive() }
         let codexRows = codexTmuxRows()
         for session in sessions.values {
             let match = statusMatch(for: session, records: records)
@@ -6701,6 +6743,9 @@ public final class AgentLaneStore: ObservableObject {
         var generation: Int
         /// The process of the pane the thread was found in.
         var panePID: Int32? = nil
+        /// Read from the pane's screen, not from what it holds open: good for following the chat's name, never
+        /// for writing one to the thread. A name for it is typed into the pane, which names what it really shows.
+        var fromScreen = false
     }
 
     /// A name to type into the Codex open in a row's pane (``CodexPaneRename``), so the chat on screen shows it.
@@ -6805,9 +6850,18 @@ public final class AgentLaneStore: ObservableObject {
                 count[name, default: 0] += 1
             }
         }
+        // A lane list may give a row this Mac's own name as its host: that row runs here as much as one with none.
+        var here: [String: Bool] = [:]
+        func isHere(_ host: String?) -> Bool {
+            guard let host else { return true }
+            if let known = here[host] { return known }
+            let answer = isThisMac(host)
+            here[host] = answer
+            return answer
+        }
         var rows: [AgentLane.ID: (ask: CodexAsk, tmux: String)] = [:]
         for (id, session) in sessions {
-            guard session.lane.host == nil, SessionIdentity.agentName(of: session.backend) == "codex",
+            guard isHere(session.lane.host), SessionIdentity.agentName(of: session.backend) == "codex",
                   session.record?.agent ?? "codex" == "codex",
                   let command = session.backend as? CommandLaneBackend, let tmux = command.tmuxSessions, tmux.host == nil,
                   let name = session.lane.sessionName ?? command.sessionName(for: session.lane),
@@ -6881,10 +6935,14 @@ public final class AgentLaneStore: ObservableObject {
             }
             return
         }
-        let found = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
+        // The locks come first; where they cannot say (a client of Codex's daemon, several threads), the screen does.
+        let locked = CodexHolders.threads(ofSessions: Set(asked.values.map(\.session)), in: snapshot)
+        let found = locked.merging(snapshot.shownThreads) { held, _ in held }
         // A thread the status of a row that is not looked at names is that row's, and two rows never share one.
         // A looked-at row's record proves nothing (a nested run writes it too); its pane decides.
+        // Nor does any record prove who has a thread of Codex's daemon: all its chats report under one lane.
         let owned = Set(sessions.filter { current[$0.key] == nil }.compactMap { $0.value.record?.sessionID?.lowercased() })
+            .subtracting(CodexHolders.daemonThreads(in: snapshot).map { $0.lowercased() })
         var claims: [String: Int] = [:]
         for (id, ask) in asked where current[id]?.ask == ask { if let t = found[ask.session] { claims[t, default: 0] += 1 } }
         for (id, ask) in asked {
@@ -6893,26 +6951,31 @@ public final class AgentLaneStore: ObservableObject {
                 dropCodexBinding(id)
                 continue
             }
+            let fromScreen = locked[ask.session] == nil
             let pane = CodexHolders.panePID(holding: thread, session: ask.session, in: snapshot)
-            if var same = codexBindings[id], same.session == ask.session, same.thread == thread {
+            if var same = codexBindings[id], same.session == ask.session, same.thread == thread, same.fromScreen == fromScreen {
                 same.confirmedAt = now
                 same.panePID = pane
                 codexBindings[id] = same
                 continue
             }
-            let changed = codexBindings[id] != nil
+            let changed = codexBindings[id].map { $0.session != ask.session || $0.thread != thread } ?? false
             codexBindingGeneration += 1
             codexBindings[id] = CodexBinding(session: ask.session, thread: thread, confirmedAt: now, generation: codexBindingGeneration,
-                                             panePID: pane)
+                                             panePID: pane, fromScreen: fromScreen)
             if let session = sessions[id] {
                 let before = session.titleSync
                 session.titleSync.matchedToThread(changed: changed, rowName: session.customTitle,
-                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session) || isAppMadeName(id))
+                                                  replacesTmuxName: nameIsOnlyTheTmuxName(id, session: ask.session) || isAppMadeName(id)
+                                                      || nameIsOlderThanThread(id, thread: thread))
                 if session.titleSync != before { saveTitleSync(id) }
             }
         }
         for (id, ask) in asked where current[id]?.ask == ask {
-            if codexBindings[id] == nil, let pane = CodexHolders.daemonClientPane(session: ask.session, in: snapshot) {
+            // A name for a chat known only from its screen is typed into the pane, as for one not known at all.
+            let shown = codexBindings[id]?.fromScreen == true ? snapshot.panes.first { $0.session == ask.session }?.pid : nil
+            if codexBindings[id].map(\.fromScreen) ?? true,
+               let pane = shown ?? CodexHolders.daemonClientPane(session: ask.session, in: snapshot) {
                 codexDaemonPanes[id] = CodexDaemonPane(session: ask.session, panePID: pane, seenAt: now)
             } else {
                 codexDaemonPanes[id] = nil
@@ -6964,6 +7027,13 @@ public final class AgentLaneStore: ObservableObject {
         guard let session = sessions[id], (session.lane.sessionName ?? session.backend.sessionName(for: session.lane)) == name,
               session.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == name else { return false }
         return sharedListTitles(for: id).allSatisfy { $0 == name }
+    }
+
+    /// Whether the row was last named before this chat began: the name was for an earlier chat in the row, so the
+    /// chat's own title takes it. Not known, and so false, for a name with no time or a thread id that holds none.
+    func nameIsOlderThanThread(_ id: AgentLane.ID, thread: String) -> Bool {
+        guard let named = nameChangedAt[id], let began = CodexHolders.began(thread) else { return false }
+        return named < began
     }
 
     /// A title read for a matched thread is taken only while that exact match is current, was confirmed
@@ -7128,6 +7198,7 @@ public struct AgentsModeKeys: Sendable {
     public var dockHeight: String { prefix + "dockHeight" }
     public var dockMaximized: String { prefix + "dockMaximized" }
     public var dockListWidth: String { prefix + "dockListWidth" }
+    public var dockListHidden: String { prefix + "dockListHidden" }
     public var backendOverrides: String { prefix + "backendOverrides" }
     /// Set once a client has run the app's rows on the agents the shared list holds.
     public var sharedAgentsTaken: String { prefix + "sharedAgentsTaken" }

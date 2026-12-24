@@ -90,6 +90,11 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         }
     }
 
+    /// Pumps until the row has this name, for up to ten seconds: a busy Mac may take longer than ``pump(_:times:)`` waits.
+    private func pump(_ store: AgentLaneStore, untilNamed name: String) async {
+        for _ in 0..<66 where store.sessions["a"]?.customTitle != name { await pump(store, times: 1) }
+    }
+
     func testTheFirstTitleFoundDoesNotReplaceANameThatMayHaveBeenChosen() async throws {
         try writeIndex([(a1, "Codex's own name")])
         box.snapshot = held(a1, session: "cx-one", pane: 100)
@@ -99,8 +104,66 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         XCTAssertEqual(store.sessions["a"]?.sessionTitle, "Codex's own name", "it is still shown under the row")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Chosen by hand")
         try writeIndex([(a1, "Codex's own name"), (a1, "Changed in Codex later")])
-        await pump(store)
+        await pump(store, untilNamed: "Changed in Codex later")
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Changed in Codex later", "a later real Codex name is taken")
+    }
+
+    func testARowTakesTheStatusOfTheChatItsPaneShowsWhateverLaneOrNoneItNames() async throws {
+        try writeIndex([(a1, "Name")])
+        box.snapshot = held(a1, session: "cx-one", pane: 100)
+        let store = store()
+        await pump(store)
+        let session = try XCTUnwrap(store.sessions["a"])
+        let mine = LaneStatus(agent: "codex", state: .waitingForInput, lane: nil, sessionID: a1, event: "agent-turn-complete")
+        let other = LaneStatus(agent: "codex", state: .done, lane: "cx-one", sessionID: a2, event: "agent-turn-complete")
+        XCTAssertEqual(store.statusMatch(for: session, records: [other, mine]).find(in: [other, mine])?.sessionID, a1)
+        store.codexBindings["a"] = nil
+        XCTAssertEqual(store.statusMatch(for: session, records: [other, mine]).find(in: [other, mine])?.sessionID, a2,
+                       "with no chat known, the lane's own record as before")
+    }
+
+    func testARowWhoseHostIsThisMacsOwnNameFollowsItsChat() async throws {
+        try writeIndex([(a1, "First")])
+        box.snapshot = held(a1, session: "cx-one", pane: 100)
+        let store = store()
+        store.liveSelfNameOverride = "this-mac"
+        var lane = try XCTUnwrap(store.lanes.first { $0.id == "a" })
+        lane.host = "this-mac"
+        store.sessions["a"]?.update(lane: lane)
+        XCTAssertNotNil(store.codexTmuxRows()["a"])
+        await pump(store, untilNamed: "First")
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "First")
+        try writeIndex([(a1, "First"), (a1, "Renamed in Codex")])
+        await pump(store, untilNamed: "Renamed in Codex")
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in Codex")
+        lane.host = "other-mac"
+        store.sessions["a"]?.update(lane: lane)
+        XCTAssertNil(store.codexTmuxRows()["a"], "a row on another Mac is still not looked at")
+    }
+
+    func testAChatStartedAfterTheRowWasNamedGivesTheRowItsName() async throws {
+        // Version 7 ids: the first began in 2026, the second long before the row was named.
+        let began = Date(timeIntervalSince1970: 1_797_980_000)
+        let new = String(format: "%012llx", UInt64(began.timeIntervalSince1970 * 1000))
+        let thread = "\(new.prefix(8))-\(new.suffix(4))-7111-8111-111111111111"
+        XCTAssertEqual(CodexHolders.began(thread), began)
+        XCTAssertNil(CodexHolders.began(a1))
+        XCTAssertNil(CodexHolders.began("not an id"))
+        try writeIndex([(thread, "New chat")])
+        box.snapshot = held(thread, session: "cx-one", pane: 100)
+        let older = store()
+        older.setName("a", to: "Old chat’s name", at: began.addingTimeInterval(-60))
+        // As a build that kept the old name left it: the new chat's title already settled.
+        older.sessions["a"]?.titleSync.matchedToThread(changed: false, rowName: "Old chat’s name")
+        _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
+        _ = older.sessions["a"]?.titleSync.observe(title: "New chat", rowName: "Old chat’s name")
+        XCTAssertEqual(older.sessions["a"]?.titleSync.acknowledged, "New chat")
+        await pump(older, untilNamed: "New chat")
+        XCTAssertEqual(older.sessions["a"]?.customTitle, "New chat")
+        let later = store()
+        later.setName("a", to: "Chosen for this chat", at: began.addingTimeInterval(60))
+        await pump(later)
+        XCTAssertEqual(later.sessions["a"]?.customTitle, "Chosen for this chat")
     }
 
     func testARowWithNoNameOfItsOwnTakesTheFirstTitle() async throws {
@@ -517,6 +580,88 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         for _ in 0..<3 { store.adoptBoundTitle("a", binding: binding, title: nil, now: t0) }
         XCTAssertNil(store.sessions["a"]?.sessionTitle)
         XCTAssertNil(store.sessions["a"]?.customTitle)
+    }
+
+    // MARK: Clients of Codex's daemon
+
+    private func drawn(_ name: String, notice: String = "", cursorY: Int = 3, mode: Int = 0) -> String {
+        "%1\t200\t\(mode)\tcodex\t1\t2\t\(cursorY)\t0\t120\n"
+            + "  an answer\n  m · ~/w · Fake\n\n› \u{1B}[2mAsk Codex to do anything\u{1B}[0m\n\n  GPT-9 medium · ~/w/app · \(name)\(notice)\n  ? for shortcuts\n\n"
+    }
+    private func shown(_ output: String, _ names: [String: String]) throws -> String? {
+        CodexHolders.shownThread(on: try XCTUnwrap(CodexPaneRename.parseScreen(output)), names: names)
+    }
+
+    func testAScreenNamesItsThreadOnlyByTheWholeNameInCodexsFooter() throws {
+        let names = [a1: "Compare sources", a2: "Area · Compare sources"]
+        XCTAssertEqual(try shown(drawn("Compare sources"), names), a1)
+        XCTAssertEqual(try shown(drawn("Area · Compare sources"), names), a2)
+        XCTAssertEqual(try shown(drawn("Compare sources", notice: "      3 warnings · f2 to view"), names), a1)
+        XCTAssertEqual(try shown(drawn("Compare sources · Main [default]"), names), a1, "the agent's label is not the name")
+        XCTAssertNil(try shown(drawn("Compare sources · more"), names))
+        XCTAssertNil(try shown(drawn("Compare sour"), names), "a cut name")
+        XCTAssertNil(try shown(drawn("Same"), [a1: "Same", a2: "Same"]), "two threads have the name")
+    }
+
+    func testAChatsOwnWordsNeverPassForTheFooter() throws {
+        let names = [a1: "Fake", a2: "Real"]
+        XCTAssertEqual(try shown(drawn("Real"), names), a2)
+        XCTAssertNil(try shown(drawn("Fake", cursorY: 0), names), "the cursor is not in the box")
+        XCTAssertNil(try shown(drawn("Fake", mode: 1), names), "copy mode shows old lines")
+        let head = "%1\t200\t0\tcodex\t1\t2\t1\t0\t120\n"
+        XCTAssertNil(try shown(head + "  an answer\n  m · ~/w · Fake\n", names), "no input box above it")
+        XCTAssertNil(try shown(head + "  m · ~/w · Fake\n› 1. Yes, proceed\n  2. No\n  Press enter\n", names), "a question has the screen")
+    }
+
+    private func daemonLook(_ screen: CodexHolders.LightResult?, holder: String = "/x/bin/codex app-server --listen unix:// --managed-daemon") throws
+        -> (snapshot: CodexHostSnapshot, commands: [CodexHolders.LightCommand]) {
+        try makeLockFolder()
+        let index = home.appendingPathComponent("codex/session_index.jsonl")
+        try Data("{\"id\":\"\(a1)\",\"thread_name\":\"Compare sources\"}\n".utf8).write(to: index)
+        let start = "Mon Dec 21 11:56:47 2026"
+        let processes = "101 1 ?? \(start) \(holder)\n200 1 ttys001 \(start) /x/bin/codex\n"
+        let results = [ok(lsofText([a1]), status: 1), ok(processes), ok("cx-one\t200\tcodex\n"), screen]
+        var commands: [CodexHolders.LightCommand] = []
+        let snapshot = CodexHolders.lightSnapshot(tmux: "/opt/x/tmux", environment: environment) { command, _ in
+            commands.append(command)
+            return results[commands.count - 1]
+        }
+        return (try XCTUnwrap(snapshot), commands)
+    }
+
+    func testALookReadsTheScreenOfADaemonsClientAndOnlyThen() throws {
+        let look = try daemonLook(ok(drawn("Compare sources")))
+        XCTAssertEqual(look.commands.last?.arguments, CodexPaneRename.describeArguments("=cx-one:"))
+        XCTAssertEqual(look.snapshot.shownThreads, ["cx-one": a1])
+        XCTAssertEqual(try daemonLook(nil).snapshot.shownThreads, [:], "a screen that cannot be read fails nothing else")
+        let app = try daemonLook(nil, holder: "/Applications/ChatGPT.app/x/codex app-server")
+        XCTAssertEqual(app.commands.count, 3, "ChatGPT's threads are never a pane's")
+    }
+
+    func testACodexHoldingItsChatAndHelpersIsMatchedToTheChatOnItsScreen() throws {
+        var snapshot = held(a1, session: "cx-one", pane: 100)
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), [:], "one thread needs no screen")
+        snapshot.holders[a2] = [101]
+        XCTAssertEqual(CodexHolders.threads(ofSessions: ["cx-one"], in: snapshot), [:])
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), ["cx-one": [a1, a2]])
+        snapshot.panes.append(CodexTmuxPane(session: "cx-one", pid: 300, command: "zsh"))
+        XCTAssertEqual(CodexHolders.screenCandidates(in: snapshot), [:], "with two panes the screen read may be the other one")
+    }
+
+    func testARowOnADaemonsClientFollowsItsSessionsName() async throws {
+        try writeIndex([(a1, "Codex's own name")])
+        var snapshot = try daemonLook(ok(drawn("Compare sources"))).snapshot
+        snapshot.shownThreads = ["cx-one": a1]
+        box.snapshot = snapshot
+        let store = store()
+        store.setName("a", to: "Amazon 4")
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Codex's own name", "a numbered name the app made gives way")
+        XCTAssertEqual(store.codexBindings["a"]?.fromScreen, true)
+        XCTAssertEqual(store.codexDaemonPanes["a"]?.panePID, 200, "a name from the row is typed there, not written to the thread")
+        try writeIndex([(a1, "Codex's own name"), (a1, "Renamed in the session")])
+        await pump(store)
+        XCTAssertEqual(store.sessions["a"]?.customTitle, "Renamed in the session")
     }
 
     // MARK: A name that is only the tmux session name

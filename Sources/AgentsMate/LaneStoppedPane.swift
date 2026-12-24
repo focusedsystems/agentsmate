@@ -69,7 +69,7 @@ struct LaneStoppedPane: View {
                     // A row whose terminal ended says the rest, and reattaches, in its own bar below.
                     if session.endedSession == nil {
                         statusLine.multilineTextAlignment(.center)
-                        resumeButton.controlSize(.large)
+                        buttons.controlSize(.large)
                     } else {
                         Text("Not attached").foregroundStyle(.secondary)
                     }
@@ -84,7 +84,7 @@ struct LaneStoppedPane: View {
                         Image(systemName: "pause.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                         statusLine
                         Spacer()
-                        resumeButton
+                        buttons
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -102,7 +102,10 @@ struct LaneStoppedPane: View {
             session.wantsFocus = false
             hasFocus = true
         }
-        .task(id: session.id) { if session.runState == nil { store.noteRunState(of: session) } }
+        .task(id: session.id) {
+            if session.runState == nil { store.noteRunState(of: session) }
+            store.refreshAgentAvailability()
+        }
         .task(id: store.conversationSource(for: session)) { await read() }
         .task(id: session.runState) {
             gaveUpChecking = false
@@ -117,6 +120,31 @@ struct LaneStoppedPane: View {
             if phase == .checking { ProgressView().controlSize(.small) }
             Text(phase.text(lastActive: lastActive)).font(.callout).foregroundStyle(.secondary)
         }
+    }
+
+    /// The one-click default, and beside it the pull-down that picks the agent and the Mac.
+    private var buttons: some View {
+        HStack(spacing: 8) {
+            resumeButton
+            startWithMenu
+        }
+        .fixedSize()
+    }
+
+    /// Start With: each agent on each Mac. Resume above keeps the row's own agent; a different one is a new session in
+    /// the same folder.
+    private var startWithMenu: some View {
+        Menu {
+            LaneStartWithItems(store: store, id: session.id)
+        } label: {
+            Text(phase == .neverStarted ? "Start With" : "New Session")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .help(phase == .neverStarted ? "Choose the agent and the Mac this row starts with"
+              : "Start a new session in this folder with another agent or on another Mac")
+        .accessibilityLabel(phase == .neverStarted ? "Start With" : "New Session")
     }
 
     private var resumeButton: some View {

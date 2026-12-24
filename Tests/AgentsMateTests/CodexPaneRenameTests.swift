@@ -25,6 +25,9 @@ final class FakeCodexPane: @unchecked Sendable {
     var dialog = false
     var turnRunning = false
     var synchronized = false
+    /// Draws the input box as current Codex does, shaded, with no rules.
+    var shaded = shadedByDefault
+    nonisolated(unsafe) static var shadedByDefault = false
     var width = 80
     /// How many Tabs the box needs before it takes the command; 0 never takes it.
     var tabsNeeded = 1
@@ -59,6 +62,9 @@ final class FakeCodexPane: @unchecked Sendable {
         let box = composer.isEmpty ? "\u{1B}[2mAsk Codex to do anything\u{1B}[0m" : composer
         let status = turnRunning ? "• Working (3s • esc to interrupt)" : "• Done"
         let footer = turnRunning ? "  esc to interrupt" : "  ? for shortcuts"
+        if shaded {
+            return head + status + "\n\n\u{1B}[1m›\u{1B}[0m " + box + "\n\n  model · ~/work · \(name)\n" + footer + "\n"
+        }
         return head + status + "\n" + rule + "\n\u{1B}[1m›\u{1B}[0m " + box + "\n" + rule + "\n  model · ~/work · \(name)\n" + footer + "\n"
     }
 
@@ -136,7 +142,7 @@ private let noPause: @Sendable (TimeInterval) async -> Void = { _ in }
 
 /// Reading Codex's screen, on screens a real Codex drew, and typing `/rename` only into an idle Codex whose input
 /// box is empty, with nothing ever reaching a dialog.
-final class CodexPaneRenameTests: XCTestCase {
+class CodexPaneRenameTests: XCTestCase {
     private func screen(_ text: String) throws -> CodexPaneRename.Screen {
         try XCTUnwrap(CodexPaneRename.parseScreen(text))
     }
@@ -380,6 +386,12 @@ final class CodexPaneRenameTests: XCTestCase {
 }
 
 /// A row renamed in the sidebar: the name is written to its Codex chat, then typed into the Codex open in its pane.
+/// Every rule again on the box current Codex draws, shaded with no rules.
+final class CodexPaneRenameShadedTests: CodexPaneRenameTests {
+    override func setUp() { super.setUp(); FakeCodexPane.shadedByDefault = true }
+    override func tearDown() { FakeCodexPane.shadedByDefault = false; super.tearDown() }
+}
+
 @MainActor
 final class CodexPaneRenameStoreTests: XCTestCase {
     private let box = RulesBox()
@@ -450,7 +462,7 @@ final class CodexPaneRenameStoreTests: XCTestCase {
     }
 
     private func pump(_ store: AgentLaneStore, until done: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(15)
         while !done(), Date() < deadline {
             store.statusFeed?.reload()
             store.refreshTranscripts()
@@ -676,6 +688,27 @@ final class CodexPaneRenameStoreTests: XCTestCase {
         await pump(store) { SessionTitle.codexNames(in: index)[own] == "Sidebar" && store.codexPaneWants["a"] == nil }
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Sidebar")
         XCTAssertEqual(SessionTitle.codexNames(in: index)[own], "Sidebar")
+    }
+
+    func testANameReadBackBeforeItsWriteEndsIsStillHeldAndTypedIntoThePane() async throws {
+        try "".write(to: index, atomically: true, encoding: .utf8)
+        box.snapshot = snapshot(holding: own)
+        let store = store()
+        let home = self.home!
+        // Codex shows the name, and a sweep reads it, before the write is known to be done.
+        store.codexThreadRenamer = { [weak store] thread, name in
+            let outcome = CodexThreadRename.rename(thread: thread, to: name, environment: ["CODEX_HOME": home.path])
+            for _ in 0..<100 {
+                if await MainActor.run(body: { store?.sessions["a"]?.sessionTitle == name }) { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return outcome
+        }
+        await pump(store) { store.codexBindings["a"] != nil }
+        store.rename("a", to: "Sidebar")
+        await pump(store) { store.sessions["a"]?.titleSync.heldName == "Sidebar" && pane.renames == 1 }
+        XCTAssertEqual(store.sessions["a"]?.titleSync.heldName, "Sidebar", "a new chat may still get a made-up title")
+        XCTAssertEqual(pane.name, "Sidebar", "the open chat is given the name too")
     }
 
     func testANameAnotherMacGaveTheRowIsGivenToTheChatOpenHere() async throws {

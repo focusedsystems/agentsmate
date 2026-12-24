@@ -227,7 +227,7 @@ final class CodexRowNameLiveTests: XCTestCase {
         }
         await sweep(until: { store.codexDaemonPanes["LIVE-DAEMON"] != nil }, seconds: 20)
         XCTAssertNotNil(store.codexDaemonPanes["LIVE-DAEMON"], "seen as a client of the daemon")
-        XCTAssertNil(store.codexBindings["LIVE-DAEMON"], "and no thread is guessed for it")
+        XCTAssertNotEqual(store.codexBindings["LIVE-DAEMON"]?.fromScreen, false, "its thread is known from its screen or not at all")
         let started = Date()
         store.rename("LIVE-DAEMON", to: "Daemon Pane Name")
         await sweep(until: { self.pane(tmux, tmuxName).contains("· Daemon Pane Name") }, seconds: 20)

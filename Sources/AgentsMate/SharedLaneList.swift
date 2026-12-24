@@ -131,7 +131,8 @@ public struct SharedLaneList: Equatable, Sendable {
 
         /// The names of the switches the list carries. Anything else in a
         /// file is ignored, so a later build can add one.
-        public static let names = ["open", "running", "waiting", "idle", "unread", "pinned"]
+        public static let names = ["open", "running", "waiting", "idle", "unread", "pinned",
+                                   "agentClaude", "agentCodex", "agentLocal", "agentOther"]
 
         public var entries: [String: Entry]
 

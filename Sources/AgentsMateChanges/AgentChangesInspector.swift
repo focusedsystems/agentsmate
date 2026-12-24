@@ -140,6 +140,7 @@ struct AgentChangesInspectorSlot: ViewModifier {
     /// The lane list's width: the app's, else the dock's as it was last left.
     private var list: CGFloat {
         if let listWidth { return listWidth }
+        if store.dockListHidden { return 0 }
         let saved = UserDefaults.standard.double(forKey: store.keys.dockListWidth)
         return max(CGFloat(saved), store.sidebarMinimumWidth)
     }

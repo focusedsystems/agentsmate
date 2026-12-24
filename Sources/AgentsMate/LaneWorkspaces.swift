@@ -99,6 +99,24 @@ public struct LaneWorkspaceFile: Codable, Equatable, Sendable {
 /// Turning a fresh launch line into one that resumes the agent's last
 /// conversation in that folder, falling back to a fresh start.
 public enum LaneResume {
+    private static let launchersLock = NSLock()
+    nonisolated(unsafe) private static var claudeLaunchers: Set<String> = []
+
+    /// Treat `name` as Claude Code: a launcher that starts it with settings of its own and passes every other argument
+    /// on, so its `--continue` resumes the same way.
+    public static func addClaudeLauncher(_ name: String) {
+        guard !name.isEmpty, name != "claude", name != "codex" else { return }
+        launchersLock.lock()
+        claudeLaunchers.insert(name)
+        launchersLock.unlock()
+    }
+
+    private static func isClaudeLauncher(_ name: String) -> Bool {
+        launchersLock.lock()
+        defer { launchersLock.unlock() }
+        return claudeLaunchers.contains(name)
+    }
+
     /// `claude …` → `claude --continue …`; `codex …` → `codex resume --last …`.
     /// Nil for anything else, for a command that is already a subcommand, and
     /// for wrappers that keep their own sessions.
@@ -108,7 +126,9 @@ public enum LaneResume {
         let rest = Array(words.dropFirst())
         let name = (program as NSString).lastPathComponent
         if let next = rest.first, !next.hasPrefix("-") { return nil }
-        switch name {
+        // A launcher's path is written quoted.
+        let launcher = (program.trimmingCharacters(in: CharacterSet(charactersIn: "'")) as NSString).lastPathComponent
+        switch isClaudeLauncher(launcher) ? "claude" : name {
         case "claude":
             if rest.contains(where: { ["--continue", "-c", "--resume", "-r"].contains($0) }) { return nil }
             return ([program, "--continue"] + rest).joined(separator: " ")

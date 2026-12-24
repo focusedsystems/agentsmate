@@ -72,8 +72,12 @@ case "codex":
     guard let payload = rest.popLast() else { break }
     // A Codex run that another Codex started as a tool inherits the lane's environment, and would report its
     // own thread under the lane's name in place of the lane's own conversation. It writes nothing.
-    if !NestedCodexRun.isNested(notifier: getppid(), lookup: NestedCodexRun.systemProcess),
-       let status = StatusEvents.codex(notifyPayload: Data(payload.utf8), lane: tmuxLane()) {
+    // Codex's shared daemon holds many lanes' chats with one lane's environment: its records name no lane, and an
+    // app finds each by the chat its row shows.
+    let daemon = NestedCodexRun.isFromAppServer(notifier: getppid(), lookup: NestedCodexRun.systemProcess,
+                                                arguments: NestedCodexRun.systemArguments)
+    if daemon || !NestedCodexRun.isNested(notifier: getppid(), lookup: NestedCodexRun.systemProcess),
+       let status = StatusEvents.codex(notifyPayload: Data(payload.utf8), lane: daemon ? nil : tmuxLane()) {
         try? directory.write(status)
     }
     if rest.first == "--then", rest.count > 1 {

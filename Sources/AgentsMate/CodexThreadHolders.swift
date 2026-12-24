@@ -54,6 +54,9 @@ struct CodexHostSnapshot: Equatable, Sendable {
     var processes: [Int32: CodexHostProcess] = [:]
     var panes: [CodexTmuxPane] = []
     var threads: [String: CodexThreadInfo] = [:]
+    /// By tmux session, the thread its screen shows where the locks alone cannot say
+    /// (``CodexHolders/screenCandidates(in:)``).
+    var shownThreads: [String: String] = [:]
     /// Process id to when it last wrote a log row, for the last quarter hour.
     var lastLogAt: [Int32: Date] = [:]
     /// False when the log database could not be read, so quiet is unknown.
@@ -322,6 +325,61 @@ enum CodexHolders {
         return panes.count == 1 ? panes[0].pid : nil
     }
 
+    /// When a thread began, from its id: a version 7 UUID starts with the time in milliseconds. Nil for any other id.
+    static func began(_ thread: String) -> Date? {
+        guard UUID(uuidString: thread) != nil else { return nil }
+        let digits = thread.filter { $0 != "-" }
+        guard digits.dropFirst(12).first == "7", let ms = UInt64(digits.prefix(12), radix: 16) else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+
+    /// The threads Codex's own background daemon holds, and nothing else: not ChatGPT's app server's.
+    static func daemonThreads(in snapshot: CodexHostSnapshot) -> Set<String> {
+        Set(snapshot.holders.filter { _, pids in
+            guard pids.count == 1, let command = snapshot.processes[pids[0]]?.command else { return false }
+            let words = command.split(separator: " ").map(String.init)
+            return (words.first.map { ($0 as NSString).lastPathComponent }) == "codex" && words.contains("app-server")
+                && !command.lowercased().contains("chatgpt.app") && !command.lowercased().contains("codex.app")
+        }.keys)
+    }
+
+    /// The sessions the locks alone cannot match, each with the threads its screen may be showing: a client of
+    /// Codex's daemon (any thread the daemon holds), or a Codex that holds several itself (its chat and the helpers
+    /// that chat started). Only a session with one pane in all, which no other session lists.
+    static func screenCandidates(in snapshot: CodexHostSnapshot) -> [String: Set<String>] {
+        let bySession = Dictionary(grouping: snapshot.panes, by: \.session)
+        let byPane = Dictionary(grouping: snapshot.panes, by: \.pid)
+        let daemon = daemonThreads(in: snapshot)
+        var candidates: [String: Set<String>] = [:]
+        for (name, panes) in bySession where panes.count == 1 && byPane[panes[0].pid]?.count == 1 {
+            let own = Set(snapshot.holders.keys.filter { panePID(holding: $0, session: name, in: snapshot) != nil })
+            if own.count > 1 {
+                candidates[name] = own
+            } else if own.isEmpty, !daemon.isEmpty, daemonClientPane(session: name, in: snapshot) != nil {
+                candidates[name] = daemon
+            }
+        }
+        return candidates
+    }
+
+    /// The one thread of `names` (thread id to its current name) that the Codex on this screen shows, read from
+    /// Codex's own footer, "model · folder · name". The footer counts only right below Codex's input box with the
+    /// cursor in it, where a chat's own words never stand, and only with the whole name there. Nil when no name fits
+    /// or two threads have the name.
+    static func shownThread(on screen: CodexPaneRename.Screen, names: [String: String]) -> String? {
+        guard !screen.inMode, (screen.command as NSString).lastPathComponent == "codex",
+              let box = CodexPaneRename.composer(in: screen), let row = CodexPaneRename.footerRow(in: screen.lines),
+              row >= box.rows.upperBound, var parts = CodexPaneRename.footerParts(screen.lines[row])?.dropFirst(2), !parts.isEmpty else { return nil }
+        func thread(_ name: String) -> [String] { names.filter { LaneTitleSync.same($0.value, name) }.map(\.key) }
+        var fits = thread(parts.joined(separator: " · "))
+        // Codex names the agent after the chat when there are several: "name · Main [default]".
+        if fits.isEmpty, parts.count > 1, parts.last?.hasSuffix("]") == true {
+            parts.removeLast()
+            fits = thread(parts.joined(separator: " · "))
+        }
+        return fits.count == 1 ? fits[0] : nil
+    }
+
     /// A session name compared only by its exact characters: not empty, no control characters, so
     /// nothing in a listing can run two names together or be read as another.
     static func isPlainSessionName(_ name: String) -> Bool {
@@ -473,7 +531,28 @@ enum CodexHolders {
             guard fields.count == 3, isPlainSessionName(fields[0]), let pid = Int32(fields[1]), pid > 0 else { return nil }
             snapshot.panes.append(CodexTmuxPane(session: fields[0], pid: pid, command: fields[2]))
         }
+        // Where the locks cannot say which thread a session shows, Codex's own footer does. A screen that cannot
+        // be read leaves that session with none; the look itself still counts.
+        let candidates = screenCandidates(in: snapshot)
+        guard !candidates.isEmpty else { return snapshot }
+        let names = SessionTitle.codexNames(in: SessionTitle.codexIndex(environment: environment))
+        for (session, threads) in candidates.sorted(by: { $0.key < $1.key }) {
+            let named = names.filter { threads.contains($0.key.lowercased()) }
+            let left = deadline.timeIntervalSinceNow
+            guard !named.isEmpty, left > 0 else { continue }
+            guard let result = run(screenCommand(tmux: tmux, session: session), left), result.status == 0 else { continue }
+            guard let screen = CodexPaneRename.parseScreen(String(decoding: result.data, as: UTF8.self)),
+                  snapshot.panes.contains(where: { $0.session == session && $0.pid == screen.panePID }) else { continue }
+            snapshot.shownThreads[session] = shownThread(on: screen, names: named)?.lowercased()
+        }
         return snapshot
+    }
+
+    /// Reads what the session's pane shows (`tmux capture-pane`), named exactly.
+    static func screenCommand(tmux: String, session: String) -> LightCommand {
+        let show = CodexPaneRename.describeArguments("=" + session + ":")
+        return tmux.hasPrefix("/") ? LightCommand(executable: tmux, arguments: show)
+            : LightCommand(executable: "/usr/bin/env", arguments: [tmux] + show)
     }
 
     private final class ErrorText: @unchecked Sendable {

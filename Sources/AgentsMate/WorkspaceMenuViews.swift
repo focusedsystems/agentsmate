@@ -29,25 +29,49 @@ struct NewSessionMenuItems: View {
         case .header(let title):
             Text(title)
         case .workspace(let row):
-            Button {
-                let forceNew = NSEvent.modifierFlags.contains(.option)
-                store.perform(.workspace(row.entry, forceNew: forceNew), in: group, reveal: reveal)
-            } label: {
-                Label { Text(row.state.text.map { "\(row.displayName)  (\($0))" } ?? row.displayName) }
-                    icon: { Image(nsImage: NewSessionMenuBuilder.image(for: row.entry.icon) ?? NSImage()) }
+            workspace(row)
+        case .group(let title, let rows):
+            Menu(title) {
+                ForEach(rows, id: \.entry.id) { workspace($0) }
             }
-            .help("Open \(row.displayName). Hold ⌥ for \(row.newSessionTitle).")
         case .openWorkspace(let enabled):
             Button("Open Workspace…") { store.perform(.showWorkspacePalette, in: group, reveal: reveal) }
                 .laneShortcut(bindsShortcut ? store.shortcuts.binding(for: .openWorkspace) : nil)
                 .disabled(!enabled)
                 .help("Type to find any workspace and open it")
-        case .otherFolder(let entries):
+        case .otherFolder(let local, let hosts):
             Menu("Other Folder") {
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in command(entry) }
+                ForEach(Array(local.enumerated()), id: \.offset) { _, entry in command(entry) }
+                ForEach(hosts) { section in
+                    if case .host(let name) = section.place { Menu(name) { startItems(section) } }
+                }
             }
         case .command(let entry):
             command(entry)
+        case .startOn(let section):
+            startItems(section)
+        }
+    }
+
+    @ViewBuilder
+    private func workspace(_ row: WorkspaceMenuRow) -> some View {
+        Button {
+            let forceNew = NSEvent.modifierFlags.contains(.option)
+            store.perform(.workspace(row.entry, forceNew: forceNew), in: group, reveal: reveal)
+        } label: {
+            Label { Text(row.state.text.map { "\(row.displayName)  (\($0))" } ?? row.displayName) }
+                icon: { Image(nsImage: NewSessionMenuBuilder.image(for: row.entry.icon) ?? NSImage()) }
+        }
+        .help("Open \(row.displayName). Hold ⌥ for \(row.newSessionTitle).")
+    }
+
+    @ViewBuilder
+    private func startItems(_ section: StartMenuSection) -> some View {
+        ForEach(section.items) { start in
+            Toggle(start.title, isOn: Binding(get: { start.isCurrent },
+                                              set: { _ in store.perform(.start(start), in: group, reveal: reveal) }))
+                .disabled(!start.isEnabled)
+                .help(start.disabledReason ?? "Pick a folder, then start \(start.agent.title) there")
         }
     }
 

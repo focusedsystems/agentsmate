@@ -162,6 +162,7 @@ struct LaneContextMenu: View {
             return store.canDuplicate(lane.id)
                 || store.availableBackends.contains { store.canDuplicate(lane.id, backendID: $0.id) }
         case .submenu(.mergeInto): return !(store.mergeTargets[lane.id] ?? []).isEmpty
+        case .submenu(.startWith): return store.startMenu(for: lane.id).contains { $0.items.contains(where: \.isEnabled) }
         case .submenu(.otherSessions): return !(store.siblingRows[lane.id] ?? []).isEmpty
         case .appItems: return rowActions.contains { $0.isEnabled(lane) }
         default: return true
@@ -221,6 +222,8 @@ struct LaneContextMenu: View {
             switchAgentMenu(lane)
         case .submenu(.runOn):
             LaneRunOnMenu(store: store, id: lane.id, reveal: reveal)
+        case .submenu(.startWith):
+            Menu("Start With") { LaneStartWithItems(store: store, id: lane.id, reveal: reveal) }
         case .submenu(.adopt):
             DetachedAdoptMenu(store: store, id: lane.id)
         case .submenu(.otherSessions):

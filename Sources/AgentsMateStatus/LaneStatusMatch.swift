@@ -51,7 +51,9 @@ public enum LaneStatusMatch: Hashable, Sendable {
 
     public static func normalizedPath(_ path: String) -> String { normalize(path) }
 
-    static func normalize(_ path: String) -> String {
+    static func normalize(_ path: String) -> String { ResolvedPaths.shared.path(for: path, resolve: resolve) }
+
+    private static func resolve(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         var out = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
         while out.count > 1, out.hasSuffix("/") { out.removeLast() }
@@ -114,6 +116,22 @@ public enum NestedCodexRun {
         return false
     }
 
+    /// Whether the Codex that ran the notify program is an app server: Codex's shared background daemon, or another
+    /// app's. It holds the chats of many lanes but has the environment of whichever lane started it, so the lane
+    /// named there says nothing about the chat. Only the Codex nearest the notify program counts: a `codex exec`
+    /// that a chat in the daemon ran as a tool is a nested run, not the daemon.
+    public static func isFromAppServer(notifier: Int32, lookup: (Int32) -> Process?, arguments: (Int32) -> [String],
+                                       limit: Int = 64) -> Bool {
+        var pid = notifier
+        var seen: Set<Int32> = []
+        for _ in 0..<limit {
+            guard pid > 1, seen.insert(pid).inserted, let process = lookup(pid) else { return false }
+            if isCodex(process.name) { return arguments(pid).dropFirst().first { !$0.hasPrefix("-") } == "app-server" }
+            pid = process.parent
+        }
+        return false
+    }
+
     /// A Codex program by its process name, as the kernel keeps it (cut to 16 characters).
     static func isCodex(_ name: String) -> Bool {
         let base = (name as NSString).lastPathComponent.lowercased()
@@ -131,6 +149,21 @@ public enum NestedCodexRun {
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
         return Process(pid: pid, parent: info.kp_eproc.e_ppid, name: name)
+    }
+
+    /// The argument vector of one of this user's processes, program first. Empty when it cannot be read.
+    public static func systemArguments(_ pid: Int32) -> [String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        let count = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // The count, the executable's path, padding, then the arguments, each ended by a zero byte.
+        var rest = buffer[MemoryLayout<Int32>.size..<size]
+        rest = rest.drop { $0 != 0 }.drop { $0 == 0 }
+        return rest.split(separator: 0, maxSplits: max(count, 0), omittingEmptySubsequences: false).prefix(max(count, 0))
+            .map { String(decoding: $0, as: UTF8.self) }
     }
     #endif
 }
