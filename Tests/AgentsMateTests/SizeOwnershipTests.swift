@@ -122,8 +122,53 @@ final class SizeOwnershipTests: XCTestCase {
         XCTAssertEqual(lines(thereLog).count, 2)
         there.clock.now += SizeOwnership.quietBeforeHandOver + 1
         there.ownership.noteInput()
-        XCTAssertTrue(wait { self.lines(thereLog).count == 3 }, "\(lines(thereLog))")
+        // `claude attach` drops a signal that brings no new size, so it gets one column less and then the size.
+        XCTAssertTrue(wait { self.lines(thereLog).count == 4 }, "\(lines(thereLog))")
+        let terminal = there.view.getTerminal()
+        XCTAssertEqual(lines(thereLog).suffix(2), ["winch \(terminal.rows) \(terminal.cols - 1)", "winch \(terminal.rows) \(terminal.cols)"])
         here.view.terminate(); there.view.terminate()
+    }
+
+    /// Another terminal attaches and the session is drawn here at its width: the Mac in use takes the size back, once
+    /// for each time it is touched, and a Mac nobody has used for long leaves it.
+    func testASessionDrawnAtAnotherWidthIsTakenBackOncePerTouch() throws {
+        let (here, clock) = viewer(width: 1100, height: 640)
+        let log = dir.appendingPathComponent("lost.log")
+        here.view.startProcess(executable: "/bin/sh", args: ["-c", try attachStub(), "claude", "attach", "session"],
+                               environment: environment(["SIZE_LOG=\(log.path)"]))
+        XCTAssertTrue(wait { self.lines(log).first == "start" })
+        let cols = here.view.getTerminal().cols
+        func redraw(_ width: Int) {
+            let rule = String(repeating: "\u{2500}", count: width)
+            let text = "\u{1b}[2J\u{1b}[H\(rule)\r\n> \r\n\(rule)\r\n"
+            here.view.dataReceived(slice: ArraySlice(Array(text.utf8)))
+        }
+        redraw(cols)
+        XCTAssertFalse(here.view.drawnAtAnotherWidth)
+        settle(0.8)
+        XCTAssertEqual(lines(log), ["start"], "drawn at this width: nothing to take back")
+
+        clock.idle = SizeOwnership.recentUse + 1
+        redraw(cols / 2)
+        XCTAssertTrue(here.view.drawnAtAnotherWidth)
+        settle(0.8)
+        XCTAssertEqual(lines(log), ["start"], "nobody is using this Mac")
+
+        clock.idle = 90
+        redraw(cols / 2)
+        XCTAssertTrue(wait { here.view.sizesSent == 2 && self.lines(log).last == "winch \(here.view.getTerminal().rows) \(cols)" }, "\(lines(log))")
+
+        // The other Mac takes it again and this one has not been touched since: it stays there.
+        clock.now += 5; clock.idle += 5
+        redraw(cols / 2)
+        settle(0.8)
+        XCTAssertEqual(here.view.sizesSent, 2, "\(lines(log))")
+        // Touched again, it takes it back.
+        clock.now += 5; clock.idle = 1
+        redraw(cols + 30)
+        XCTAssertTrue(here.view.drawnAtAnotherWidth, "a wider session runs on into the next row")
+        XCTAssertTrue(wait { here.view.sizesSent == 4 }, "\(lines(log))")
+        here.view.terminate()
     }
 
     /// No size goes out on a timer: an attached terminal left alone for a while sends nothing.

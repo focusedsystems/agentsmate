@@ -83,7 +83,7 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
         if let sent = sentSize, sent.cols == size.ws_col, sent.rows == size.ws_row {
             // The terminal has this size already, so setting it again would tell the program nothing:
             // when the session has to take it back, the program is asked to read it again instead.
-            if force { askProgramToReadSize() }
+            if force { if programSizesOnSignal { askProgramToReadSize() } else { nudgeSize() } }
             return
         }
         lastResizeSent = ProcessInfo.processInfo.systemUptime
@@ -97,6 +97,88 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
         let group = tcgetpgrp(process.childfd)
         if group > 0 { killpg(group, SIGWINCH) } else if process.shellPid > 0 { kill(process.shellPid, SIGWINCH) }
         sizesSent += 1
+    }
+
+    /// Whether the program sends its size on every SIGWINCH, changed or not. tmux does. `claude attach` does not: it
+    /// drops the signal when its terminal has the size it had, so its session stayed at the other Mac's size.
+    private var programSizesOnSignal = false
+    /// How long the program has to see the first of the two sizes ``nudgeSize()`` sends, over ssh too.
+    static let nudgeGap: TimeInterval = 0.15
+    private var nudging = false
+
+    /// Give the terminal one column less and then its real size, which a program that ignores an unchanged size
+    /// passes on, so the session is drawn at this terminal's size again.
+    private func nudgeSize() {
+        var size = getWindowSize()
+        guard !nudging, size.ws_col > 2 else { return }
+        nudging = true
+        size.ws_col -= 1
+        sentSize = (size.ws_col, size.ws_row)
+        lastResizeSent = ProcessInfo.processInfo.systemUptime
+        sizesSent += 1
+        _ = PseudoTerminalHelpers.setWinSize(masterPtyDescriptor: process.childfd, windowSize: &size)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.nudgeGap) { [weak self] in
+            guard let self else { return }
+            self.nudging = false
+            self.sendSize()
+        }
+    }
+
+    // MARK: A size another terminal set
+
+    /// How long after a whole redraw the screen is looked at, so the redraw is complete.
+    static let lostSizeSettle: TimeInterval = 0.4
+    private var lostSizeCheckIsPending = false
+    /// When this terminal last took its size back from another one.
+    private var lastTakenBack: TimeInterval = -.infinity
+
+    /// Another terminal that attaches the session sizes it, whether or not anyone is using its Mac, and the session
+    /// then redraws here at that size. Look once the redraw is done.
+    private func lookForLostSize() {
+        guard !programSizesOnSignal, !lostSizeCheckIsPending, process.running, window != nil else { return }
+        lostSizeCheckIsPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.lostSizeSettle) { [weak self] in
+            guard let self else { return }
+            self.lostSizeCheckIsPending = false
+            self.takeBackLostSize()
+        }
+    }
+
+    /// Take the size back when the session is drawn at another terminal's width and this Mac is the one in use. Only
+    /// once for each time the person touches this Mac, so two Macs used in turn settle on the one touched last.
+    private func takeBackLostSize() {
+        guard process.running, window != nil, !nudging, drawnAtAnotherWidth else { return }
+        let now = sizeOwnership.now(), idle = sizeOwnership.secondsSinceInput()
+        guard idle < SizeOwnership.recentUse, now - idle > lastTakenBack else { return }
+        lastTakenBack = now
+        nudgeSize()
+    }
+
+    /// Whether the rules drawn from the left edge, which Claude draws across the whole width, all stop short of the
+    /// right edge, or run on into the next row.
+    var drawnAtAnotherWidth: Bool {
+        let cols = terminal.cols
+        var widest = 0
+        var rowIsAllRule = false
+        for row in 0..<terminal.rows {
+            guard let line = terminal.getLine(row: row) else { rowIsAllRule = false; continue }
+            let count = min(cols, line.count)
+            func isRule(_ x: Int) -> Bool { terminal.getCharacter(for: line[x]) == "\u{2500}" }
+            guard count > 20, isRule(0) else { rowIsAllRule = false; continue }
+            if rowIsAllRule { return true }
+            guard (0..<10).allSatisfy(isRule) else { rowIsAllRule = false; continue }
+            guard let end = (0..<count).last(where: { ![" ", "\0"].contains(terminal.getCharacter(for: line[$0])) }), isRule(end)
+            else { rowIsAllRule = false; continue }
+            widest = max(widest, end + 1)
+            rowIsAllRule = end + 1 == cols && (0..<count).allSatisfy(isRule)
+        }
+        return widest > 0 && widest < cols - 1
+    }
+
+    /// A pane brought on screen may show a session another terminal sized while it was away.
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, process != nil { lookForLostSize() }
     }
 
     /// This Mac is in use again: send a size held back meanwhile, and with `force`, make the session take this
@@ -136,6 +218,7 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
         let size = getWindowSize()
         sentSize = (size.ws_col, size.ws_row)
         sizeIsHeld = false
+        programSizesOnSignal = ([executable] + args).contains { $0.contains("tmux") }
         process.startProcess(executable: executable, args: args, environment: environment,
                              execName: execName, currentDirectory: currentDirectory)
     }
@@ -150,6 +233,16 @@ open class AgentProcessTerminalView: TerminalView, @preconcurrency TerminalViewD
 
     open func dataReceived(slice: ArraySlice<UInt8>) {
         feed(byteArray: slice)
+        if Self.clearsScreen(slice) { lookForLostSize() }
+    }
+
+    /// Whether the output erases the screen (`ESC [ 2 J`), as a program does before it draws everything again.
+    static func clearsScreen(_ slice: ArraySlice<UInt8>) -> Bool {
+        slice.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return false }
+            let erase: [UInt8] = [0x1b, 0x5b, 0x32, 0x4a]
+            return memmem(base, bytes.count, erase, erase.count) != nil
+        }
     }
 
     open func getWindowSize() -> winsize {
