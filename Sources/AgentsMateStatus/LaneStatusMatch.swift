@@ -51,7 +51,9 @@ public enum LaneStatusMatch: Hashable, Sendable {
 
     public static func normalizedPath(_ path: String) -> String { normalize(path) }
 
-    static func normalize(_ path: String) -> String {
+    static func normalize(_ path: String) -> String { ResolvedPaths.shared.path(for: path, resolve: resolve) }
+
+    private static func resolve(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         var out = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
         while out.count > 1, out.hasSuffix("/") { out.removeLast() }
