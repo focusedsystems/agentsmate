@@ -55,6 +55,8 @@ final class ImagePasteFlowTests: XCTestCase {
         return h
     }
 
+    override func setUpWithError() throws { try requirePasteboardServer() }
+
     private let pathPattern = #"^'/Users/test/Library/Caches/agentsmate-paste/[0-9a-f-]{36}\.png' $"#
 
     // MARK: The laptop-to-desktop lane, first
@@ -70,7 +72,7 @@ final class ImagePasteFlowTests: XCTestCase {
         XCTAssertEqual(h.files(in: h.local).count, 1)
         XCTAssertEqual(h.files(in: h.remote).count, 1)
         XCTAssertEqual(Set(h.calls.map { $0.components(separatedBy: "\t")[0] }), ["other-mac"], "only the configured Mac was contacted")
-        let name = h.files(in: h.local)[0]
+        let name = try XCTUnwrap(h.files(in: h.local).first)
         XCTAssertEqual(h.files(in: h.remote), [name], "the same file name, so the same path")
     }
 
@@ -329,7 +331,7 @@ final class ImagePasteFlowTests: XCTestCase {
         await rig.settle()
         XCTAssertNotNil(rig.typed.range(of: pathPattern, options: .regularExpression))
         XCTAssertFalse(rig.typed.contains("Shot"))
-        let stored = try Data(contentsOf: h.remote.appendingPathComponent("Library/Caches/agentsmate-paste/" + h.files(in: h.remote)[0]))
+        let stored = try Data(contentsOf: h.remote.appendingPathComponent("Library/Caches/agentsmate-paste/" + XCTUnwrap(h.files(in: h.remote).first)))
         XCTAssertNil(stored.range(of: Data("SECRET-NAME".utf8)), "metadata is gone")
     }
 

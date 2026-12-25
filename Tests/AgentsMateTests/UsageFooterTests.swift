@@ -36,7 +36,7 @@ final class UsageFooterTests: XCTestCase {
     func testAnAgentWithNoReadingStaysAsUnknown() async throws {
         let model = AgentUsageModel(sources: [FixedSource(agent: "Claude", usage: nil)])
         model.refresh()
-        for _ in 0..<100 where model.usages.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        await model.reading?.value
         XCTAssertEqual(model.usages.map(\.agent), ["Claude"])
         XCTAssertEqual(model.usages.first?.isUnknown, true)
     }
@@ -59,7 +59,7 @@ final class UsageFooterTests: XCTestCase {
         for (name, sources) in cases {
             let model = AgentUsageModel(sources: sources)
             model.refresh()
-            for _ in 0..<100 where model.usages.count < sources.count { try await Task.sleep(nanoseconds: 20_000_000) }
+            await model.reading?.value
             for scheme in [ColorScheme.light, .dark] {
                 let view = AgentUsageFooter(model: model)
                     .frame(width: 260)

@@ -124,6 +124,8 @@ final class ReopenByKindTests: XCTestCase {
 
 @MainActor
 final class TerminalCopyPasteTests: XCTestCase {
+    override func setUpWithError() throws { try requirePasteboardServer() }
+
     func testCommandCCopiesTheSelectionWithoutTheMenus() {
         let view = AgentTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
         let board = NSPasteboard(name: NSPasteboard.Name("agentsmate-test-\(UUID().uuidString)"))

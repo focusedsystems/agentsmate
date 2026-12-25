@@ -6,6 +6,8 @@ import AppKit
 /// exact bytes, uploads and messages.
 @MainActor
 final class PasteMatrixTests: XCTestCase {
+    override func setUpWithError() throws { try requirePasteboardServer() }
+
     enum Content: CaseIterable { case empty, text, image, imageFile, otherFile }
     enum Entry: CaseIterable { case commandV, editPaste, ctrlV }
 

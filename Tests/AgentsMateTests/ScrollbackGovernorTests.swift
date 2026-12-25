@@ -151,7 +151,7 @@ final class ScrollbackGovernorTests: XCTestCase {
         XCTAssertGreaterThan(snapshot(p.governed).lines.count, 6000)
     }
 
-    func testSelectionSearchLinksAndScrollingAreUnchanged() {
+    func testSelectionSearchLinksAndScrollingAreUnchanged() throws {
         let p = pair(limit: 3000)
         let both = [p.plain, p.governed]
         feed(both, text(0..<900, width: 80, tag: "row") + "see \u{1B}]8;;https://example.com/a\u{07}the page\u{1B}]8;;\u{07} and https://example.org/path now\r\n"
@@ -159,6 +159,7 @@ final class ScrollbackGovernorTests: XCTestCase {
         p.plain.selectAll(); p.governed.selectAll()
         XCTAssertEqual(p.plain.getSelection(), p.governed.getSelection())
         XCTAssertGreaterThan(p.governed.getSelection()?.count ?? 0, 10_000)
+        try requirePasteboardServer()
         let boards = [NSPasteboard(name: NSPasteboard.Name("scrollback-test-\(UUID().uuidString)")),
                       NSPasteboard(name: NSPasteboard.Name("scrollback-test-\(UUID().uuidString)"))]
         p.plain.pasteboard = boards[0]; p.governed.pasteboard = boards[1]

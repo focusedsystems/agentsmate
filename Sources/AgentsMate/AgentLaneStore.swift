@@ -4378,7 +4378,7 @@ public final class AgentLaneStore: ObservableObject {
         codexRenamesGoing[id] = name
         let runKey = session.runKey
         let renamer = codexRenamer()
-        Task { [weak self] in
+        backgroundWork["codexRename.\(id)"] = Task { [weak self] in
             let outcome = await renamer(thread, name)
             guard let self else { return }
             self.codexRenamesGoing[id] = nil
@@ -4435,7 +4435,7 @@ public final class AgentLaneStore: ObservableObject {
         let busy: @Sendable () async -> Bool = { [weak self] in
             await MainActor.run { [LaneState.running, .permissionRequested].contains(self?.sessions[id]?.record?.state) }
         }
-        Task { [weak self] in
+        backgroundWork["codexPane.\(id)"] = Task { [weak self] in
             let outcome = await CodexPaneRename.deliver(name: want.name, session: want.session, panePID: want.panePID,
                                                         pastedBefore: want.tries > 0, busy: busy,
                                                         tmux: tmux, run: run, pause: pause)
@@ -6662,6 +6662,17 @@ public final class AgentLaneStore: ObservableObject {
     private var transcriptTimer: CadenceTimer?
     var transcripts = LaneTranscriptCache()
     private var readingTranscripts = false
+    /// The latest read or write of each kind that runs off the main actor.
+    private var backgroundWork: [String: Task<Void, Never>] = [:]
+    /// Waits for those running now and any they start. The reads run at background priority, which a busy Mac
+    /// may not schedule for seconds, so a caller that needs their outcome waits for them rather than for a time.
+    func finishBackgroundWork() async {
+        var finished: Set<Task<Void, Never>> = []
+        while let task = backgroundWork.values.first(where: { !finished.contains($0) }) {
+            await task.value
+            finished.insert(task)
+        }
+    }
 
     private func startTranscripts() {
         transcriptTimer = CadenceTimer(interval: TranscriptSchedule.interval(showing: isShowing)) { [weak self] in
@@ -6698,7 +6709,7 @@ public final class AgentLaneStore: ObservableObject {
         guard !wanted.isEmpty || !bound.isEmpty else { return }
         readingTranscripts = true
         let cache = transcripts
-        Task.detached(priority: .background) {
+        backgroundWork["transcripts"] = Task.detached(priority: .background) {
             var cache = cache
             let changed = cache.read(Set(wanted.values))
             var titles: [AgentLane.ID: String?] = [:]
@@ -6916,7 +6927,7 @@ public final class AgentLaneStore: ObservableObject {
         let reader = codexHolderReader
         let tmux = rows.values.first?.tmux ?? "tmux"
         let asked = rows.mapValues(\.ask)
-        Task { [weak self] in
+        backgroundWork["codexLook"] = Task { [weak self] in
             let snapshot = await reader(tmux)
             self?.finishCodexThreadBinding(asked: asked, snapshot: snapshot, now: now)
         }
