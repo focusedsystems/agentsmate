@@ -87,10 +87,11 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         for _ in 0..<times {
             store.refreshTranscripts()
             try? await Task.sleep(nanoseconds: 150_000_000)
+            await store.finishBackgroundWork()
         }
     }
 
-    /// Pumps until the row has this name, for up to ten seconds: a busy Mac may take longer than ``pump(_:times:)`` waits.
+    /// Pumps until the row has this name, a name the app may take only after more reads than ``pump(_:times:)`` does.
     private func pump(_ store: AgentLaneStore, untilNamed name: String) async {
         for _ in 0..<66 where store.sessions["a"]?.customTitle != name { await pump(store, times: 1) }
     }
@@ -180,10 +181,12 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let store = store()
         store.startCodexThreadBinding(now: t0)
         try? await Task.sleep(nanoseconds: 200_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(store.codexBindings["a"]?.thread, a1)
         box.snapshot = nil
         store.startCodexThreadBinding(now: t0.addingTimeInterval(10_000))
         try? await Task.sleep(nanoseconds: 200_000_000)
+        await store.finishBackgroundWork()
         XCTAssertNil(store.codexBindings["a"], "a match not confirmed for that long is not used")
     }
 
@@ -205,8 +208,7 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let store = store()
         store.sessions["a"]?.update(record: LaneStatus(agent: "codex", state: .waitingForInput, lane: "cx-one",
                                                        sessionID: a2, event: "agent-turn-complete"))
-        let deadline = Date().addingTimeInterval(5)
-        while store.sessions["a"]?.customTitle != "Name", Date() < deadline { await pump(store, times: 1) }
+        await pump(store, untilNamed: "Name")
         XCTAssertEqual(box.programs.count, 1)
         XCTAssertEqual(store.sessions["a"]?.customTitle, "Name")
     }
@@ -287,12 +289,15 @@ final class CodexTmuxMatchRulesTests: XCTestCase {
         let store = store()
         store.startCodexThreadBinding(now: t0)
         try? await Task.sleep(nanoseconds: 200_000_000)
+        await store.finishBackgroundWork()
         XCTAssertNotNil(store.codexBindings["a"])
         for seconds in [30.0, 100.0] { store.startCodexThreadBinding(now: t0.addingTimeInterval(seconds)) }
         try? await Task.sleep(nanoseconds: 100_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(box.programs.count, 1, "matched: not before two minutes")
         store.startCodexThreadBinding(now: t0.addingTimeInterval(121))
         try? await Task.sleep(nanoseconds: 100_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(box.programs.count, 2)
     }
 

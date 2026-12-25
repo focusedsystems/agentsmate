@@ -21,6 +21,8 @@ public final class AgentUsageModel: ObservableObject {
     }
 
     private var refreshing = false
+    /// The read started last, for a caller that needs its outcome.
+    private(set) var reading: Task<Void, Never>?
 
     /// Read every source once, skipped while the last read is still going.
     /// A window whose reset has passed is dropped whichever source gave it,
@@ -29,23 +31,25 @@ public final class AgentUsageModel: ObservableObject {
         guard !refreshing else { return }
         refreshing = true
         let sources = sources
-        // A source may run a helper and wait for it, so the reads go on a
-        // background queue rather than Swift's concurrency pool.
-        DispatchQueue.global(qos: .background).async {
-            let now = Date()
-            // A source that reads nothing still gets its agent's row, as
-            // unknown, so both meters show whichever agent the app runs.
-            let read = sources.compactMap { source -> AgentUsage? in
-                if let usage = source.read() { return usage.current(at: now) }
-                return source.unknownAgent.map {
-                    AgentUsage(agent: $0, windows: [], note: AgentUsage.unknownNote, readAt: now)
+        reading = Task { @MainActor [weak self] in
+            // A source may run a helper and wait for it, so the reads go on a
+            // background queue rather than Swift's concurrency pool.
+            let read: [AgentUsage] = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .background).async {
+                    let now = Date()
+                    // A source that reads nothing still gets its agent's row, as
+                    // unknown, so both meters show whichever agent the app runs.
+                    continuation.resume(returning: sources.compactMap { source -> AgentUsage? in
+                        if let usage = source.read() { return usage.current(at: now) }
+                        return source.unknownAgent.map {
+                            AgentUsage(agent: $0, windows: [], note: AgentUsage.unknownNote, readAt: now)
+                        }
+                    })
                 }
             }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.refreshing = false
-                if self.usages != read { self.usages = read }
-            }
+            guard let self else { return }
+            self.refreshing = false
+            if self.usages != read { self.usages = read }
         }
     }
 }

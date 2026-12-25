@@ -34,6 +34,8 @@ private final class GuardRig {
 
 @MainActor
 final class PasteGuardTests: XCTestCase {
+    override func setUpWithError() throws { try requirePasteboardServer() }
+
     func testTextWithNothingAheadPastesAtOnceExactlyAsBefore() {
         let rig = GuardRig()
         rig.text("hello\nworld")

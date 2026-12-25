@@ -118,6 +118,7 @@ final class CodexTmuxNameTests: XCTestCase {
         for _ in 0..<times {
             store.refreshTranscripts()
             try? await Task.sleep(nanoseconds: 150_000_000)
+            await store.finishBackgroundWork()
         }
     }
 

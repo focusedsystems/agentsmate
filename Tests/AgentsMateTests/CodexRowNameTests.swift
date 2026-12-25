@@ -81,13 +81,13 @@ final class CodexRowNameTests: XCTestCase {
             store.statusFeed?.reload()
             store.refreshTranscripts()
             try? await Task.sleep(nanoseconds: 150_000_000)
+            await store.finishBackgroundWork()
         }
     }
 
-    /// Pumps until `done` holds or five seconds pass: a look runs off the main actor and a title needs two reads.
+    /// Pumps until `done` holds, a title needing two reads. Each pump waits for its work, so the bound is a count.
     private func pump(_ store: AgentLaneStore, until done: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(5)
-        while !done(), Date() < deadline { await pump(store, times: 1) }
+        for _ in 0..<33 where !done() { await pump(store, times: 1) }
     }
 
     private func codexRecord(lane: String, thread: String, message: String = "done") -> LaneStatus {
@@ -158,15 +158,18 @@ final class CodexRowNameTests: XCTestCase {
         let t0 = Date()
         store.startCodexThreadBinding(now: t0)
         try? await Task.sleep(nanoseconds: 200_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(store.codexBindings["a"]?.thread, own)
         box.snapshot = pane(other, session: "cx-pulse")
         store.startCodexThreadBinding(now: t0.addingTimeInterval(10))
         try? await Task.sleep(nanoseconds: 100_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(box.programs.count, 1, "matched rows wait two minutes")
         // The pane's Codex started a new chat (/new) and finished a turn in it.
         store.codexRecordThreads["a"] = (other, t0.addingTimeInterval(11))
         store.startCodexThreadBinding(now: t0.addingTimeInterval(12))
         try? await Task.sleep(nanoseconds: 200_000_000)
+        await store.finishBackgroundWork()
         XCTAssertEqual(box.programs.count, 2, "a record about another thread is looked at within seconds")
         XCTAssertEqual(store.codexBindings["a"]?.thread, other)
     }
