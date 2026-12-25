@@ -12,6 +12,9 @@ final class OneAttachPerMacTests: XCTestCase {
         private var running: [String: String] = [:]
         private var exports: [String: DisplayedExport] = [:]
         private var shown: [(OpenElsewhere, LaneRequest)] = []
+        private var exportReads = 0
+        /// How many times an app's list was read.
+        var reads: Int { lock.withLock { exportReads } }
 
         func launch(_ bundleID: String, name: String, priority: Int, rows: [DisplayedExport.Row], running isRunning: Bool = true) {
             lock.withLock {
@@ -28,7 +31,7 @@ final class OneAttachPerMacTests: XCTestCase {
         func peers(own: String) -> AttachPeers {
             AttachPeers(ownBundleID: own,
                         runningApps: { [self] in lock.withLock { running } },
-                        export: { [self] id in lock.withLock { exports[id] } },
+                        export: { [self] id in lock.withLock { exportReads += 1; return exports[id] } },
                         show: { [self] target, request in lock.withLock { shown.append((target, request)) } })
         }
     }
@@ -123,6 +126,23 @@ final class OneAttachPerMacTests: XCTestCase {
         XCTAssertTrue(session.isActive, "it still reads as running")
         XCTAssertFalse(session.showsOrphanMark)
         XCTAssertTrue(store.launchReattachPending.isEmpty)
+    }
+
+    // MARK: Reading the other apps
+
+    func testOnePassReadsEachOtherAppOnceHoweverManyRowsThereAre() throws {
+        let mac = Mac()
+        let names = ["cx-alpha", "cx-beta", "cx-gamma", "cx-delta"]
+        let file = try saved(names.map { .init(directory: "/w/\($0)", backendID: "cx", sessionName: $0, id: $0) })
+        let store = try launched(file, mac: mac)
+        running(store, names)
+        store.reattachOpenLanes()
+        mac.launch("com.example.area", name: "Area", priority: 10, rows: [row("cx-alpha")])
+        mac.launch("com.example.other", name: "Other", priority: 5, rows: [])
+
+        let before = mac.reads
+        store.refreshAttachDeferrals()
+        XCTAssertEqual(mac.reads - before, 2, "two other apps run, so two lists are read, not one for each row")
     }
 
     // MARK: Yielding to a higher-priority app that holds the session

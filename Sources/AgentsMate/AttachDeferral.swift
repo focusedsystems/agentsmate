@@ -195,7 +195,8 @@ extension AgentLaneStore {
 
     /// The app that holds this row's session on this Mac, read now: nil when this app is the one to attach it.
     /// Only a row whose session is running is ever deferred, and one already attached here keeps its terminal.
-    func attachDeferral(for session: AgentLaneSession) -> OpenElsewhere? {
+    /// `listed` is the peers as one pass read them; nil reads them now.
+    func attachDeferral(for session: AgentLaneSession, among listed: [AttachPeers.Peer]? = nil) -> OpenElsewhere? {
         // A row that yielded has an ended terminal, so it is not alive here; it is still held while it shows the
         // peer's mark, or while its host lists the session running. Otherwise the pass after a yield clears the
         // mark it just set and asks launch to attach the session again.
@@ -203,7 +204,7 @@ extension AgentLaneStore {
               session.isAlive || session.isAttachPending || detachedIDs.contains(session.id)
                 || session.openElsewhere != nil || session.hostListsRunning else { return nil }
         return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
-                                    ownPriority: configuration.attachPriority, peers: peers.peers(),
+                                    ownPriority: configuration.attachPriority, peers: listed ?? peers.peers(),
                                     sameHost: { Self.sameHost($0, $1) },
                                     unattachedHolds: { [self] peer, _ in
             let key = "\(peer.bundleID)|\(session.id)"
@@ -214,13 +215,15 @@ extension AgentLaneStore {
     }
 
     /// Look at every unattached row again. A row another app now holds is marked; one that was held and is free
-    /// is let attach, as at launch.
+    /// is let attach, as at launch. The other apps' lists are read once for the pass, not once for each row:
+    /// reading them decodes a file per running app.
     func refreshAttachDeferrals() {
-        guard configuration.attachPeers != nil else { return }
-        yieldToHigherPeers()
+        guard let peers = configuration.attachPeers else { return }
+        let listed = peers.peers()
+        yieldToHigherPeers(among: listed)
         var freed = false
         for session in sessions.values {
-            let now = Self.attachesWhenFollowing(session.backend) ? attachDeferral(for: session) : nil
+            let now = Self.attachesWhenFollowing(session.backend) ? attachDeferral(for: session, among: listed) : nil
             let was = session.openElsewhere
             guard now != was else { continue }
             session.update(openElsewhere: now)
@@ -238,10 +241,10 @@ extension AgentLaneStore {
     static let yieldDebounce: TimeInterval = 4
 
     /// The winning peer that shows this row's session attached on this Mac, read now. An unattached listing never counts.
-    func attachedWinner(for session: AgentLaneSession) -> OpenElsewhere? {
+    func attachedWinner(for session: AgentLaneSession, among listed: [AttachPeers.Peer]? = nil) -> OpenElsewhere? {
         guard let peers = configuration.attachPeers else { return nil }
         return AttachDeferral.owner(of: attachIdentity(of: session), ownBundleID: peers.ownBundleID,
-                                    ownPriority: configuration.attachPriority, peers: peers.peers(),
+                                    ownPriority: configuration.attachPriority, peers: listed ?? peers.peers(),
                                     sameHost: { Self.sameHost($0, $1) })
     }
 
@@ -249,12 +252,12 @@ extension AgentLaneStore {
     /// terminal: the attach client, never the session, as Close does without ending. The row then shows it is open
     /// elsewhere. Never at the cost of none: only a peer whose row is attached counts, and only after the debounce.
     /// If two terminals remain (the peer's row stops showing attached), nothing is detached.
-    func yieldToHigherPeers() {
+    func yieldToHigherPeers(among listed: [AttachPeers.Peer]? = nil) {
         var yielding: [(AgentLane.ID, OpenElsewhere)] = []
         let now = attachClock()
         for session in sessions.values {
             guard session.isAttached, Self.attachesWhenFollowing(session.backend),
-                  let winner = attachedWinner(for: session) else { yieldingSince[session.id] = nil; continue }
+                  let winner = attachedWinner(for: session, among: listed) else { yieldingSince[session.id] = nil; continue }
             let since = yieldingSince[session.id] ?? now
             yieldingSince[session.id] = since
             if now.timeIntervalSince(since) >= Self.yieldDebounce { yielding.append((session.id, winner)) }
