@@ -1,6 +1,14 @@
 # Builds the package and runs its tests on every push to main and every pull
 # request. Apps pin AgentsMate to a commit on main, and their sync workflows
 # move the pin only after this repository's main has passed here.
+#
+# Three jobs run side by side so the wait is the longest of them, not their sum:
+# the release build, and the test suite in two halves. Every test still runs
+# exactly once and in one process per half: the halves are cut by one pattern,
+# which the first half skips and the second half selects, so no test can fall
+# between them. Each job keeps its build folder in a cache keyed on the
+# toolchain and the resolved dependencies; a pull request from a fork can read
+# main's cache but cannot write to it.
 
 name: ci
 
@@ -17,21 +25,79 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The classes of the main test bundle that the second half runs. The first half skips exactly these, and runs every other
+  # bundle too. The real tmux tests and the facts test (AttachOnlyTmuxTests, TmuxHubProbeTests, RunnerFactsTests) must stay
+  # out of this pattern: the checker needs them in one process, in the first half.
+  SECOND_HALF: '^AgentsMateTests\.[CS]'
+
 jobs:
-  build:
-    name: Build and test
+  release:
+    name: Release build
     runs-on: xcode-27
-    env:
-      # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
-      AGENTSMATE_REQUIRE_TMUX: "1"
-      # TMUX_VERSION is set by the tmux step below, once the installed version is checked against the app's list.
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Select newest Xcode 27
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+
+      - name: Name the toolchain and the system for the cache key
+        id: toolchain
+        run: echo "id=$( { sw_vers -productVersion; uname -m; swift --version 2>&1; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Bring back the build folder of an earlier run
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .build
+          key: build-release-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            build-release-${{ steps.toolchain.outputs.id }}-
+
+      - name: Build
+        run: |
+          swift build -c release
+          swift build -c release --product agentsmate-status
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: xcode-27
+    strategy:
+      # One half failing must not hide what the other half found.
+      fail-fast: false
+      matrix:
+        include:
+          - half: first
+            name: Build and test
+            checks: true
+          - half: second
+            name: Build and test, second half
+            checks: false
+    env:
+      # A runner without tmux fails the attach tests instead of skipping them (see AttachOnlyTmuxTests).
+      AGENTSMATE_REQUIRE_TMUX: "1"
+      # TMUX_VERSION is set by the tmux step below, once the installed version is checked against the app's list.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Select newest Xcode 27
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+
+      - name: Name the toolchain and the system for the cache key
+        id: toolchain
+        run: echo "id=$( { sw_vers -productVersion; uname -m; swift --version 2>&1; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Bring back the build folder of an earlier run
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .build
+          key: build-debug-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            build-debug-${{ steps.toolchain.outputs.id }}-
 
       - name: Check the checker for the tmux tests
         env:
@@ -74,11 +140,6 @@ jobs:
           # The tests check that the tmux they run is exactly this version (RunnerFactsTests).
           echo "TMUX_VERSION=$installed" >> "$GITHUB_ENV"
 
-      - name: Build
-        run: |
-          swift build -c release
-          swift build -c release --product agentsmate-status
-
       - name: Start a results folder that did not exist before this run
         run: |
           set -euo pipefail
@@ -100,13 +161,18 @@ jobs:
         run: |
           # No pipe may hide swift test's own exit status: it is kept in a file the checker reads.
           set +e
-          swift test 2>&1 | tee "$RESULTS/swift-test.log"
+          if [ "${{ matrix.half }}" = "first" ]; then
+            swift test --skip "$SECOND_HALF" 2>&1 | tee "$RESULTS/swift-test.log"
+          else
+            swift test --filter "$SECOND_HALF" 2>&1 | tee "$RESULTS/swift-test.log"
+          fi
           status="${PIPESTATUS[0]}"
           echo "$status" > "$RESULTS/swift-test.exit"
           exit "$status"
 
       - name: Run the hub probe tests on their own
         id: probe
+        if: ${{ matrix.checks }}
         env:
           TERM: xterm-256color
         run: |
@@ -117,13 +183,13 @@ jobs:
           exit "$status"
 
       - name: Show the facts the test run recorded about itself
-        if: ${{ always() }}
+        if: ${{ always() && matrix.checks }}
         run: |
           grep -a 'FACTS runner:' "$RESULTS/swift-test.log" || echo "the facts test printed no FACTS line"
           exit 0
 
       - name: Check that the real tmux tests ran, by name, and passed
-        if: ${{ always() }}
+        if: ${{ always() && matrix.checks }}
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -131,7 +197,7 @@ jobs:
             --required .github/scripts/required-tmux-tests.txt --exit-file "$RESULTS/swift-test.exit" --bundles 3 --after "$RESULTS/started"
 
       - name: Check the hub probe tests of the separate run
-        if: ${{ always() }}
+        if: ${{ always() && matrix.checks }}
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -156,9 +222,9 @@ jobs:
 
       - name: Upload the crash reports and test logs
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: crash-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: crash-reports-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.RESULTS }}/crash-reports
             ${{ env.RESULTS }}/*.log
