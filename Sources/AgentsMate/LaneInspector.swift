@@ -29,6 +29,19 @@ public struct LaneInspectorContext: Equatable, Sendable {
     /// When the agent last ended a turn or stopped to ask. Changes only then,
     /// so an inspector can read again when the agent has finished writing.
     public var turnEndedAt: Date?
+    /// Where the session has been working, read from its conversation here.
+    /// Nil for a lane on another Mac, whose conversation is read there.
+    public var workTrail: SessionWorkTrail? = nil
+    /// How to find the session's conversation on its own Mac: the file its
+    /// hooks named, a Codex thread, or a Claude session id.
+    public var conversation: LaneConversation? = nil
+}
+
+/// Where a session's conversation file is, as its own Mac would find it.
+public enum LaneConversation: Equatable, Hashable, Sendable {
+    case path(String)
+    case codexThread(String)
+    case claudeSession(String)
 }
 
 /// The slot beside the terminal: it follows the lane in front and builds the
@@ -106,9 +119,17 @@ extension AgentLaneStore {
         if case .remote(let name) = host { platform = registry?.hosts.first { $0.name == name }?.platform }
         let reported = session.record?.directory.flatMap { $0.isEmpty ? nil : $0 }
         let folder = reported ?? (session.isStarted ? session.currentDirectory : session.lane.path)
+        var conversation: LaneConversation?
+        switch LaneTranscriptCache.Source(session.record) {
+        case .path(let path): conversation = .path(path)
+        case .codexThread(let thread): conversation = .codexThread(thread)
+        case .claudeSession(let id, _): conversation = .claudeSession(id)
+        case nil: conversation = nil
+        }
         return LaneInspectorContext(
             laneID: session.id, title: session.title, folder: folder.isEmpty ? nil : folder, host: host,
-            hostPlatform: platform, branch: session.rowMetadata.branch, pullRequest: session.rowMetadata.pullRequest, turnEndedAt: turnEndedAt)
+            hostPlatform: platform, branch: session.rowMetadata.branch, pullRequest: session.rowMetadata.pullRequest, turnEndedAt: turnEndedAt,
+            workTrail: host == .thisMac ? session.workTrail : nil, conversation: conversation)
     }
 }
 
