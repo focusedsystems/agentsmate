@@ -66,11 +66,31 @@ struct ExampleRepository {
     }
 }
 
+/// On the main actor so the fixture's git calls, which block, stay off Swift's own threads.
+@MainActor
 final class SessionWorkFolderTests: XCTestCase {
     private var repo: ExampleRepository!
 
-    override func setUpWithError() throws { repo = try ExampleRepository() }
-    override func tearDown() { repo.remove() }
+    override func setUp() async throws { repo = try ExampleRepository() }
+    override func tearDown() async throws { repo.remove() }
+
+    /// A probe waiting on a slow program must leave Swift's threads free for other work.
+    func testWaitingForGitDoesNotHoldSwiftsThreads() async throws {
+        let slow = repo.path + "/slow-git"
+        try repo.write("slow-git", "#!/bin/sh\nsleep 4\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow)
+        let probe = LocalWorkTreeProbe(gitPath: slow)
+        let path = repo.path
+        let reads = (0 ..< ProcessInfo.processInfo.activeProcessorCount * 2).map { _ in
+            Task.detached(priority: .utility) { _ = await probe.git(path, []) }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let asked = ContinuousClock.now
+        await Task.detached(priority: .utility) {}.value
+        let waited = ContinuousClock.now - asked
+        for read in reads { await read.value }
+        XCTAssertLessThan(waited, .seconds(2))
+    }
 
     func testASessionWorkingInAWorktreeIsShownThere() async throws {
         let folder = await SessionWorkFolder.resolve(repo.trail(commit: nil), launch: repo.path, probe: LocalWorkTreeProbe())

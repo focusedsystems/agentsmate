@@ -112,12 +112,21 @@ protocol WorkTreeProbe: Sendable {
 private let safeGit = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=",
                        "-c", "core.pager=cat", "-c", "log.showSignature=false"]
 
+/// Runs work that blocks its thread, such as `BoundedCommand`, on GCD. Swift's
+/// own threads are one per core and are not added to when one blocks, so
+/// waiting for a program on them can stall every task in the app.
+private func offSwiftThreads<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async { continuation.resume(returning: work()) }
+    }
+}
+
 struct LocalWorkTreeProbe: WorkTreeProbe {
     var gitPath = "/usr/bin/git"
 
     func places(_ paths: [String]) async -> [String: WorkPlace] {
         let gitPath = gitPath
-        return await Task.detached(priority: .utility) {
+        return await offSwiftThreads {
             var tops: [String: String?] = [:]
             var found: [String: WorkPlace] = [:]
             let fm = FileManager.default
@@ -138,12 +147,12 @@ struct LocalWorkTreeProbe: WorkTreeProbe {
                 found[path] = WorkPlace(exists: exists, ancestor: ancestor, top: tops[folder] ?? nil)
             }
             return found
-        }.value
+        }
     }
 
     func git(_ repo: String, _ arguments: [String]) async -> String? {
         let gitPath = gitPath
-        return await Task.detached(priority: .utility) { Self.run(gitPath, repo, arguments) }.value
+        return await offSwiftThreads { Self.run(gitPath, repo, arguments) }
     }
 
     static func run(_ git: String, _ repo: String, _ arguments: [String]) -> String? {
@@ -199,10 +208,10 @@ struct RemoteWorkTreeProbe: WorkTreeProbe {
     func run(_ script: String, _ arguments: [String], limit: Int = 8 << 20) async -> Data? {
         let command = (["/bin/sh", "-c", script, "agentsmate"] + arguments).map(RemoteShell.quote).joined(separator: " ")
         guard let ssh = RemoteChangesScript.sshArguments(for: checkout, remoteCommand: command) else { return nil }
-        return await Task.detached(priority: .utility) {
+        return await offSwiftThreads {
             guard let out = BoundedCommand.run("/usr/bin/ssh", ssh, timeout: 20, limit: limit), out.status == 0, !out.timedOut else { return nil }
             return out.stdout
-        }.value
+        }
     }
 
     func places(_ paths: [String]) async -> [String: WorkPlace] {
