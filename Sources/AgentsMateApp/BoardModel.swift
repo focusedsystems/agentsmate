@@ -14,6 +14,18 @@ final class BoardModel: ObservableObject {
     @Published private(set) var cards: [AgentBoard.Card] = []
     @Published private(set) var hostStates: [String: HostState] = [:]
     @Published var stopMessage: String?
+    /// The messages to many sessions still in force, newest first, with where each session stands.
+    @Published private(set) var notices: [NoticeBoard] = []
+    /// Whether the Message All sheet is open.
+    @Published var composingNotice = false
+    /// Messages, or parts of them, a Mac did not take, by that Mac's name.
+    @Published var unsent: [String: [SessionNotice]] = [:]
+
+    /// Copies this board just wrote, shown over what a Mac last said until its next answers carry them: a second
+    /// decision made before then would otherwise start from the old copy and undo the first.
+    private var written: [String: (notice: SessionNotice, at: Date)] = [:]
+    /// The last write to each Mac, so writes to one land in the order they were made.
+    private var writes: [String: Task<Void, Never>] = [:]
 
     let localHost: String
     let remoteHosts: [String]
@@ -90,6 +102,42 @@ final class BoardModel: ObservableObject {
         }
         let next = withTailRecaps(AgentBoard.cards(from: Array(snapshots.values), localHost: localHost))
         if next != cards { cards = next }
+        updateNotices()
+    }
+
+    private func updateNotices() {
+        let now = Date()
+        written = written.filter { now.timeIntervalSince($0.value.at) < 45 }
+        let current = snapshots.values.map { snapshot in
+            var snapshot = snapshot
+            for (key, copy) in written where key == snapshot.host + "\u{1}" + copy.notice.id {
+                snapshot.notices.removeAll { $0.id == copy.notice.id }
+                snapshot.notices.append(copy.notice)
+            }
+            return snapshot
+        }
+        let boards = NoticeBoard.boards(from: current, cards: cards)
+        if boards != notices { notices = boards }
+    }
+
+    /// Write a notice on the Mac its sessions run on. One that does not take it is listed, to try again.
+    func put(_ notice: SessionNotice, on host: String) {
+        let mark = "sent-" + UUID().uuidString
+        guard let script = NoticeDirectory.writeScript(notice, mark: mark) else { return }
+        let key = host + "\u{1}" + notice.id, remote = isLocal(host) ? nil : host, before = writes[host]
+        written[key] = (notice, Date())
+        updateNotices()
+        writes[host] = Task {
+            await before?.value
+            let output = await Task.detached { Self.run(script: script, host: remote) }.value
+            if output?.contains(mark) != true {
+                if written[key]?.notice == notice { written[key] = nil }
+                unsent[host, default: []].removeAll { $0.id == notice.id }
+                unsent[host, default: []].append(notice)
+                updateNotices()
+            }
+            refresh(remote: true)
+        }
     }
 
     /// For a session on this Mac, the end of its transcript, read without

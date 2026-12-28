@@ -96,6 +96,9 @@ public enum AgentBoard {
         /// When each conversation's transcript was last written, by
         /// conversation id; nil when this read did not look.
         public var transcripts: [String: TranscriptTime]?
+        /// Messages the person sent to many sessions, and what the Mac's sessions did with them.
+        public var notices: [SessionNotice] = []
+        public var receipts: [NoticeReceipt] = []
 
         public init(host: String, exports: [DisplayedExport] = [], summaries: [String: Summary] = [:],
                     claudeSessions: [LaneStatus] = [], runningApps: Set<String>? = nil,
@@ -216,6 +219,8 @@ public enum AgentBoard {
         var apps: String { mark("apps") }
         var lanes: String { mark("lanes") }
         var times: String { mark("times") }
+        var notices: String { mark("notices") }
+        var receipts: String { mark("receipts") }
         var end: String { mark("end") }
     }
 
@@ -242,6 +247,8 @@ public enum AgentBoard {
             each(marks.summariesPrefix, "\"$HOME\"/Library/Caches/*/agent-summaries.json"),
             "echo " + q(marks.agents) + "; cat \"$d/claude-agents.json\" 2>/dev/null; echo",
             each(marks.lanes, "\"$d\"/lanes/*.json"),
+            each(marks.notices, "\"$d\"/notices/*.json"),
+            each(marks.receipts, "\"$d\"/notices/*/*.json"),
             "echo " + q(marks.apps),
         ]
         if listsActivity {
@@ -285,6 +292,10 @@ public enum AgentBoard {
                 snapshot.claudeSessions = ClaudeAgentsList.parse(data, includeInteractive: false, now: now)
             case "lanes":
                 if let record = LaneStatusDirectory.decode(data) { snapshot.laneRecords.append(record) }
+            case "notices":
+                if let notice = NoticeDirectory.decodeNotice(data) { snapshot.notices.append(notice) }
+            case "receipts":
+                if let receipt = NoticeDirectory.decodeReceipt(data) { snapshot.receipts.append(receipt) }
             case "times":
                 sawTimes = true
                 for line in body {
@@ -309,6 +320,8 @@ public enum AgentBoard {
             case marks.apps: "apps"
             case marks.lanes: "lanes"
             case marks.times: "times"
+            case marks.notices: "notices"
+            case marks.receipts: "receipts"
             case marks.end: "end"
             default: nil
             }

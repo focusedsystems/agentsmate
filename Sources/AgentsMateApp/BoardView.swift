@@ -24,6 +24,10 @@ struct BoardView: View {
         VStack(spacing: 0) {
             AskBar(ask: ask, model: model)
             Divider()
+            if !model.notices.isEmpty || !model.unsent.isEmpty {
+                NoticePanel(model: model)
+                Divider()
+            }
             header(cards)
             Divider()
             HStack(alignment: .top, spacing: 12) {
@@ -49,6 +53,7 @@ struct BoardView: View {
         } message: { card in
             Text("Ends the session on \(card.host). Its conversation is kept and can be resumed.")
         }
+        .sheet(isPresented: $model.composingNotice) { MessageAllSheet(model: model) }
         .alert("Stop failed", isPresented: Binding(get: { model.stopMessage != nil }, set: { if !$0 { model.stopMessage = nil } })) {
             Button("OK") {}
         } message: {
@@ -63,6 +68,9 @@ struct BoardView: View {
             total(cards.filter { $0.column == .working }.count, "working", "bolt.fill", .blue)
             total(cards.filter { $0.column == .idleOrDone }.count, "idle or done", "moon.fill", .secondary)
             Spacer()
+            Button("Message All…", systemImage: "megaphone") { model.composingNotice = true }
+                .help("Send one message to every running Claude and Codex session (⇧⌘M)")
+            Divider().frame(height: 18)
             ForEach(["claude", "codex"], id: \.self) { agent in
                 FilterChip(title: agent.capitalized, count: model.cards.filter { $0.agent == agent }.count,
                            isOn: agentFilter == agent) {
