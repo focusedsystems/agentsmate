@@ -10,14 +10,15 @@ struct ChildRepository: Identifiable, Equatable, Sendable {
     var path: String
     var branch: String?
     var headShort: String?
-    /// Files that differ from the last commit, new ones included.
-    var changedFiles = 0
+    /// Files that differ from the last commit, new ones included. Nil when the repository sets a filter program that
+    /// cannot be turned off, so its files were not compared.
+    var changedFiles: Int? = 0
     /// Commits the branch has that its base lacks, and the reverse.
     var ahead = 0
     var behind = 0
 
     var id: String { path }
-    var isQuiet: Bool { changedFiles == 0 && ahead == 0 }
+    var isQuiet: Bool { (changedFiles ?? 0) == 0 && ahead == 0 }
 
     /// The path below `folder`, which tells two repositories of one name apart.
     func name(under folder: String) -> String {
@@ -42,15 +43,41 @@ enum ChildRepositories {
     /// The arguments are the folder, the depth and the limit. The home folder and anything above it are never
     /// searched, since that would look into every app's data. Links and hidden folders are passed over, and a
     /// repository is not searched for more. The base is the default branch's remote copy.
+    ///
+    /// Nobody chose these repositories one by one, so nothing their config names may run: each is read in a shell of
+    /// its own with every filter driver turned off, as DevMate's reads do, and the preamble allows no transport, so a
+    /// partial clone never fetches what it lacks.
     static let script = RemoteWorkTreeProbe.preamble + """
 
     root=$1 deepest=$2 left=$3 seen=0
     case "$HOME/" in "${root%/}/"*) exit 0;; esac
-    g() { git -C "$1" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= -c log.showSignature=false "${@:2}" 2>/dev/null; }
+    unset GIT_CONFIG_COUNT
+    nl='
+    '
+    g() {
+      r=$1; shift
+      git -C "$r" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= -c log.showSignature=false \\
+        -c protocol.allow=never -c core.sshCommand=/usr/bin/false -c credential.helper= "$@" 2>/dev/null
+    }
+    guard() {
+      drivers=$(g "$1" config --includes --name-only --get-regexp '^filter\\..*\\.(clean|smudge|process|required)$' | sed 's/\\.[^.]*$//' | sort -u)
+      set -f; i=0; oldifs=$IFS; IFS=$nl
+      for v in $drivers; do
+        case $v in *[!A-Za-z0-9._-]*) return 1;; esac
+        for s in clean smudge process required; do
+          e=; [ "$s" = required ] && e=false
+          eval "GIT_CONFIG_KEY_$i=\\"\\$v.\\$s\\"; GIT_CONFIG_VALUE_$i=\\"\\$e\\"; export GIT_CONFIG_KEY_$i GIT_CONFIG_VALUE_$i"
+          i=$((i + 1))
+        done
+      done
+      IFS=$oldifs
+      if [ "$i" -gt 0 ]; then GIT_CONFIG_COUNT=$i; export GIT_CONFIG_COUNT; fi
+    }
     one() {
       b=$(g "$1" symbolic-ref --quiet --short HEAD)
       h=$(g "$1" rev-parse --short HEAD)
-      n=$(g "$1" status --porcelain --ignore-submodules=dirty --untracked-files=normal | wc -l)
+      n=-
+      if guard "$1"; then n=$(g "$1" status --porcelain --ignore-submodules=dirty --untracked-files=normal | wc -l); fi
       c=$(g "$1" rev-list --left-right --count HEAD...refs/remotes/origin/HEAD) || c='0 0'
       printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "$1" "$b" "$h" "$n" "$c"
     }
@@ -61,7 +88,7 @@ enum ChildRepositories {
         seen=$((seen + 1))
         [ -d "$d" ] && [ ! -L "$d" ] || continue
         case "${d##*/}" in node_modules|Pods|DerivedData|Library) continue;; esac
-        if [ -e "$d/.git" ]; then left=$((left - 1)); one "$d"
+        if [ -e "$d/.git" ]; then left=$((left - 1)); (one "$d")
         elif [ "$2" -lt "$deepest" ]; then walk "$d" $(($2 + 1)); fi
       done
     }
@@ -75,7 +102,7 @@ enum ChildRepositories {
             let counts = fields[i + 4].split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
             return ChildRepository(path: fields[i], branch: fields[i + 1].isEmpty ? nil : fields[i + 1],
                                    headShort: fields[i + 2].isEmpty ? nil : fields[i + 2],
-                                   changedFiles: Int(fields[i + 3].trimmingCharacters(in: .whitespaces)) ?? 0,
+                                   changedFiles: Int(fields[i + 3].trimmingCharacters(in: .whitespaces)),
                                    ahead: counts.count == 2 ? counts[0] : 0, behind: counts.count == 2 ? counts[1] : 0)
         }
     }
@@ -182,10 +209,12 @@ struct ChildRepositoryRow: View {
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 2) {
-                if repository.changedFiles > 0 {
-                    Text(repository.changedFiles == 1 ? "1 file" : "\(repository.changedFiles) files").monospacedDigit()
-                } else {
-                    Text("Clean").foregroundStyle(.secondary)
+                switch repository.changedFiles {
+                case nil:
+                    Text("Not Read").foregroundStyle(.secondary)
+                        .help("This repository sets a filter program that cannot be turned off safely, so its files were not compared.")
+                case 0?: Text("Clean").foregroundStyle(.secondary)
+                case let count?: Text(count == 1 ? "1 file" : "\(count) files").monospacedDigit()
                 }
                 if repository.ahead > 0 || repository.behind > 0 {
                     Text(distance).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)

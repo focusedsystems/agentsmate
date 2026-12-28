@@ -23,13 +23,13 @@ final class ChildRepositoriesTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
 
-    private func git(_ repo: String, _ arguments: String...) throws {
+    private func git(_ repo: String, _ arguments: String..., mayFail: Bool = false) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", root.appendingPathComponent(repo).path] + arguments
         try process.run()
         process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
+        if !mayFail { XCTAssertEqual(process.terminationStatus, 0) }
     }
 
     func testFindsEveryRepositoryUnderAPlainFolder() async throws {
@@ -53,6 +53,63 @@ final class ChildRepositoriesTests: XCTestCase {
             let read = await LocalWorkTreeProbe().repositories(under: folder)
             XCTAssertEqual(read, [], folder)
         }
+    }
+
+    /// A program that leaves a file behind when it runs, for a repository's config to name.
+    private func trap(_ name: String, passesThrough: Bool = true) throws -> (program: String, ran: () -> Bool, clear: () -> Void) {
+        let mark = root.appendingPathComponent("\(name)-ran").path, program = root.appendingPathComponent("\(name).sh")
+        try Data("#!/bin/sh\ntouch '\(mark)'\n\(passesThrough ? "cat" : "exit 1")\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        return (program.path, { FileManager.default.fileExists(atPath: mark) }, { try? FileManager.default.removeItem(atPath: mark) })
+    }
+
+    private func read(_ name: String) async throws -> ChildRepository {
+        let all = await LocalWorkTreeProbe().repositories(under: root.path)
+        return try XCTUnwrap(all?.first { $0.name(under: root.path) == name })
+    }
+
+    func testAFilterProgramNeverRuns() async throws {
+        let alpha = root.appendingPathComponent("alpha"), trap = try trap("filter")
+        try Data("* filter=evil\n".utf8).write(to: alpha.appendingPathComponent(".gitattributes"))
+        try Data("one".utf8).write(to: alpha.appendingPathComponent("a.txt"))
+        try git("alpha", "add", ".")
+        try git("alpha", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "Add")
+        try git("alpha", "config", "filter.evil.clean", trap.program)
+        func touch() throws { try Data("two".utf8).write(to: alpha.appendingPathComponent("a.txt")) }
+        try touch()
+        try git("alpha", "status", "--porcelain")
+        XCTAssertTrue(trap.ran(), "plain git runs it, so the check means something")
+        trap.clear()
+        try touch()
+        let found = try await read("alpha")
+        XCTAssertFalse(trap.ran())
+        XCTAssertEqual(found.changedFiles, 1)
+        let other = try await read("group/beta")
+        XCTAssertEqual(other.changedFiles, 1, "one repository's settings do not reach the next")
+
+        try git("alpha", "config", "filter.od d$(x).clean", trap.program)
+        try touch()
+        let refused = try await read("alpha")
+        XCTAssertNil(refused.changedFiles, "a name that cannot be turned off is not read")
+        XCTAssertFalse(trap.ran())
+    }
+
+    func testAPartialCloneNeverFetches() async throws {
+        let trap = try trap("fetch", passesThrough: false), alpha = root.appendingPathComponent("alpha")
+        for (key, value) in [("core.repositoryformatversion", "1"), ("extensions.partialclone", "origin"), ("remote.origin.promisor", "true"),
+                             ("remote.origin.url", root.appendingPathComponent("group/beta").path), ("remote.origin.uploadpack", trap.program),
+                             ("protocol.file.allow", "always")] {
+            try git("alpha", "config", key, value)
+        }
+        let refs = alpha.appendingPathComponent(".git/refs/remotes/origin")
+        try FileManager.default.createDirectory(at: refs, withIntermediateDirectories: true)
+        try Data((String(repeating: "1", count: 40) + "\n").utf8).write(to: refs.appendingPathComponent("HEAD"))
+        try git("alpha", "rev-list", "--count", "HEAD...refs/remotes/origin/HEAD", mayFail: true)
+        XCTAssertTrue(trap.ran(), "plain git runs it, so the check means something")
+        trap.clear()
+        let found = try await read("alpha")
+        XCTAssertFalse(trap.ran())
+        XCTAssertEqual([found.ahead, found.behind], [0, 0])
     }
 
     func testReadsDistanceAndDetachedHeads() {

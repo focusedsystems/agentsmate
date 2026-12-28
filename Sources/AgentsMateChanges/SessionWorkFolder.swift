@@ -186,6 +186,7 @@ struct RemoteWorkTreeProbe: WorkTreeProbe {
     PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin; export PATH
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_PARAMETERS GIT_EXTERNAL_DIFF
     GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat; export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER
+    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_SSH_COMMAND=/usr/bin/false; export GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_SSH_COMMAND
     """
 
     static let placesScript = preamble + """
