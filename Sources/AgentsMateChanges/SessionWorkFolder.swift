@@ -105,6 +105,12 @@ protocol WorkTreeProbe: Sendable {
     func places(_ paths: [String]) async -> [String: WorkPlace]
     /// Git's output, or nil when it failed.
     func git(_ repo: String, _ arguments: [String]) async -> String?
+    /// The repositories in the folders under `folder`, or nil when they could not be read.
+    func repositories(under folder: String) async -> [ChildRepository]?
+}
+
+extension WorkTreeProbe {
+    func repositories(under folder: String) async -> [ChildRepository]? { nil }
 }
 
 /// Settings every read here runs git with, so reading never runs hooks,
@@ -153,6 +159,14 @@ struct LocalWorkTreeProbe: WorkTreeProbe {
     func git(_ repo: String, _ arguments: [String]) async -> String? {
         let gitPath = gitPath
         return await offSwiftThreads { Self.run(gitPath, repo, arguments) }
+    }
+
+    func repositories(under folder: String) async -> [ChildRepository]? {
+        await offSwiftThreads {
+            let arguments = ["-c", ChildRepositories.script, "agentsmate", folder, "\(ChildRepositories.depth)", "\(ChildRepositories.limit)"]
+            guard let out = BoundedCommand.run("/bin/sh", arguments, timeout: 30, limit: 1 << 20), out.status == 0, !out.timedOut else { return nil }
+            return ChildRepositories.parse(String(decoding: out.stdout, as: UTF8.self))
+        }
     }
 
     static func run(_ git: String, _ repo: String, _ arguments: [String]) -> String? {
@@ -218,6 +232,13 @@ struct RemoteWorkTreeProbe: WorkTreeProbe {
         let paths = paths.filter(RemoteCheckout.isValidFolder)
         guard !paths.isEmpty, let data = await run(Self.placesScript, paths) else { return [:] }
         return Self.parsePlaces(String(decoding: data, as: UTF8.self))
+    }
+
+    func repositories(under folder: String) async -> [ChildRepository]? {
+        guard RemoteCheckout.isValidFolder(folder),
+              let data = await run(ChildRepositories.script, [folder, "\(ChildRepositories.depth)", "\(ChildRepositories.limit)"], limit: 1 << 20)
+        else { return nil }
+        return ChildRepositories.parse(String(decoding: data, as: UTF8.self))
     }
 
     static func parsePlaces(_ text: String) -> [String: WorkPlace] {

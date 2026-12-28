@@ -165,6 +165,15 @@ struct AgentChangesColumn: View {
     @State private var checks: ChangesPullRequest.Checks?
     /// The session's working folder, for the lane and reading it was found for.
     @State private var found: (key: FolderReading, folder: SessionWorkFolder)?
+    /// The repositories under the lane's folder when it is in none itself, for the folder they were read for.
+    @State private var children: (of: ChangesCheckout, repositories: [ChildRepository])?
+    /// What the person chose to see of them, over what the column would follow.
+    @State private var choice: (laneID: String, view: ChildChoice)?
+
+    enum ChildChoice: Equatable {
+        case all
+        case repository(String)
+    }
 
     private struct Reading: Equatable {
         var url: URL?
@@ -191,13 +200,25 @@ struct AgentChangesColumn: View {
         if let launch = Self.checkout(for: context, connectionOptions: options.sshConnectionOptions) {
             Group {
                 if let found, found.key.laneID == context.laneID {
-                    switch found.folder {
+                    let repositories = children?.of == launch ? children?.repositories ?? [] : []
+                    switch Self.shown(found.folder, choice: choice?.laneID == context.laneID ? choice?.view : nil,
+                                      hasChildren: !repositories.isEmpty) {
+                    case .children:
+                        list(repositories, launch: launch)
+                    case .repository(let root, let followed):
+                        VStack(spacing: 0) {
+                            backBar(root)
+                            Divider()
+                            inspector(Self.checkout(launch, at: root), following: nil, showsPullRequest: followed)
+                        }
+                    case .folder(let folder): switch folder {
                     case .launch:
                         inspector(launch, following: nil)
                     case .tree(let root):
                         inspector(Self.checkout(launch, at: root), following: root)
                     case .removed(let removed):
                         removedView(removed, launch: launch)
+                    }
                     }
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -207,6 +228,13 @@ struct AgentChangesColumn: View {
                 let key = reading
                 let folder = await Self.workFolder(for: context, launch: launch)
                 guard !Task.isCancelled else { return }
+                // The list reads itself again while it is shown; here it is only found once per folder.
+                if children?.of != launch {
+                    if folder != .launch { found = (key, folder) }
+                    let repositories = await Self.children(of: launch, folder: context.folder)
+                    guard !Task.isCancelled else { return }
+                    if let repositories { children = (launch, repositories) }
+                }
                 found = (key, folder)
             }
             .task(id: Reading(url: context.pullRequest?.url, turn: context.turnEndedAt)) {
@@ -218,7 +246,63 @@ struct AgentChangesColumn: View {
         }
     }
 
-    private func inspector(_ checkout: ChangesCheckout, following root: String?) -> some View {
+    /// What the column draws.
+    enum Shown: Equatable {
+        case folder(SessionWorkFolder)
+        /// Every repository under the lane's folder.
+        case children
+        /// One of them; `followed` when it is the one the session is working in.
+        case repository(String, followed: Bool)
+    }
+
+    /// The person's choice wins; else the repository the session is working in, else all of them. With none under the
+    /// lane's folder it is the folder as before.
+    static func shown(_ folder: SessionWorkFolder, choice: ChildChoice?, hasChildren: Bool) -> Shown {
+        guard hasChildren else { return .folder(folder) }
+        var active: String?
+        if case .tree(let root) = folder { active = root }
+        switch choice {
+        case .all: return .children
+        case .repository(let path): return .repository(path, followed: path == active)
+        case nil: break
+        }
+        if case .removed = folder { return .folder(folder) }
+        return active.map { .repository($0, followed: true) } ?? .children
+    }
+
+    /// The repositories under the lane's folder: none when it is in one itself, nil when its Mac did not answer.
+    static func children(of launch: ChangesCheckout, folder: String?) async -> [ChildRepository]? {
+        guard let folder else { return [] }
+        let probe = probe(for: launch)
+        guard let place = await probe.places([folder])[folder] else { return nil }
+        guard place.exists, place.top == nil else { return [] }
+        return await probe.repositories(under: folder)
+    }
+
+    private func list(_ repositories: [ChildRepository], launch: ChangesCheckout) -> some View {
+        let folder = context.folder ?? ""
+        return ChildRepositoriesView(
+            folder: folder, place: Self.place(of: launch), repositories: repositories,
+            reload: { await Self.probe(for: launch).repositories(under: folder) },
+            refreshToken: context.turnEndedAt,
+            open: { choice = (context.laneID, .repository($0.path)) })
+            .id(context.laneID)
+    }
+
+    private func backBar(_ root: String) -> some View {
+        HStack {
+            Button { choice = (context.laneID, .all) } label: {
+                Label("All Repositories", systemImage: "chevron.left")
+            }
+            .buttonStyle(.accessoryBar)
+            .help("Show every repository in \(context.folder ?? "this folder")")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func inspector(_ checkout: ChangesCheckout, following root: String?, showsPullRequest: Bool = true) -> some View {
         VStack(spacing: 0) {
             if let root {
                 Self.followingNote(root: root, launch: context.folder)
@@ -227,7 +311,7 @@ struct AgentChangesColumn: View {
             ChangesInspectorView(
                 checkout: checkout,
                 refreshToken: Int((context.turnEndedAt?.timeIntervalSince1970 ?? 0) * 1000),
-                pullRequest: context.pullRequest.map { Self.pullRequest($0, checks: checks) },
+                pullRequest: showsPullRequest ? context.pullRequest.map { Self.pullRequest($0, checks: checks) } : nil,
                 openPullRequest: { pr in
                     guard let url = pr.url else { return }
                     if options.openPullRequest?(url) != true { NSWorkspace.shared.open(url) }
