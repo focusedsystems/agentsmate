@@ -4254,7 +4254,7 @@ public final class AgentLaneStore: ObservableObject {
                                                 attached: session.isAttached, agentInForeground: session.acceptsText,
                                                 state: session.record?.state,
                                                 runsWhileBusy: runsRenameWhileBusy(session),
-                                                input: session.readInputLine)
+                                                input: { session.readInputLine() })
         if outcome == .sent, let command { session.typeCommand(command) }
         session.showRenameNotice(outcome.notice)
         return outcome
@@ -4296,7 +4296,7 @@ public final class AgentLaneStore: ObservableObject {
                                                 state: session.record?.state,
                                                 runsWhileBusy: runsRenameWhileBusy(session),
                                                 notInFront: isTmuxCodexAttached(session) ? .cannotSendThroughTmux : .agentNotInForeground,
-                                                input: session.readInputLine)
+                                                input: { session.readInputLine() })
         switch outcome {
         case .sent:
             if let command { session.typeCommand(command) }
@@ -5246,7 +5246,7 @@ public final class AgentLaneStore: ObservableObject {
     private var appBackendIDs: [AgentLane.ID: String] = [:]
 
     /// Whether this Mac reaches the lanes through a hub that is another Mac.
-    private var isClientOfHub: Bool {
+    var isClientOfHub: Bool {
         guard let hosts = agentHosts, let hub = hosts.hub?.name else { return false }
         return hub != hosts.selfName
     }
