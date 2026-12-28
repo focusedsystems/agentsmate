@@ -105,12 +105,23 @@ protocol WorkTreeProbe: Sendable {
     func places(_ paths: [String]) async -> [String: WorkPlace]
     /// Git's output, or nil when it failed.
     func git(_ repo: String, _ arguments: [String]) async -> String?
+    /// The repositories in the folders under `folder`, or nil when they could not be read.
+    func repositories(under folder: String) async -> [ChildRepository]?
+}
+
+extension WorkTreeProbe {
+    func repositories(under folder: String) async -> [ChildRepository]? { nil }
 }
 
 /// Settings every read here runs git with, so reading never runs hooks,
 /// filters, an external diff or a pager from the repository's config.
 private let safeGit = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=",
-                       "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+                       "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "protocol.allow=never",
+                       "-c", "core.sshCommand=/usr/bin/false", "-c", "credential.helper="]
+
+/// The environment that keeps a partial clone from fetching what it lacks, as the script preamble sets it. A
+/// repository's own `protocol.<name>.allow` would win over the setting above, not over this.
+private let safeGitEnvironment = ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_SSH_COMMAND=/usr/bin/false"]
 
 /// Runs work that blocks its thread, such as `BoundedCommand`, on GCD. Swift's
 /// own threads are one per core and are not added to when one blocks, so
@@ -155,8 +166,16 @@ struct LocalWorkTreeProbe: WorkTreeProbe {
         return await offSwiftThreads { Self.run(gitPath, repo, arguments) }
     }
 
+    func repositories(under folder: String) async -> [ChildRepository]? {
+        await offSwiftThreads {
+            let arguments = ["-c", ChildRepositories.script, "agentsmate", folder, "\(ChildRepositories.depth)", "\(ChildRepositories.limit)"]
+            guard let out = BoundedCommand.run("/bin/sh", arguments, timeout: 30, limit: 1 << 20), out.status == 0, !out.timedOut else { return nil }
+            return ChildRepositories.parse(String(decoding: out.stdout, as: UTF8.self))
+        }
+    }
+
     static func run(_ git: String, _ repo: String, _ arguments: [String]) -> String? {
-        guard let out = BoundedCommand.run(git, ["-C", repo] + safeGit + arguments, timeout: 15, limit: 8 << 20),
+        guard let out = BoundedCommand.run("/usr/bin/env", safeGitEnvironment + [git, "-C", repo] + safeGit + arguments, timeout: 15, limit: 8 << 20),
               out.status == 0, !out.timedOut else { return nil }
         let text = String(decoding: out.stdout, as: UTF8.self)
         return text.isEmpty ? nil : text
@@ -172,6 +191,7 @@ struct RemoteWorkTreeProbe: WorkTreeProbe {
     PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin; export PATH
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_PARAMETERS GIT_EXTERNAL_DIFF
     GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat; export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER
+    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_SSH_COMMAND=/usr/bin/false; export GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_SSH_COMMAND
     """
 
     static let placesScript = preamble + """
@@ -218,6 +238,13 @@ struct RemoteWorkTreeProbe: WorkTreeProbe {
         let paths = paths.filter(RemoteCheckout.isValidFolder)
         guard !paths.isEmpty, let data = await run(Self.placesScript, paths) else { return [:] }
         return Self.parsePlaces(String(decoding: data, as: UTF8.self))
+    }
+
+    func repositories(under folder: String) async -> [ChildRepository]? {
+        guard RemoteCheckout.isValidFolder(folder),
+              let data = await run(ChildRepositories.script, [folder, "\(ChildRepositories.depth)", "\(ChildRepositories.limit)"], limit: 1 << 20)
+        else { return nil }
+        return ChildRepositories.parse(String(decoding: data, as: UTF8.self))
     }
 
     static func parsePlaces(_ text: String) -> [String: WorkPlace] {
