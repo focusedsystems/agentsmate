@@ -116,7 +116,12 @@ extension WorkTreeProbe {
 /// Settings every read here runs git with, so reading never runs hooks,
 /// filters, an external diff or a pager from the repository's config.
 private let safeGit = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=",
-                       "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+                       "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "protocol.allow=never",
+                       "-c", "core.sshCommand=/usr/bin/false", "-c", "credential.helper="]
+
+/// The environment that keeps a partial clone from fetching what it lacks, as the script preamble sets it. A
+/// repository's own `protocol.<name>.allow` would win over the setting above, not over this.
+private let safeGitEnvironment = ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_SSH_COMMAND=/usr/bin/false"]
 
 /// Runs work that blocks its thread, such as `BoundedCommand`, on GCD. Swift's
 /// own threads are one per core and are not added to when one blocks, so
@@ -170,7 +175,7 @@ struct LocalWorkTreeProbe: WorkTreeProbe {
     }
 
     static func run(_ git: String, _ repo: String, _ arguments: [String]) -> String? {
-        guard let out = BoundedCommand.run(git, ["-C", repo] + safeGit + arguments, timeout: 15, limit: 8 << 20),
+        guard let out = BoundedCommand.run("/usr/bin/env", safeGitEnvironment + [git, "-C", repo] + safeGit + arguments, timeout: 15, limit: 8 << 20),
               out.status == 0, !out.timedOut else { return nil }
         let text = String(decoding: out.stdout, as: UTF8.self)
         return text.isEmpty ? nil : text

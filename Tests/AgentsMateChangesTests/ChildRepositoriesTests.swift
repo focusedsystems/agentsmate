@@ -92,6 +92,20 @@ final class ChildRepositoriesTests: XCTestCase {
         let refused = try await read("alpha")
         XCTAssertNil(refused.changedFiles, "a name that cannot be turned off is not read")
         XCTAssertFalse(trap.ran())
+
+        // A name that is not valid UTF-8, which a tool reading text in the person's language could pass over.
+        let config = alpha.appendingPathComponent(".git/config")
+        try git("alpha", "config", "--remove-section", "filter.od d$(x)")
+        var bytes = try Data(contentsOf: config)
+        bytes.append(Data("[filter \"b".utf8) + Data([0xFF]) + Data("d\"]\n\tclean = \(trap.program)\n".utf8))
+        try bytes.write(to: config)
+        try (Data("* filter=b".utf8) + Data([0xFF]) + Data("d\n".utf8)).write(to: alpha.appendingPathComponent(".gitattributes"))
+        setenv("LC_ALL", "en_US.UTF-8", 1)
+        defer { unsetenv("LC_ALL") }
+        try touch()
+        let odd = try await read("alpha")
+        XCTAssertNil(odd.changedFiles)
+        XCTAssertFalse(trap.ran())
     }
 
     func testAPartialCloneNeverFetches() async throws {
@@ -110,6 +124,9 @@ final class ChildRepositoriesTests: XCTestCase {
         let found = try await read("alpha")
         XCTAssertFalse(trap.ran())
         XCTAssertEqual([found.ahead, found.behind], [0, 0])
+        let missing = await LocalWorkTreeProbe().git(alpha.path, ["show", String(repeating: "1", count: 40)])
+        XCTAssertNil(missing)
+        XCTAssertFalse(trap.ran(), "nor does a read of one repository")
     }
 
     func testReadsDistanceAndDetachedHeads() {

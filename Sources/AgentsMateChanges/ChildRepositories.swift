@@ -45,13 +45,14 @@ enum ChildRepositories {
     /// repository is not searched for more. The base is the default branch's remote copy.
     ///
     /// Nobody chose these repositories one by one, so nothing their config names may run: each is read in a shell of
-    /// its own with every filter driver turned off, as DevMate's reads do, and the preamble allows no transport, so a
+    /// its own with every filter driver turned off, as DevMate's reads do (one that cannot be is not compared, bytes and all), and the preamble allows no transport, so a
     /// partial clone never fetches what it lacks.
     static let script = RemoteWorkTreeProbe.preamble + """
 
     root=$1 deepest=$2 left=$3 seen=0
     case "$HOME/" in "${root%/}/"*) exit 0;; esac
     unset GIT_CONFIG_COUNT
+    LC_ALL=C; export LC_ALL
     nl='
     '
     g() {
@@ -60,7 +61,10 @@ enum ChildRepositories {
         -c protocol.allow=never -c core.sshCommand=/usr/bin/false -c credential.helper= "$@" 2>/dev/null
     }
     guard() {
-      drivers=$(g "$1" config --includes --name-only --get-regexp '^filter\\..*\\.(clean|smudge|process|required)$' | sed 's/\\.[^.]*$//' | sort -u)
+      all=$(g "$1" config --includes --name-only --get-regexp '^filter\\..*\\.(clean|smudge|process|required)$')
+      case $? in 0|1) ;; *) return 1;; esac
+      drivers=$(printf '%s' "$all" | sed 's/\\.[^.]*$//' | sort -u) || return 1
+      [ -z "$all" ] || [ -n "$drivers" ] || return 1
       set -f; i=0; oldifs=$IFS; IFS=$nl
       for v in $drivers; do
         case $v in *[!A-Za-z0-9._-]*) return 1;; esac
