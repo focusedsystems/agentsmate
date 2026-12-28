@@ -6,13 +6,14 @@ final class FirstPromptTests: XCTestCase {
     /// An agent's input line, played step by step.
     private final class Agent {
         var line: AgentPromptLine.Reading? = nil
-        var open = true, pasted = 0, returns = 0
+        var open = true, holds = false, pasted = 0, returns = 0
         var takesPaste = true, takesReturn = true
 
         @MainActor func typing() -> FirstPromptTyping {
-            FirstPromptTyping(input: { self.line }, isOpen: { self.open }, paste: {
+            FirstPromptTyping(input: { self.line }, holdsPrompt: { self.holds }, isOpen: { self.open }, paste: {
                 self.pasted += 1
-                if self.takesPaste { self.line = .unknown }
+                self.line = .unknown
+                if self.takesPaste { self.holds = true }
             }, pressReturn: {
                 self.returns += 1
                 if self.takesReturn { self.line = .empty }
@@ -38,7 +39,7 @@ final class FirstPromptTests: XCTestCase {
         }
     }
 
-    func testNoReturnWhenThePasteDidNotShow() async {
+    func testNoReturnWhenSomethingElseShowsAfterThePaste() async {
         let agent = Agent()
         agent.line = .empty
         agent.takesPaste = false
@@ -77,6 +78,22 @@ final class FirstPromptTests: XCTestCase {
         XCTAssertEqual(read("─────", cells("❯ "), ""), .unknown, "a shell prompt under a rule")
         XCTAssertEqual(read("─────", cells("❯ hello"), "─────"), .typed)
         XCTAssertEqual(read("", cells("› 1. Yes, continue"), "  2. No, quit"), .typed, "a question's first answer")
+    }
+
+    func testOnlyThePromptItselfAtTheCursorCounts() {
+        func holds(_ prompt: String, _ rows: String...) -> Bool {
+            AgentPromptLine.holds(prompt, rows: rows.map { $0.map { .init($0) } })
+        }
+        let prompt = "Review the draft of the post.\nSay what to change first."
+        XCTAssertTrue(holds(prompt, "─────", "❯ Review the draft of the post.", "  Say what to cha", "  nge first."))
+        XCTAssertTrue(holds(prompt, "─────", "❯ [Pasted text #1 +1 lines]"))
+        XCTAssertTrue(holds(prompt, "", "› [Pasted Content 1204 chars]"))
+        XCTAssertFalse(holds(prompt, "Do you trust this folder?", "❯ 1. Yes, continue"))
+        XCTAssertFalse(holds(prompt, "❯ Review the draft of the post."), "only part of it")
+        XCTAssertFalse(holds(prompt, "❯ "))
+        XCTAssertTrue(holds("Go", "❯ Go"))
+        XCTAssertFalse(holds("Go", "❯ 1. Go"))
+        XCTAssertFalse(holds("Go", "Ready to Go"))
     }
 
     func testASessionOnAnotherMacIsNamedByTheTime() {

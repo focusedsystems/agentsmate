@@ -40,13 +40,15 @@ public enum FirstPromptError: LocalizedError, Equatable {
 /// Types one prompt into an agent that has just started, and sees that it was taken.
 ///
 /// It types only at an input line that reads as empty, so never into a question the agent asks as it starts, and
-/// presses Return only once the text is no longer an empty line, so never at a prompt the paste missed.
+/// presses Return only while the prompt itself is seen at the cursor, so never at a question that came up meanwhile.
 @MainActor
 struct FirstPromptTyping {
     enum Outcome: Equatable { case sent, ended, notReady, notSubmitted }
 
     /// The agent's input line now; nil when nothing in the terminal takes a paste.
     var input: () -> AgentPromptLine.Reading?
+    /// Whether the prompt is what stands typed in the input line now.
+    var holdsPrompt: () -> Bool
     var isOpen: () -> Bool
     var paste: () -> Void
     var pressReturn: () -> Void
@@ -63,8 +65,7 @@ struct FirstPromptTyping {
         case .seen: break
         }
         paste()
-        // A long prompt puts the cursor on a later line, which reads as unknown rather than typed.
-        switch await wait(react, standing: step * 2, { $0 != nil && $0 != .empty }) {
+        switch await wait(react, standing: step * 2, { _ in holdsPrompt() }) {
         case .ended: return .ended
         case .timedOut: return .notSubmitted
         case .seen: break
@@ -136,6 +137,10 @@ extension AgentLaneStore {
         claimOwnership(of: session, created: true)
         let outcome = await FirstPromptTyping(
             input: { session.view.acceptsBracketedPaste ? session.readInputLine(requiringAgent: true) : nil },
+            holdsPrompt: {
+                session.record?.state != .permissionRequested
+                    && AgentPromptLine.holds(prompt, in: session.view.getTerminal())
+            },
             isOpen: { [weak self] in self?.sessions[lane.id] === session && !session.hasExited },
             paste: { session.view.pasteText(prompt) },
             pressReturn: { session.view.send(txt: "\r") }
