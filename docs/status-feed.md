@@ -94,6 +94,30 @@ notify = ["agentsmate-status", "codex", "--then", "/path/to/your-existing-notifi
 Codex reports the end of a turn, and approval requests where the release sends
 them, so a Codex lane shows `done` and `permissionRequested` but not `running`.
 
+## Message All
+
+AgentsMate.app can send one message to every running session. It saves the
+message as `notices/<id>.json` beside the `lanes` folder on each Mac that runs
+one of them, and the hooks above deliver it: nothing is typed into a terminal.
+
+- A working session gets it as added context after its next tool call.
+- An idle session is not woken. It gets it with the next prompt you give it.
+- Subagents and headless runs (`claude -p`) are passed over.
+- Each session gets a message once, and a message lasts 24 hours or until you
+  choose End.
+
+When the message asks for a report, a session ends its turn with a line
+starting `Left to do:`. The `Stop` hook and Codex's `notify` keep that line in
+`notices/<id>/<n>.json`, and the board shows it with Continue and Park.
+
+Claude Code needs nothing beyond the hooks above. Codex needs one more, in
+`~/.codex/hooks.json`, on both `PostToolUse` and `UserPromptSubmit`; Codex asks
+you to review a new hook before it runs it:
+
+```json
+{ "hooks": [ { "type": "command", "command": "agentsmate-status codex-hook" } ] }
+```
+
 ## Conversation files
 
 Apps read each lane's conversation file with `LaneTranscript` for its recent

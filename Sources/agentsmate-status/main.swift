@@ -4,11 +4,15 @@ import AgentsMateStatus
 // agentsmate-status — writes lane status records for apps using AgentsMate.
 //
 //   agentsmate-status claude
-//       A Claude Code hook. Reads the hook's JSON on stdin.
+//       A Claude Code hook. Reads the hook's JSON on stdin. When the person
+//       sent a message to many sessions (Message All), prints it for this one.
 //   agentsmate-status codex [--then <program> [args…]] <payload-json>
 //       A Codex `notify` program. Codex appends the JSON payload as the last
 //       argument; `--then` runs another notify program with the same payload,
 //       because Codex takes only one.
+//   agentsmate-status codex-hook
+//       A Codex hook for `PostToolUse` and `UserPromptSubmit`, which only
+//       prints such a message. It writes no status.
 //   agentsmate-status list
 //       Print every record as JSON.
 //   agentsmate-status note [--lane <lane>] [--text <text>] [--progress <0-1>]
@@ -66,6 +70,15 @@ case "claude":
     if let status = StatusEvents.claude(hookInput: input, lane: tmuxLane()) {
         try? directory.write(status)
     }
+    let notices = NoticeDirectory.default()
+    notices.claudeTurnEnded(hookInput: input)
+    if let output = notices.deliver(hookInput: input, agent: "claude") { FileHandle.standardOutput.write(output) }
+
+case "codex-hook":
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    if let output = NoticeDirectory.default().deliver(hookInput: input, agent: "codex") {
+        FileHandle.standardOutput.write(output)
+    }
 
 case "codex":
     var rest = Array(args.dropFirst())
@@ -80,6 +93,7 @@ case "codex":
        let status = StatusEvents.codex(notifyPayload: Data(payload.utf8), lane: daemon ? nil : tmuxLane()) {
         try? directory.write(status)
     }
+    NoticeDirectory.default().codexTurnEnded(notifyPayload: Data(payload.utf8))
     if rest.first == "--then", rest.count > 1 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -125,6 +139,6 @@ case "displayed":
                               err: { FileHandle.standardError.write(Data($0.utf8)) }))
 
 default:
-    FileHandle.standardError.write(Data("usage: agentsmate-status claude | codex [--then <program> …] <json> | list | displayed [--app <bundle id>] [--json] [--compare <live-sessions.json>]\n".utf8))
+    FileHandle.standardError.write(Data("usage: agentsmate-status claude | codex [--then <program> …] <json> | codex-hook | list | displayed [--app <bundle id>] [--json] [--compare <live-sessions.json>]\n".utf8))
 }
 exit(0)

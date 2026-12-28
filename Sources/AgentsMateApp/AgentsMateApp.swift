@@ -134,6 +134,11 @@ private struct BoardCommands: Commands {
                 ask.focus()
             }
             .keyboardShortcut("k")
+            Button("Message All Agents…") {
+                tabRaw = AgentsTab.agents.rawValue
+                model.composingNotice = true
+            }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
             Divider()
             Button("Open in App") { if let selected { model.open(selected) } }
                 .keyboardShortcut("o")

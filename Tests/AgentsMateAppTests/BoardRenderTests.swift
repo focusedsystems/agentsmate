@@ -72,4 +72,38 @@ final class BoardRenderTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: folder + "/board-\(scheme == .dark ? "dark" : "light").png"))
         }
     }
+
+    func testRendersMessageAll() throws {
+        let folder = ProcessInfo.processInfo.environment["AGENTSMATE_BOARD_IMAGES"]
+            ?? NSTemporaryDirectory() + "agentsmate-board"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let titles = ["Invoices", "Search", "Onboarding", "Reports", "Importer"]
+        let notice = SessionNotice(text: "I only have 20% of my usage left. Ramp down what you are doing.", asksForReport: true,
+                                   targets: titles.map { .init(card: $0, title: $0, agent: "claude", conversationID: $0) })
+        let standings: [NoticeBoard.Standing] = [
+            .reported("the currency column, then one test"), .windingDown, .atNextStep, .reported(nil), .whenNextUsed]
+        var rows = zip(notice.targets, standings).map { NoticeBoard.Row(target: $0, host: "Hub", standing: $1) }
+        rows[3].decision = .park
+        let section = NoticeSection(board: NoticeBoard(notice: notice, rows: rows, copies: [:]), end: {}, open: { _ in }, decide: { _, _ in })
+        let note = AudienceNote(targets: notice.targets.enumerated().map {
+            .init(card: fixture[$0.offset].id, title: $0.element.title, agent: "claude", conversationID: $0.element.title)
+        }, unknown: [fixture[5]], cards: fixture)
+        for scheme in [ColorScheme.light, .dark] {
+            let view = VStack(alignment: .leading, spacing: 20) { section; note.padding(16) }
+                .frame(width: 1100).background(Color(nsColor: .controlBackgroundColor)).environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let tiff = try XCTUnwrap(try XCTUnwrap(renderer.nsImage).tiffRepresentation)
+            let png = try XCTUnwrap(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: folder + "/message-all-\(scheme == .dark ? "dark" : "light").png"))
+        }
+        // The sheet has native controls, which only a hosting view draws.
+        let host = NSHostingView(rootView: MessageAllSheet(model: BoardModel()).background(Color(nsColor: .windowBackgroundColor)))
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            .write(to: URL(fileURLWithPath: folder + "/message-all-sheet.png"))
+    }
 }
