@@ -197,7 +197,7 @@ struct NoticeSection: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
             ForEach(board.visibleRows) { row in
                 Divider().padding(.leading, 16)
-                NoticeRow(row: row, open: { open(row) }, decide: { decide($0, row) })
+                NoticeRow(row: row, asksForReport: board.notice.asksForReport, open: { open(row) }, decide: { decide($0, row) })
             }
         }
     }
@@ -205,6 +205,8 @@ struct NoticeSection: View {
 
 private struct NoticeRow: View {
     let row: NoticeBoard.Row
+    /// Continue and Park answer a report, so a message that asked for none has neither.
+    let asksForReport: Bool
     let open: () -> Void
     let decide: (SessionNotice.Decision) -> Void
 
@@ -216,12 +218,12 @@ private struct NoticeRow: View {
             if let decision = row.decision {
                 Text(decision == .carryOn ? "Continuing" : "Parked").foregroundStyle(.secondary)
             }
-            if row.decision != .carryOn {
+            if asksForReport, row.decision != .carryOn {
                 Button("Continue") { decide(.carryOn) }
                     .help("Let this session go on. A working one is told at its next step; for one that has stopped, "
                           + "its lane opens with the text on the clipboard to paste.")
             }
-            if row.decision == nil {
+            if asksForReport, row.decision == nil {
                 Button("Park") { decide(.park) }.help("Leave this session stopped. Nothing is sent to it.")
             }
         }
@@ -229,9 +231,11 @@ private struct NoticeRow: View {
         .contentShape(Rectangle())
         .contextMenu {
             Button("Open", action: open)
-            Divider()
-            Button("Continue") { decide(.carryOn) }.disabled(row.decision == .carryOn)
-            Button("Park") { decide(.park) }.disabled(row.decision != nil)
+            if asksForReport {
+                Divider()
+                Button("Continue") { decide(.carryOn) }.disabled(row.decision == .carryOn)
+                Button("Park") { decide(.park) }.disabled(row.decision != nil)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Open", open)
