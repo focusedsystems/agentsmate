@@ -375,10 +375,10 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// Read the agent's input line off the screen, under the cursor. A
     /// screen scrolled back into its history reads as unknown, since the
     /// cursor's row is then not the one on show.
-    func readInputLine() -> AgentPromptLine.Reading {
+    func readInputLine(requiringAgent: Bool = false) -> AgentPromptLine.Reading {
         guard isAttached else { return .unknown }
         if view.canScroll, view.scrollPosition < 1 { return .unknown }
-        return AgentPromptLine.read(view.getTerminal())
+        return AgentPromptLine.read(view.getTerminal(), requiringAgent: requiringAgent)
     }
 
     /// A short line the row shows for a while after a rename that did not

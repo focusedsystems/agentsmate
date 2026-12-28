@@ -164,9 +164,60 @@ public enum AgentPromptLine {
         return isEdge(below, starts: bottoms) ? .empty : .typed
     }
 
+    /// Like ``read(above:row:below:cursorColumn:)``, but an empty line counts only where the agent itself is seen to
+    /// have drawn it: between two rules, or as Codex's marker with its dim placeholder. A shell prompt with the
+    /// same marker and blank lines around it reads as unknown. This is for a terminal whose process is a relay (tmux,
+    /// ssh), where nothing else says an agent is in front.
+    public static func readAgent(above: [Cell]?, row: [Cell], below: [Cell]?, cursorColumn: Int) -> Reading {
+        let reading = read(above: above, row: row, below: below, cursorColumn: cursorColumn)
+        guard reading == .empty, let above, let below, let marker = markerColumn(row) else { return reading }
+        if isRule(above, starts: tops), isRule(below, starts: bottoms) { return .empty }
+        let hasPlaceholder = row[(marker + 2)...].contains { !$0.isBlank && $0.isDim }
+        return row[marker].character == "›" && hasPlaceholder ? .empty : .unknown
+    }
+
+    /// Whether `prompt` is what stands typed before the cursor, given the rows of the screen down to the cursor, the last
+    /// one cut at it: its own last characters, however the agent wrapped them, or the agent's stand-in for a long paste
+    /// ("[Pasted text #1 +9 lines]"). A prompt of a few characters has to be all there is after the marker. Anything
+    /// else, such as a question that came up meanwhile, is not it.
+    public static func holds(_ prompt: String, rows: [[Cell]]) -> Bool {
+        func solid(_ cells: some Sequence<Cell>) -> String {
+            String(cells.lazy.filter { !$0.isBlank && !borders.contains($0.character) }.map(\.character))
+        }
+        let wanted = String(prompt.filter { !$0.isWhitespace && !borders.contains($0) })
+        guard !wanted.isEmpty, let last = rows.last else { return false }
+        if wanted.count < shortestTail {
+            guard let marker = markerColumn(last) else { return false }
+            return solid(last[(marker + 1)...]) == wanted
+        }
+        let shown = rows.suffix(8).map { solid($0) }.joined()
+        return shown.hasSuffix(wanted.suffix(shortestTail))
+            || shown.range(of: #"\[Pasted[^\[\]]*\]$"#, options: .regularExpression) != nil
+    }
+
+    static let shortestTail = 12
+
+    static func holds(_ prompt: String, in terminal: Terminal) -> Bool {
+        let cursor = terminal.getCursorLocation()
+        let rows = (max(0, cursor.y - 7)...max(0, cursor.y)).compactMap { y -> [Cell]? in
+            guard let line = terminal.getLine(row: y) else { return nil }
+            let end = min(line.count, terminal.cols, y == cursor.y ? cursor.x : .max)
+            return (0..<max(0, end)).map { x in
+                Cell(terminal.getCharacter(for: line[x]), dim: line[x].attribute.style.contains(.dim))
+            }
+        }
+        return holds(prompt, rows: rows)
+    }
+
+    /// A row that starts (after spaces) with one of `starts`, never a blank one.
+    private static func isRule(_ row: [Cell], starts: Set<Character>) -> Bool {
+        row.contains { !$0.isBlank } && isEdge(row, starts: starts)
+    }
+
     /// Read the input line under a terminal's cursor, on the screen the
-    /// program draws (not one scrolled back into history).
-    static func read(_ terminal: Terminal) -> Reading {
+    /// program draws (not one scrolled back into history). `requiringAgent` reads it as
+    /// ``readAgent(above:row:below:cursorColumn:)`` does.
+    static func read(_ terminal: Terminal, requiringAgent: Bool = false) -> Reading {
         let cursor = terminal.getCursorLocation()
         func cells(_ y: Int) -> [Cell]? {
             guard let line = terminal.getLine(row: y) else { return nil }
@@ -176,7 +227,9 @@ public enum AgentPromptLine {
             }
         }
         guard let row = cells(cursor.y) else { return .unknown }
-        return read(above: cells(cursor.y - 1), row: row, below: cells(cursor.y + 1), cursorColumn: cursor.x)
+        let (above, below) = (cells(cursor.y - 1), cells(cursor.y + 1))
+        return requiringAgent ? readAgent(above: above, row: row, below: below, cursorColumn: cursor.x)
+            : read(above: above, row: row, below: below, cursorColumn: cursor.x)
     }
 
     /// The column of the prompt marker: first on the row, or after a box's

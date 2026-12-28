@@ -232,3 +232,17 @@ A backend that serves models from elsewhere (local models on other machines,
 say) conforms to the same protocol: its `launch` attaches whatever keeps that
 conversation alive, and it reports status through the feed folder or a
 `LaneStatusSource`.
+
+## Starting a new lane on a prompt
+
+`AgentLaneStore.openNewLane(in:firstPrompt:)` opens a lane with a session of its own and sends its agent one prompt, as if
+the person typed it and pressed Return. It returns the lane once the agent has taken the prompt, and throws a
+`FirstPromptError` otherwise; `error.lane` is the lane that was left open, when there is one.
+
+- The prompt is held by that one call and stored nowhere, so an attach, a restore, Resume and the lane's other Macs never
+  send it.
+- It is typed into the terminal, so a backend needs nothing for it: it works for an agent run directly and through a wrapper,
+  tmux or ssh. The backend has to run Claude Code or Codex; any other throws `takesNoPrompt` before anything starts.
+- It is typed only at the agent's own empty prompt. An agent that first asks something, such as whether to trust the
+  folder, is left alone, and the call throws `notReady` after `timeout` (60 seconds).
+- A wrapper lane that starts on another Mac is named by the time, since this Mac cannot see which numbers are in use there.
