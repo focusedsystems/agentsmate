@@ -154,10 +154,10 @@ final class ChatBesideTabsTests: XCTestCase {
         again.detachAll()
     }
 
-    func testANewWindowStartsHiddenAtTheDefaultWidth() {
+    func testANewWindowStartsHiddenWithNoWidthOfItsOwn() {
         let store = makeStore()
         XCTAssertFalse(store.chatBesideTabs.isShown(in: "fresh"))
-        XCTAssertEqual(store.chatBesideTabs.width(in: "fresh"), ChatBesideTabs.defaultWidth)
+        XCTAssertEqual(store.chatBesideTabs.width(in: "fresh"), nil)
         store.detachAll()
     }
 
@@ -213,12 +213,124 @@ final class ChatBesideTabsTests: XCTestCase {
         store.chatBesideTabs.adopt(window: "main", window: nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(view.fittingSize.width, 0)
+        XCTAssertEqual(view.fittingSize.width, 0, "in Agents mode there is no tab to dock beside, so no button")
         XCTAssertEqual(store.chatBesideTabs.agentsExits["main"]?.isOn, true, "it tells menu commands how to leave Agents")
         store.chatBesideTabs.toggleFromCommand(in: "main")
         XCTAssertEqual(left, 1)
         XCTAssertTrue(store.chatBesideTabs.isShown(in: "main"))
+        let onTab = NSHostingView(rootView: AgentChatBesideTabsToggle(store: store, isInAgents: false) {})
+        onTab.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(onTab.fittingSize.width, 0, "on a tab it is there")
         store.detachAll()
+    }
+
+    // MARK: Docking
+
+    /// A store whose rows attach nothing for real: the probe stands in for every start.
+    private func dockStore() -> AgentLaneStore {
+        let store = makeStore()
+        for session in store.sessions.values { session.startProbeForTests = { _ in } }
+        store.sessionStartProbeForTests = { _, _ in }
+        store.chatBesideTabs.adopt(window: "main", window: nil)
+        return store
+    }
+
+    func testItOpensAtAboutAThirdUntilAWidthIsSet() {
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: nil, available: 2000), 600)
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: nil, available: 1000), ChatBesideTabs.minimumWidth,
+                       "a narrow window still gives a usable terminal")
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 720, available: 2000), 720, "the person's own width wins")
+        let store = makeStore()
+        store.chatBesideTabs.setWidth(720)
+        store.chatBesideTabs.resetWidth()
+        XCTAssertNil(store.chatBesideTabs.width())
+        store.detachAll()
+    }
+
+    func testLeavingAgentsDocksTheAgentThatWasActive() {
+        let store = dockStore()
+        let chat = store.chatBesideTabs
+        store.selectedID = "a"
+        chat.dockAfterAgents(in: "main")
+        XCTAssertFalse(chat.isShown(), "a row with no terminal open was not being worked with")
+
+        store.open("b", origin: .person, intent: .resume)
+        chat.dockAfterAgents(in: "main")
+        XCTAssertTrue(chat.isShown())
+        XCTAssertEqual(chat.target, "b")
+
+        chat.setShown(false)
+        store.showingHome = true
+        chat.dockAfterAgents(in: "main")
+        XCTAssertFalse(chat.isShown(), "the board of all agents brings none along")
+        store.detachAll()
+    }
+
+    func testTheRootViewDocksOnTheWayOutOfAgentsAndNotAtLaunch() {
+        let store = dockStore()
+        store.open("b", origin: .person, intent: .resume)
+        func root(_ showsTabs: Bool) -> some View {
+            Color.gray.agentWindowMinimumWidth(store, base: 400, showsTabs: showsTabs)
+        }
+        let host = NSHostingView(rootView: root(true))
+        let window = window()
+        window.contentView = host
+        func settle() { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        settle()
+        XCTAssertFalse(store.chatBesideTabs.isShown(), "a window opening on a tab docks nothing")
+        host.rootView = root(false)
+        settle()
+        XCTAssertFalse(store.chatBesideTabs.isShown())
+        host.rootView = root(true)
+        settle()
+        XCTAssertTrue(store.chatBesideTabs.isShown())
+        store.detachAll()
+    }
+
+    func testAnAgentButtonDocksItsAgentBesideTheTab() {
+        let bare = makeStore()
+        XCTAssertFalse(bare.dockAgent("a"), "an app without the docked agent shows its agents its own way")
+        bare.detachAll()
+
+        let store = dockStore()
+        let chat = store.chatBesideTabs
+        XCTAssertFalse(store.dockAgent("gone"))
+        XCTAssertFalse(chat.isShown())
+        chat.setLocked("c")
+        XCTAssertTrue(store.dockAgent("a"))
+        XCTAssertTrue(chat.isShown())
+        XCTAssertEqual(chat.target, "a", "the button's agent, though another was kept")
+        XCTAssertEqual(store.selectedID, "a")
+
+        chat.setShown(false)
+        store.enterAgentsMode()
+        XCTAssertTrue(store.dockAgent("b"))
+        XCTAssertEqual(store.selectedID, "b")
+        XCTAssertTrue(store.dockVisible, "Agents fills the window: the agent opens there")
+        XCTAssertFalse(chat.isShown())
+        store.detachAll()
+    }
+
+    func testThePlusStartsALaneInTheSameFolderAndShowsIt() throws {
+        let store = dockStore()
+        let chat = store.chatBesideTabs
+        let folder = FileManager.default.temporaryDirectory
+        store.sync(lanes: [AgentLane(id: "work", title: "Work", directory: folder, backendID: "shell")])
+        store.open("work", origin: .person, intent: .resume)
+        chat.setShown(true)
+        chat.setLocked("work")
+        XCTAssertEqual(chat.newLaneSource, "work")
+        let added = try XCTUnwrap(chat.newLaneInSameFolder(as: "work"))
+        XCTAssertNotEqual(added.id, "work")
+        XCTAssertEqual(added.lane.path, store.sessions["work"]?.lane.path)
+        XCTAssertEqual(chat.target, added.id, "the new lane takes the kept one's place")
+        XCTAssertNotNil(store.sessions["work"], "the first lane is still there")
+        store.detachAll()
+    }
+
+    func testTheNewLaneShortcutConflictsWithNothing() {
+        let binding = LaneShortcutBindings.defaults[.newLaneInFolder]!
+        XCTAssertNil(LaneShortcutBindings().conflict(for: binding, excluding: .newLaneInFolder))
     }
 
     // MARK: Menus
@@ -231,11 +343,11 @@ final class ChatBesideTabsTests: XCTestCase {
         store.chatBesideTabs.adopt(window: "main", window: nil)
         var state = store.menuState(for: session)
         XCTAssertTrue(LaneMenuPlan.commands(state).contains(.keepBesideTabs))
-        XCTAssertEqual(LaneMenuCommand.keepBesideTabs.title(for: state), "Keep Beside Tabs")
+        XCTAssertEqual(LaneMenuCommand.keepBesideTabs.title(for: state), "Keep Docked")
         store.perform(.keepBesideTabs, on: session, openWindow: nil)
         XCTAssertEqual(store.chatBesideTabs.lockedID, "a")
         state = store.menuState(for: session)
-        XCTAssertEqual(LaneMenuCommand.keepBesideTabs.title(for: state), "Stop Keeping Beside Tabs")
+        XCTAssertEqual(LaneMenuCommand.keepBesideTabs.title(for: state), "Stop Keeping Docked")
         XCTAssertNotEqual(LaneMenuCommand.keepBesideTabs.title(for: state), LaneMenuCommand.pin.title(for: state))
         store.perform(.keepBesideTabs, on: session, openWindow: nil)
         XCTAssertNil(store.chatBesideTabs.lockedID)
@@ -394,7 +506,7 @@ final class ChatBesideTabsTests: XCTestCase {
     func testAtTheWindowMinimumTheTabKeepsTheAppsOwnMinimum() {
         // An app whose tab needs 884 points, in a window at its minimum with the chat open.
         let available = ChatBesideTabs.windowMinimumWidth(base: 884, shown: true)
-        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: ChatBesideTabs.defaultWidth, available: available, tabMinimum: 884),
+        XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 440, available: available, tabMinimum: 884),
                        ChatBesideTabs.minimumWidth)
         XCTAssertEqual(ChatBesideTabs.columnWidth(saved: 500, available: 1600, tabMinimum: 884), 500)
     }

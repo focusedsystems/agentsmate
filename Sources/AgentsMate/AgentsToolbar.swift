@@ -3,10 +3,8 @@ import SwiftUI
 
 /// Constants of the main window toolbar every app shares.
 public enum AgentsToolbar {
-    /// The agent symbol where the system has it (macOS 15.1 and later),
-    /// sparkles before that.
-    public static let agentSymbol = NSImage(systemSymbolName: "apple.intelligence", accessibilityDescription: nil) != nil
-        ? "apple.intelligence" : "sparkles"
+    /// The one symbol for every button that asks an agent about something on a page, in every app.
+    public static let agentSymbol = "sparkles"
 
     /// The Agents button's icon: Lucide's `bot`, bundled. One value, so a
     /// different robot (Phosphor `robot`, Tabler `robot-face`) is one change.
@@ -227,8 +225,15 @@ public struct AgentsToolbarButton: View {
 /// Back and Forward, the same pair on every app.
 public struct AgentsToolbarHistoryButtons: View {
     private let history: AgentsToolbarHistory
+    /// Drawn behind Back, which is in the toolbar in every mode.
+    private var note: AgentsExitNote?
 
     public init(_ history: AgentsToolbarHistory) { self.history = history }
+
+    init(_ history: AgentsToolbarHistory, note: AgentsExitNote?) {
+        self.history = history
+        self.note = note
+    }
 
     public var body: some View {
         Button(action: history.goBack) {
@@ -236,6 +241,7 @@ public struct AgentsToolbarHistoryButtons: View {
         }
         .help(history.backShortcut.map { "Back (\($0))" } ?? "Back")
         .disabled(!history.canGoBack)
+        .background { note }
         Button(action: history.goForward) {
             Label("Forward", systemImage: "chevron.right")
         }
@@ -296,6 +302,11 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
         self.trailing = content
     }
 
+    private var exitNote: AgentsExitNote? {
+        guard let agent, let store = agent.store else { return nil }
+        return AgentsExitNote(chat: store.chatBesideTabs, windowKey: chatWindow, agentsOn: agent.isOn, leaveAgents: onSelect)
+    }
+
     public var body: some ToolbarContent {
         // The sidebar's toggle is the first control after the traffic lights.
         // Open, it sits in the sidebar column's titlebar space; collapsed, it
@@ -314,7 +325,7 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
         }
         // Browser-style history, mirrored on the app's own shortcuts.
         ToolbarItemGroup(placement: .navigation) {
-            AgentsToolbarHistoryButtons(history)
+            AgentsToolbarHistoryButtons(history, note: exitNote)
         }
         // A single segment needs no switcher. Agents counts as one.
         // The bar draws its own glass and hugs its visible tabs; the item
@@ -331,11 +342,11 @@ public struct AgentsMainToolbar<ID: Hashable, Trailing: ToolbarContent>: Toolbar
         // Push every trailing control to the window's right edge.
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if let trailing { trailing }
-        // The chat beside the tabs, in the same place in every app, once the app has the column.
-        if let store = agent?.store, store.chatBesideTabs.isAdopted {
+        // Dock Agent, in the same place in every app, once the app has the column. In Agents mode the agent already
+        // fills the window, so there is nothing to dock.
+        if let agent, !agent.isOn, let store = agent.store, store.chatBesideTabs.isAdopted {
             ToolbarItem(placement: .primaryAction) {
-                ChatBesideTabsToolbarToggle(chat: store.chatBesideTabs, windowKey: chatWindow,
-                                            agentsOn: agent?.isOn == true, leaveAgents: onSelect)
+                ChatBesideTabsToolbarToggle(chat: store.chatBesideTabs, windowKey: chatWindow)
             }
         }
         // The Changes column's toggle beside it, while the column can show.

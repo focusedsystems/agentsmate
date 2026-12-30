@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// One live chat beside whichever tab a window shows, so a conversation
+/// The docked agent: one live agent beside whichever tab a window shows, so a conversation
 /// follows the person out of Agents mode and around the app.
 ///
 /// The store holds one of these (``AgentLaneStore/chatBesideTabs``). What it
@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// - per window, whether the column is shown and how wide it is, under a key
 ///   the app names (`"main"` for a single-window app);
-/// - per app, the chat the column is kept on ("Keep This Chat"), and the chats
+/// - per app, the chat the column is kept on ("Keep This Agent"), and the chats
 ///   it showed last, most recent first, for the fallback when a row goes.
 ///
 /// Which chat the column shows is ``target(locked:selected:recent:exists:)``:
@@ -23,8 +23,11 @@ import SwiftUI
 public final class ChatBesideTabs: ObservableObject {
     /// The narrowest a terminal is still useful at.
     nonisolated public static let minimumWidth: CGFloat = 360
-    /// The width the column opens at the first time.
-    nonisolated public static let defaultWidth: CGFloat = 440
+    /// The part of the window the column takes until the person drags it to a width of their own.
+    nonisolated public static let defaultFraction: CGFloat = 0.3
+    /// The symbol of every "dock the agent" control: something moving into a pane at the right. Never the plain
+    /// sidebar glyph, which every other column uses.
+    nonisolated public static let dockSymbol = "rectangle.trailinghalf.inset.filled.arrow.trailing"
     /// The room the tab keeps beside the column, however wide it is dragged.
     nonisolated public static let tabMinimumWidth: CGFloat = 420
     /// The bar over the column's terminal: a title and a status line.
@@ -47,7 +50,8 @@ public final class ChatBesideTabs: ObservableObject {
 
     struct WindowState {
         var shown: Bool
-        var width: CGFloat
+        /// The width the person dragged it to; nil opens it at ``defaultFraction`` of the window.
+        var width: CGFloat?
         weak var window: NSWindow?
         /// The chat the column draws now, while it is on screen; nil while hidden.
         var visibleTarget: AgentLane.ID?
@@ -118,8 +122,9 @@ public final class ChatBesideTabs: ObservableObject {
     /// `tabMinimum` is the app's own minimum for the tab, from ``SwiftUI/View/agentWindowMinimumWidth(_:window:base:showsTabs:sidebar:agentsColumn:)``:
     /// the column leaves the tab at least that, so at the window's minimum the column is at its own minimum and
     /// the tab gets all of its width.
-    nonisolated static func columnWidth(saved: CGFloat, available: CGFloat, tabMinimum: CGFloat = 0) -> CGFloat {
-        let wanted = max(saved, minimumWidth)
+    /// With no `saved` width it is ``defaultFraction`` of `available`.
+    nonisolated static func columnWidth(saved: CGFloat?, available: CGFloat, tabMinimum: CGFloat = 0) -> CGFloat {
+        let wanted = max(saved ?? (available * defaultFraction).rounded(), minimumWidth)
         guard available > 0 else { return wanted }
         let tabRoom = max(tabMinimumWidth, tabMinimum)
         return max(minimumWidth, min(wanted, available - tabRoom - 1))
@@ -141,12 +146,13 @@ public final class ChatBesideTabs: ObservableObject {
         if let state = windows[key] { return state }
         let saved = defaults.double(forKey: prefix + key + ".width")
         return WindowState(shown: defaults.bool(forKey: prefix + key + ".shown"),
-                           width: saved > 0 ? CGFloat(saved) : Self.defaultWidth)
+                           width: saved > 0 ? CGFloat(saved) : nil)
     }
 
     public func isShown(in key: String = "main") -> Bool { state(key).shown }
 
-    public func width(in key: String = "main") -> CGFloat { state(key).width }
+    /// The width the person dragged the column to, or nil while it opens at ``defaultFraction`` of the window.
+    public func width(in key: String = "main") -> CGFloat? { state(key).width }
 
     /// An app has put the column in a window: from now on the toolbar, menus
     /// and rows offer it. Kept, so the commands are there at the next launch
@@ -189,15 +195,16 @@ public final class ChatBesideTabs: ObservableObject {
 
     public func setWidth(_ width: CGFloat, in key: String = "main") {
         var state = state(key)
-        state.width = max(width, Self.minimumWidth)
+        let width = max(width, Self.minimumWidth)
+        state.width = width
         windows[key] = state
-        defaults.set(Double(state.width), forKey: prefix + key + ".width")
+        defaults.set(Double(width), forKey: prefix + key + ".width")
     }
 
-    /// Back to ``defaultWidth``, with no width saved.
+    /// Back to ``defaultFraction`` of the window, with no width saved.
     func resetWidth(in key: String = "main") {
         var state = state(key)
-        state.width = Self.defaultWidth
+        state.width = nil
         windows[key] = state
         defaults.removeObject(forKey: prefix + key + ".width")
     }
@@ -211,7 +218,7 @@ public final class ChatBesideTabs: ObservableObject {
         defaults.set(id, forKey: prefix + "locked")
     }
 
-    /// Keep Beside Tabs, from a row's menu: keep the column on this row and
+    /// Keep Docked, from a row's menu: keep the column on this row and
     /// turn it on in the window in front. It shows when a tab is chosen.
     public func keep(_ id: AgentLane.ID) {
         setLocked(id)
@@ -225,6 +232,64 @@ public final class ChatBesideTabs: ObservableObject {
     }
 
     public func isKept(_ id: AgentLane.ID) -> Bool { lockedID == id }
+
+    // MARK: Docking
+
+    /// The window `key` went from Agents to a tab: the agent the person was working with comes along, docked. The
+    /// board of all agents, or a row with no terminal open, brings nothing; a kept agent stays the one shown.
+    func dockAfterAgents(in key: String) {
+        guard isAdopted, let store, !store.isHomeShown, let id = store.selectedID,
+              store.sessions[id]?.isAttached == true else { return }
+        setShown(true, in: key, byPerson: false)
+    }
+
+    /// Whether Agents mode fills the window, so there is no tab to dock beside.
+    private func agentsFills(_ key: String) -> Bool {
+        guard let store else { return false }
+        return store.dockVisible ? store.dockMaximized : agentsExits[key]?.isOn == true
+    }
+
+    /// See ``AgentLaneStore/dockAgent(_:window:intent:)``.
+    func dock(_ id: AgentLane.ID?, in key: String?, intent: LaneOpenIntent) -> Bool {
+        guard isAdopted, let store, let key = key ?? frontWindowKey else { return false }
+        if let id, store.sessions[id] == nil { return false }
+        if !agentsFills(key) {
+            if store.dockVisible { store.hideDock() }
+            if let id, lockedID != nil { setLocked(id) }
+            setShown(true, in: key, byPerson: id == nil)
+        }
+        if let id { store.open(id, focus: true, origin: .person, intent: intent) }
+        return true
+    }
+
+    /// The agent New Lane in Same Folder starts from: the docked one while it is on screen, else the selected one.
+    var newLaneSource: AgentLane.ID? {
+        if let key = frontWindowKey, isOnScreen(in: key), let target { return target }
+        return store?.selectedID
+    }
+
+    /// Whether a new lane can start in the folder `id` works in: as a copy of the row, or, for a row that cannot be
+    /// copied, as a plain new lane when the folder is on this Mac.
+    func canStartInSameFolder(as id: AgentLane.ID) -> Bool {
+        guard let store else { return false }
+        return store.canDuplicate(id) || localFolder(of: id) != nil
+    }
+
+    private func localFolder(of id: AgentLane.ID) -> URL? {
+        guard let lane = store?.sessions[id]?.lane, store?.isThisMac(lane.host) == true else { return nil }
+        return lane.directory
+    }
+
+    /// Start a new lane in the folder `id` works in, and show it where `id` was.
+    @discardableResult
+    func newLaneInSameFolder(as id: AgentLane.ID) -> AgentLaneSession? {
+        guard let store else { return nil }
+        let started = store.canDuplicate(id) ? store.duplicate(id, origin: .person)
+            : localFolder(of: id).flatMap { store.openNewLane(in: $0, separate: true, origin: .person, intent: .resume) }
+        guard let added = started else { return nil }
+        if isLocked { setLocked(added.id) }
+        return added
+    }
 
     // MARK: What is on screen
 
@@ -315,5 +380,18 @@ final class TerminalHosting {
             other.retake()
             if holders[id] != nil { break }
         }
+    }
+}
+
+extension AgentLaneStore {
+    /// Show an agent docked beside the tab the person is on: what every "ask the agent" or "send to the agent"
+    /// button in an app calls, so the page stays in view. `id` names the lane, opened as a click on its row would;
+    /// nil shows the docked agent as it is. While Agents mode fills the window the lane opens there instead.
+    ///
+    /// Call it only from the person's own action. False, with nothing done, when the app has no docked agent or no
+    /// such lane; the app then shows its agents its own way.
+    @discardableResult
+    public func dockAgent(_ id: AgentLane.ID? = nil, window: String? = nil, intent: LaneOpenIntent = .select) -> Bool {
+        chatBesideTabs.dock(id, in: window, intent: intent)
     }
 }

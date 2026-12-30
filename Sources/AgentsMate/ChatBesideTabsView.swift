@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: Adopting it
 
 public extension View {
-    /// A live agent chat in a resizable column at the trailing side of this
+    /// The docked agent: a live agent in a resizable column at the trailing side of this
     /// view, so a conversation follows the person from Agents mode to any tab.
     ///
     /// Put it around the tab content only, the view Agents mode replaces, and
@@ -16,9 +16,9 @@ public extension View {
     /// ```
     ///
     /// That is the whole wiring. ``AgentsMainToolbar`` then shows its toggle
-    /// (from `agent.store`), ``AgentLaneCommands`` adds View › Show Chat Beside
-    /// Tabs on ⌃⌘J (rebindable as ``LaneShortcutAction/chatBesideTabs``), and
-    /// every row's menu offers Keep Beside Tabs. An app with more than one
+    /// (from `agent.store`), ``AgentLaneCommands`` adds View › Dock
+    /// Agent on ⌃⌘J (rebindable as ``LaneShortcutAction/chatBesideTabs``), and
+    /// every row's menu offers Keep Docked. An app with more than one
     /// window of this kind passes each window its own `window` key, and the
     /// same key as `chatWindow` to ``AgentsMainToolbar``.
     ///
@@ -93,7 +93,7 @@ struct ChatBesideTabsModifier: ViewModifier {
             },
             reset: { chat.resetWidth(in: windowKey) })
             .accessibilityElement()
-            .accessibilityLabel("Chat column divider")
+            .accessibilityLabel("Docked agent divider")
             .accessibilityValue("\(Int(current)) points wide")
             .accessibilityAdjustableAction { direction in
                 let step: CGFloat = direction == .increment ? 40 : -40
@@ -158,7 +158,7 @@ struct ChatBesideTabsColumn: View {
         .onChange(of: target) { _, new in came(on: new) }
         .onDisappear { chat.noteVisible(nil, in: windowKey) }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Chat Beside Tabs")
+        .accessibilityLabel("Docked Agent")
     }
 
     /// The column shows `id` now: it counts as seen, and the selected chat is
@@ -203,6 +203,7 @@ struct ChatBesideTabsHeader: View {
                 Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.tint)
                     .accessibilityLabel("Unread")
             }
+            newLaneButton
             keepButton
             openInAgentsButton
             closeButton
@@ -233,9 +234,9 @@ struct ChatBesideTabsHeader: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Choose another chat to show here")
-                .accessibilityLabel("Chat: \(session.title)")
-                .accessibilityHint("Shows a menu of the other chats")
+                .help("Choose another agent to show here")
+                .accessibilityLabel("Agent: \(session.title)")
+                .accessibilityHint("Shows a menu of the other agents")
                 Text(statusText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -248,17 +249,34 @@ struct ChatBesideTabsHeader: View {
         }
     }
 
+    /// The one filled button here: a new lane in this agent's folder, shown in its place.
+    private var newLaneButton: some View {
+        let key = store.shortcuts.binding(for: .newLaneInFolder)?.display
+        return Button {
+            chat.newLaneInSameFolder(as: session.id)
+        } label: {
+            Label("New Lane in Same Folder", systemImage: "plus")
+                .fontWeight(.semibold)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.circle)
+        .controlSize(.small)
+        .disabled(!chat.canStartInSameFolder(as: session.id))
+        .help("Start a new lane in the same folder" + (key.map { " (\($0))" } ?? ""))
+        .padding(.trailing, 4)
+    }
+
     private var keepButton: some View {
         let kept = chat.isKept(session.id)
         return Button {
             chat.setLocked(kept ? nil : session.id)
         } label: {
-            Label(kept ? "Follow Agents" : "Keep This Chat", systemImage: kept ? "lock.fill" : "lock.open")
+            Label(kept ? "Follow Agents" : "Keep This Agent", systemImage: kept ? "lock.fill" : "lock.open")
         }
         .foregroundStyle(kept ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-        .help(kept ? "Kept here. Click to follow the chat selected in Agents again."
-                   : "Keep this chat here, even when another is selected in Agents")
-        .accessibilityLabel("Keep This Chat")
+        .help(kept ? "Kept here. Click to follow the agent selected in Agents again."
+                   : "Keep this agent here, even when another is selected in Agents")
+        .accessibilityLabel("Keep This Agent")
         .accessibilityValue(kept ? "On" : "Off")
     }
 
@@ -269,17 +287,17 @@ struct ChatBesideTabsHeader: View {
             Label("Open in Agents", systemImage: "arrow.up.left.and.arrow.down.right")
         }
         .foregroundStyle(.secondary)
-        .help("Open this chat in Agents mode")
+        .help("Open this agent in Agents mode")
     }
 
     private var closeButton: some View {
         Button {
             chat.setShown(false, in: windowKey)
         } label: {
-            Label("Hide Chat", systemImage: "xmark")
+            Label("Undock Agent", systemImage: "xmark")
         }
         .foregroundStyle(.secondary)
-        .help("Hide the chat beside the tabs (\(store.shortcuts.binding(for: .chatBesideTabs)?.display ?? "View menu"))")
+        .help("Undock the agent (\(store.shortcuts.binding(for: .chatBesideTabs)?.display ?? "View menu"))")
     }
 }
 
@@ -294,11 +312,11 @@ struct ChatBesideTabsSwitchItems: View {
         let order = store.displayOrder.compactMap { store.sessions[$0.id] }
         let open = order.filter(\.isStarted)
         let others = order.filter { !$0.isStarted }
-        if open.isEmpty { Text("No Open Chats") }
+        if open.isEmpty { Text("No Open Agents") }
         ForEach(open, id: \.id) { session in item(session) }
         if !others.isEmpty {
             Divider()
-            Menu("Other Chats") {
+            Menu("Other Agents") {
                 ForEach(others, id: \.id) { session in item(session) }
             }
         }
@@ -331,12 +349,14 @@ struct ChatBesideTabsCommands: View {
     let showAgents: () -> Void
 
     var body: some View {
-        Toggle("Keep This Chat", isOn: Binding(get: { chat.isKept(session.id) },
+        Toggle("Keep This Agent", isOn: Binding(get: { chat.isKept(session.id) },
                                                set: { chat.setLocked($0 ? session.id : nil) }))
+        Button("New Lane in Same Folder") { chat.newLaneInSameFolder(as: session.id) }
+            .disabled(!chat.canStartInSameFolder(as: session.id))
         Button("Open in Agents") { Self.openInAgents(session.id, store: store, showAgents: showAgents) }
-        Menu("Show Another Chat") { ChatBesideTabsSwitchItems(store: store, chat: chat, current: session.id) }
+        Menu("Show Another Agent") { ChatBesideTabsSwitchItems(store: store, chat: chat, current: session.id) }
         Divider()
-        Button("Hide Chat Beside Tabs") { chat.setShown(false, in: windowKey) }
+        Button("Undock Agent") { chat.setShown(false, in: windowKey) }
     }
 
     static func openInAgents(_ id: AgentLane.ID, store: AgentLaneStore, showAgents: () -> Void) {
@@ -354,17 +374,17 @@ struct ChatBesideTabsEmpty: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Chat").font(.callout.weight(.semibold))
+                Text("Agent").font(.callout.weight(.semibold))
                 Spacer()
                 Button {
                     chat.setShown(false, in: windowKey)
                 } label: {
-                    Label("Hide Chat", systemImage: "xmark")
+                    Label("Undock Agent", systemImage: "xmark")
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
-                .help("Hide the chat beside the tabs")
+                .help("Undock the agent")
             }
             .padding(.leading, 10)
             .padding(.trailing, 8)
@@ -372,9 +392,9 @@ struct ChatBesideTabsEmpty: View {
             .background(.bar)
             Divider()
             ContentUnavailableView {
-                Label("No Chat Open", systemImage: "bubble.left.and.text.bubble.right")
+                Label("No Agent Open", systemImage: ChatBesideTabs.dockSymbol)
             } description: {
-                Text("Open a chat in Agents and it shows here, beside every tab.")
+                Text("Open an agent in Agents and it docks here, beside every tab.")
             } actions: {
                 Button("Open Agents", action: showAgents)
             }
@@ -408,7 +428,7 @@ extension ChatBesideTabs {
     }
 }
 
-/// The chat column's toolbar toggle, for an app that lays out its own toolbar
+/// The docked agent's toolbar button, for an app that lays out its own toolbar
 /// instead of using ``AgentsMainToolbar`` (which adds this itself once the app
 /// has put the column in a window).
 ///
@@ -416,9 +436,9 @@ extension ChatBesideTabs {
 /// ToolbarItem { AgentChatBesideTabsToggle(store: store, isInAgents: agentsMode) { agentsMode = false } }
 /// ```
 ///
-/// Pass the same `window` key as to ``SwiftUI/View/agentChatBesideTabs(_:window:showAgents:)``. In Agents mode it
-/// leaves for the tab with the chat beside it, through `leaveAgents`; on a tab it shows or hides the column. The View
-/// menu's Show Chat Beside Tabs does the same once this toggle has appeared in the window.
+/// Pass the same `window` key as to ``SwiftUI/View/agentChatBesideTabs(_:window:showAgents:)``. On a tab it docks or
+/// undocks the agent. In Agents mode it draws nothing, so give its `ToolbarItem` `.hidden(agentsMode)` only if the
+/// bar leaves a gap; the View menu's Dock Agent then leaves for the tab with the agent docked, through `leaveAgents`.
 public extension View {
     /// The window's minimum width, widened while a column beside the main content is open, so a window at its
     /// narrowest grows to fit rather than squeezing a page or the terminal into a sliver. Put it where the
@@ -458,6 +478,11 @@ struct AgentWindowMinimumWidth: ViewModifier {
             .frame(minWidth: minimum)
             // The chat column leaves the tab this much, so at the window's minimum the tab is not squeezed.
             .environment(\.agentTabMinimumWidth, base)
+            // Leaving Agents for a tab brings the agent along, docked. Every app sets this on its root view, so it
+            // sees the change whichever way Agents is drawn.
+            .onChange(of: showsTabs && !store.dockVisible) { _, onTab in
+                if onTab { chat.dockAfterAgents(in: windowKey) }
+            }
     }
 
     private var minimum: CGFloat {
@@ -483,10 +508,11 @@ public struct AgentChatBesideTabsToggle: View {
     }
 
     public var body: some View {
-        if chat.isAdopted {
-            ChatBesideTabsToolbarToggle(chat: chat, windowKey: window, agentsOn: isInAgents,
-                                        leaveAgents: leaveAgents)
+        ZStack {
+            Color.clear.frame(width: 0, height: 0)
+            if chat.isAdopted, !isInAgents { ChatBesideTabsToolbarToggle(chat: chat, windowKey: window) }
         }
+        .background(AgentsExitNote(chat: chat, windowKey: window, agentsOn: isInAgents, leaveAgents: leaveAgents))
     }
 }
 
@@ -495,25 +521,52 @@ public struct AgentChatBesideTabsToggle: View {
 struct ChatBesideTabsToolbarToggle: View {
     @ObservedObject var chat: ChatBesideTabs
     let windowKey: String
-    let agentsOn: Bool
-    let leaveAgents: () -> Void
 
     var body: some View {
         let shortcut = chat.store?.shortcuts.binding(for: .chatBesideTabs)?.display
         let on = chat.isOnScreen(in: windowKey)
         Toggle(isOn: Binding(get: { on }, set: { _ in chat.toggleFromCommand(in: windowKey) })) {
-            Label("Chat Beside Tabs", systemImage: "sidebar.trailing")
+            Label("Dock Agent", systemImage: ChatBesideTabs.dockSymbol)
         }
-        .help((on ? "Hide the chat beside the tabs" : "Show the chat beside the tabs")
+        .help((on ? "Undock the agent" : "Dock the agent beside this tab")
               + (shortcut.map { " (\($0))" } ?? ""))
-        .accessibilityLabel("Chat Beside Tabs")
+        .accessibilityLabel("Dock Agent")
         .background(WindowProbe { chat.note(window: $0, for: windowKey) })
-        .onAppear { chat.agentsExits[windowKey] = .init(isOn: agentsOn, leave: leaveAgents) }
-        .onChange(of: agentsOn) { _, isOn in chat.agentsExits[windowKey] = .init(isOn: isOn, leave: leaveAgents) }
     }
 }
 
-/// View › Show Chat Beside Tabs, on its rebindable shortcut. Present only
+/// Tells the menu bar's Dock Agent whether Agents mode is on in a window and how to leave it. The toolbar's button is
+/// not there in Agents mode, so this sits behind something that always is.
+struct AgentsExitNote: View {
+    let chat: ChatBesideTabs
+    let windowKey: String
+    let agentsOn: Bool
+    let leaveAgents: () -> Void
+
+    var body: some View {
+        Color.clear
+            .background(WindowProbe { chat.note(window: $0, for: windowKey) })
+            .onAppear { chat.agentsExits[windowKey] = .init(isOn: agentsOn, leave: leaveAgents) }
+            .onChange(of: agentsOn) { _, isOn in chat.agentsExits[windowKey] = .init(isOn: isOn, leave: leaveAgents) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Agent › New Lane in Same Folder, on its rebindable shortcut: the docked agent's folder while one is on screen, else
+/// the selected lane's.
+struct NewLaneInFolderMenuItem: View {
+    @ObservedObject var store: AgentLaneStore
+    @ObservedObject var chat: ChatBesideTabs
+
+    var body: some View {
+        let source = chat.newLaneSource
+        Button("New Lane in Same Folder") { if let source { chat.newLaneInSameFolder(as: source) } }
+            .laneShortcut(store.shortcuts.binding(for: .newLaneInFolder))
+            .disabled(source.map { !chat.canStartInSameFolder(as: $0) } ?? true)
+    }
+}
+
+/// View › Dock Agent, on its rebindable shortcut. Present only
 /// once the app has put the column in a window.
 struct ChatBesideTabsMenuItem: View {
     @ObservedObject var store: AgentLaneStore
@@ -522,7 +575,7 @@ struct ChatBesideTabsMenuItem: View {
     var body: some View {
         if chat.isAdopted {
             let key = chat.frontWindowKey ?? "main"
-            Button(chat.isOnScreen(in: key) ? "Hide Chat Beside Tabs" : "Show Chat Beside Tabs") {
+            Button(chat.isOnScreen(in: key) ? "Undock Agent" : "Dock Agent") {
                 chat.toggleFromCommand()
             }
             .laneShortcut(store.shortcuts.binding(for: .chatBesideTabs))
@@ -531,7 +584,7 @@ struct ChatBesideTabsMenuItem: View {
     }
 }
 
-/// Keep Beside Tabs for the selected row, at the top of the lane list, once
+/// Keep Docked for the selected row, at the top of the lane list, once
 /// the app shows a chat beside its tabs.
 struct ChatBesideTabsKeepButton: View {
     @ObservedObject var store: AgentLaneStore
@@ -543,14 +596,14 @@ struct ChatBesideTabsKeepButton: View {
             Button {
                 if kept { chat.stopKeeping(id) } else { chat.keep(id) }
             } label: {
-                Label(kept ? "Stop Keeping Beside Tabs" : "Keep Beside Tabs",
-                      systemImage: kept ? "sidebar.trailing" : "rectangle.trailinghalf.inset.filled.arrow.trailing")
+                Label(kept ? "Stop Keeping Docked" : "Keep Docked",
+                      systemImage: ChatBesideTabs.dockSymbol)
                     .labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
             .foregroundStyle(kept ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .help(kept ? "The selected chat is kept beside the tabs. Click to let the column follow Agents again."
-                       : "Keep the selected chat beside every tab")
+            .help(kept ? "The selected agent is kept docked. Click to let the docked agent follow Agents again."
+                       : "Keep the selected agent docked beside every tab")
         }
     }
 }

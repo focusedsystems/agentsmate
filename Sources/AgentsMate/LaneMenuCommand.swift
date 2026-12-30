@@ -51,7 +51,7 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
         case .copyLastPrompt: "Copy Last Prompt"
         case .showInFinder: "Show in Finder"
         case .copySessionName: "Copy Session Name"
-        case .keepBesideTabs: state.isKeptBesideTabs ? "Stop Keeping Beside Tabs" : "Keep Beside Tabs"
+        case .keepBesideTabs: state.isKeptBesideTabs ? "Stop Keeping Docked" : "Keep Docked"
         }
     }
 
@@ -97,8 +97,8 @@ public enum LaneMenuCommand: String, CaseIterable, Sendable {
                 : "Take the row away. This lane's agent ends with its terminal."
         case .keepBesideTabs:
             state.isKeptBesideTabs
-                ? "Let the chat beside the tabs follow the row selected in Agents again"
-                : "Show this chat beside every tab, and keep it there whichever row is selected in Agents"
+                ? "Let the docked agent follow the row selected in Agents again"
+                : "Dock this agent beside every tab, and keep it there whichever row is selected in Agents"
         case .stop:
             state.isDetached
                 ? "End the agent's process; this row goes with it"
