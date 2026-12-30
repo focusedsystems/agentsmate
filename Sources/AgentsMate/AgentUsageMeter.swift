@@ -201,17 +201,27 @@ public struct AgentUsageMeter: View {
     }
 
     /// The bar's own reset label: the time alone when it is today ("14:00"),
-    /// the weekday too when it is later ("Tue 14:00").
+    /// the weekday too when it is later ("Tue 14:00"), and the date in place
+    /// of the weekday from six days out ("Jan 5, 14:00"). A weekly window that
+    /// has just rolled over resets on yesterday's weekday, which by name alone
+    /// reads as a reset already past.
     static func shortReset(_ reset: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        calendar.isDate(reset, inSameDayAs: now)
-            ? reset.formatted(.dateTime.hour().minute())
-            : reset.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        if calendar.isDate(reset, inSameDayAs: now) { return reset.formatted(.dateTime.hour().minute()) }
+        return dayAndTime(reset, now: now, calendar: calendar)
     }
 
-    /// "Resets Tue 14:00 · in 2 days, 5 hours".
-    static func resetLine(_ reset: Date, now: Date = Date()) -> String {
-        let when = reset.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-        return "Resets \(when) · in \(delta(from: now, to: reset))"
+    /// "Resets Tue 14:00 · in 2 days, 5 hours", with the date in place of the
+    /// weekday from six days out.
+    static func resetLine(_ reset: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        "Resets \(dayAndTime(reset, now: now, calendar: calendar)) · in \(delta(from: now, to: reset))"
+    }
+
+    private static func dayAndTime(_ reset: Date, now: Date, calendar: Calendar) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: reset)).day ?? 0
+        return days >= 6
+            ? reset.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+            : reset.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
     /// "2 days, 5 hours", "3 hours, 20 minutes", "under a minute".
