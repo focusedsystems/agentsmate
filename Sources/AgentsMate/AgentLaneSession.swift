@@ -316,6 +316,9 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// The id of the `claude attach` the pane's process tree ran, as the watcher read it from the process. The exact session
     /// this terminal shows, whatever backend started it. Cleared at every start.
     var attachedClaudeID: String?
+    /// When this terminal's process was last started. A status record under the row's own id from before it is about an
+    /// earlier terminal.
+    private(set) var terminalStartedAt: Date?
     /// Called when the terminal's process ends by itself (not when the app ended it), and, at most every few seconds, when
     /// the terminal prints.
     var onTerminalEnded: ((AgentLaneSession) -> Void)?
@@ -635,6 +638,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
             // A test sees what would have run, and nothing runs.
             probe(attachOnlyLaunch)
             attachOnlyLaunch = nil
+            terminalStartedAt = Date()
             isStarted = true
             hasExited = false
             generation += 1
@@ -649,6 +653,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
             scaleHint = view.window?.backingScaleFactor ?? view.scaleHint
             view = AgentTerminalView(frame: view.frame)
         }
+        terminalStartedAt = Date()
         isStarted = true
         hasExited = false
         generation += 1
