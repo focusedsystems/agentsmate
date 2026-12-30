@@ -82,6 +82,7 @@ private let azure = ["dev", "azure", "com"].joined(separator: ".")
     }
 
     @Test func tabsHaveShortcutsOneToSixAndASavedDefault() {
+        #expect(AgentsTab.allCases == [.agents, .pipelines, .pulls, .commits, .repos, .skills, .projects])
         #expect(AgentsTab.allCases.map(\.shortcutKey) == ["1", "2", "3", "4", "5", "6", "7"])
         #expect(AgentsTab(saved: "projects") == .projects)
         #expect(AgentsTab(saved: "nonsense") == .agents)
