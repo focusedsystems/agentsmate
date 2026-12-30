@@ -1589,6 +1589,7 @@ public final class AgentLaneStore: ObservableObject {
     /// A record merely matched by a prefix, or by folder, proves nothing.
     func isBoundBySession(_ session: AgentLaneSession) -> Bool {
         guard let record = session.record else { return false }
+        if let running = ownTerminalSession(of: session, in: statusFeed?.records ?? []) { return record.sessionID == running }
         if let owned = ownedSession(for: session.lane) { return owned.agentID == record.agentID }
         if case .session(let id) = statusMatch(for: session), !id.isEmpty { return record.sessionID == id }
         return false
@@ -6131,7 +6132,11 @@ public final class AgentLaneStore: ObservableObject {
     /// whose short id is exactly the bound one, by its full session id (so
     /// hook events for it count too), and nothing while none is listed.
     /// Otherwise as the lane or its backend says.
+    ///
+    /// Before any of that comes what runs in the row's own terminal (``ownTerminalSession(of:in:)``): saved bindings say
+    /// which session a row had, and the person may since have started or resumed another one there.
     func statusMatch(for session: AgentLaneSession, records: [LaneStatus]? = nil) -> LaneStatusMatch {
+        if let running = ownTerminalSession(of: session, in: records ?? statusFeed?.records ?? []) { return .session(running) }
         if let owned = ownedSession(for: session.lane), owned.host == nil {
             let records = records ?? statusFeed?.records ?? []
             guard let id = records.first(where: { $0.agentID == owned.agentID })?.sessionID, !id.isEmpty else { return .none }
@@ -6154,6 +6159,22 @@ public final class AgentLaneStore: ObservableObject {
             return .firstOf([.session(full), own])
         }
         return own
+    }
+
+    /// The Claude conversation running in the row's own terminal, by its full session id, when Claude runs there directly:
+    /// a hook's record under the row's own lane id (`$AGENTSMATE_LANE`, which only that terminal's processes have),
+    /// written since the terminal started and not ended. Nil when the terminal is not running, shows a session it attached
+    /// or one on another Mac, or when the record is about a background session, whose own row and bindings speak for it.
+    func ownTerminalSession(of session: AgentLaneSession, in records: [LaneStatus]) -> String? {
+        guard session.isAttached, session.attachedClaudeID == nil, let started = session.terminalStartedAt,
+              !detachedIDs.contains(session.id), isThisMac(session.lane.host),
+              SessionIdentity.agentName(of: session.backend) == "claude", remoteStatusHost(for: session.lane) == nil else { return nil }
+        // Records carry whole seconds, so one from the second the terminal started in may read as just before it.
+        let own = records.filter { $0.lane == session.id && $0.agent == "claude" && !$0.isPolled
+            && $0.updatedAt >= started.addingTimeInterval(-1) }.max { $0.updatedAt < $1.updatedAt }
+        guard let own, own.state != .ended, let id = own.sessionID, LaneTranscriptCache.isSessionID(id),
+              !records.contains(where: { $0.isBackgroundSession && $0.sessionID == id && $0.state != .ended }) else { return nil }
+        return id
     }
 
     private func apply(_ records: [LaneStatus]) {
@@ -6206,7 +6227,8 @@ public final class AgentLaneStore: ObservableObject {
                     }
                     if let own = codexOwnThread(session.id, now: now), own.lowercased() != thread.lowercased() { record = nil }
                 }
-                if exact { record = Self.endedIfUnlisted(record, lane: session.lane, backend: session.backend, list: listedLive, short: session.attachedClaudeID) }
+                // The list is asked about the session a row saved, which says nothing about another one in its terminal.
+                if exact, ownTerminalSession(of: session, in: records) == nil { record = Self.endedIfUnlisted(record, lane: session.lane, backend: session.backend, list: listedLive, short: session.attachedClaudeID) }
             }
             let wasRunning = session.isAlive
             session.update(record: record, polled: polled, remote: remote, exact: exact)
