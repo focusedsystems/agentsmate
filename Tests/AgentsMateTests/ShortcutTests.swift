@@ -66,6 +66,22 @@ final class UsageResetTests: XCTestCase {
         XCTAssertEqual(AgentUsageMeter.shortReset(later, now: morning, calendar: calendar),
                        later.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
     }
+
+    /// The day after a weekly window rolls over, the next reset falls on
+    /// yesterday's weekday: the date says it is still to come.
+    func testAResetNearlyAWeekOutShowsItsDate() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 11))!
+        let date = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
+        let weekday = Date.FormatStyle.dateTime.weekday(.abbreviated).hour().minute()
+        for (day, style) in [(4, weekday), (5, date), (6, date)] {
+            let reset = calendar.date(from: DateComponents(year: 2027, month: 1, day: day, hour: 18, minute: 50))!
+            let label = AgentUsageMeter.shortReset(reset, now: now, calendar: calendar)
+            XCTAssertEqual(label, reset.formatted(style))
+            XCTAssertTrue(AgentUsageMeter.resetLine(reset, now: now, calendar: calendar).hasPrefix("Resets \(label) · in "))
+        }
+    }
 }
 
 @MainActor
