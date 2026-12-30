@@ -128,12 +128,20 @@ public final class DevelopmentHub: ObservableObject {
         azureOrganizations = known
         // Every host's items in one Projects view, with a chip for each, as
         // in Pulls, Commits and Pipelines.
-        projects = projectHosts.isEmpty ? nil : ProjectsModel(
-            provider: CompositeProjectsProvider(hosts: projectHosts),
-            configuration: ProjectsConfiguration(containers: projectHosts.flatMap(\.containers),
-                                                 defaultsPrefix: "projects.mixed.",
-                                                 cache: DiskCache(namespace: RepoUnion.bundleID + ".projects")),
-            defaults: Self.defaults("github"))
+        let projectsProvider = CompositeProjectsProvider(hosts: projectHosts)
+        var projectsConfiguration = ProjectsConfiguration(containers: projectHosts.flatMap(\.containers),
+                                                          defaultsPrefix: "projects.mixed.",
+                                                          cache: DiskCache(namespace: RepoUnion.bundleID + ".projects"))
+        // Pictures in an item's text and Group By on its board, as in the apps that show Projects.
+        projectsConfiguration.imageLoader = { url in
+            guard let request = try? await projectsProvider.authorize(URLRequest(url: url)),
+                  let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return data
+        }
+        projectsConfiguration.boardGroupings = BoardGrouping.builtIn
+        projects = projectHosts.isEmpty ? nil
+            : ProjectsModel(provider: projectsProvider, configuration: projectsConfiguration, defaults: Self.defaults("github"))
         let box = HubBox()
         if providers.isEmpty {
             development = nil

@@ -59,7 +59,8 @@ let package = Package(
                 .product(name: "DevMateUI", package: "devmate"),
             ]
         ),
-        .executableTarget(name: "AgentsMateApp", dependencies: ["AgentsMate", "AgentsMateDevelopment", "AgentsMateStatus"],
+        .executableTarget(name: "AgentsMateApp", dependencies: ["AgentsMate", "AgentsMateDevelopment", "AgentsMateStatus",
+                                                                .product(name: "DevMateUI", package: "devmate")],
                           exclude: ["Resources"]),
         .testTarget(name: "AgentsMateStatusTests", dependencies: ["AgentsMateStatus"]),
         .testTarget(name: "AgentsMateUpdatesTests", dependencies: ["AgentsMateUpdates"]),
