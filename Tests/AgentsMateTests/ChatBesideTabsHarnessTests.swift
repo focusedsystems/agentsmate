@@ -111,15 +111,15 @@ final class ChatBesideTabsHarnessTests: XCTestCase {
         defer { UserDefaults().removePersistentDomain(forName: suite) }
         let store = AgentLaneStore(configuration: config, backends: [backend], statusFeed: nil,
                                    defaults: UserDefaults(suiteName: suite)!)
-        store.sync(lanes: [AgentLane(id: "harness", title: "Inventory audit", backendID: "cmd"),
+        store.sync(lanes: [AgentLane(id: "harness", title: "Inventory audit", directory: FileManager.default.temporaryDirectory, backendID: "cmd"),
                            AgentLane(id: "other", title: "Release notes", backendID: "cmd")])
         defer { store.detachAll() }
-        store.open("harness", focus: false, origin: .system)
+        store.open("harness", focus: false, origin: .system, intent: .resume)
         let lane = try XCTUnwrap(store.sessions["harness"])
         let terminal = lane.view
 
         let model = HarnessModel()
-        let root = HarnessRoot(store: store, model: model)
+        let root = HarnessRoot(store: store, model: model).environment(\.controlActiveState, .key)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 640),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -140,6 +140,21 @@ final class ChatBesideTabsHarnessTests: XCTestCase {
                 print("HARNESS \(look) \(width): terminal \(terminal.frame) in \(terminal.superview?.frame ?? .zero) "
                       + "grid \(terminal.getTerminal().cols)x\(terminal.getTerminal().rows) tmux \(windowColumns())")
             }
+        }
+
+        // The width it opens at, and the toolbar's button.
+        window.appearance = NSAppearance(named: .aqua)
+        chat.resetWidth(in: "main")
+        pump(2)
+        try save(hosting, "column-opening.png", in: dir, terminal: terminal)
+        for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let bar = NSHostingView(rootView: HStack(spacing: 16) {
+                AgentChatBesideTabsToggle(store: store, isInAgents: false) {}
+                Image(systemName: AgentsToolbar.agentSymbol)
+            }.font(.title2).labelStyle(.iconOnly).toggleStyle(.button).padding(20))
+            bar.appearance = NSAppearance(named: appearance)
+            bar.frame = NSRect(origin: .zero, size: bar.fittingSize)
+            try save(bar, "dock-button-\(look).png", in: dir)
         }
 
         // Re-hosting: type without Enter, go to Agents and back.

@@ -149,6 +149,7 @@ public struct AgentLaneCommands: Commands {
                     .disabled(!store.canGoForward)
             }
             Divider()
+            NewLaneInFolderMenuItem(store: store, chat: store.chatBesideTabs)
             // The same menu as the list's +, starting in the selected lane's section.
             NewSessionMenuItems(store: store, group: store.newSessionGroupForSelection, bindsShortcut: true, reveal: reveal)
             // The selected lane's own menu, the one its row shows: the same

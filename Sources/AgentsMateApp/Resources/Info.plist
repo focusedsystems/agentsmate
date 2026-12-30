@@ -43,5 +43,18 @@
 	<string>AgentsMate asks your other Macs over ssh which agent sessions they are running.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>systems.focused.devmate.work-card</string>
+			<key>UTTypeDescription</key>
+			<string>DevMate Work Card</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

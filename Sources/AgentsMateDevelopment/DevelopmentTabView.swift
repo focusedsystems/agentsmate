@@ -2,8 +2,8 @@ import DevMateCore
 import DevMateUI
 import SwiftUI
 
-/// One of the DevMate views over every app's repos. Repos, Pulls, Commits,
-/// Pipelines and Skills are one DevMate model over every host, whose lists mix
+/// One of the DevMate views over every app's repos. Pipelines, Pulls, Commits,
+/// Repos and Skills are one DevMate model over every host, whose lists mix
 /// the hosts with a chip for each, as in every other app, and so is Projects.
 public struct DevelopmentTabView: View {
     @ObservedObject var hub: DevelopmentHub

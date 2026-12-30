@@ -117,7 +117,7 @@ final class ColumnDragTmuxTests: XCTestCase {
             let handle = try XCTUnwrap(find(ColumnResizeHandle.HandleView.self, in: host))
             return host.bounds.width - handle.convert(NSPoint(x: handle.bounds.midX, y: 0), to: host).x - 0.5
         }
-        XCTAssertEqual(try shownWidth(), ChatBesideTabs.defaultWidth, accuracy: 1)
+        XCTAssertEqual(try shownWidth(), 2200 * ChatBesideTabs.defaultFraction, accuracy: 1)
         XCTAssertNil(saved(), "a layout pass saves nothing")
 
         let handle = try XCTUnwrap(find(ColumnResizeHandle.HandleView.self, in: host))
@@ -125,20 +125,20 @@ final class ColumnDragTmuxTests: XCTestCase {
         handle.mouseDown(with: mouse(.leftMouseDown, x: x, window: window))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: x - 800, window: window))
         settle(host, 0.1)
-        XCTAssertEqual(try shownWidth(), 1240, accuracy: 1, "past the old 900 point cap")
+        XCTAssertEqual(try shownWidth(), 660 + 800, accuracy: 1, "past the old 900 point cap")
         XCTAssertNil(saved(), "nothing is saved mid-drag")
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: x - 60, window: window))
         handle.mouseUp(with: mouse(.leftMouseUp, x: x - 60, window: window))
         settle(host, 0.1)
-        XCTAssertEqual(try shownWidth(), 500, accuracy: 1)
-        XCTAssertEqual(try XCTUnwrap(saved()), 500, accuracy: 1)
+        XCTAssertEqual(try shownWidth(), 660 + 60, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(saved()), 660 + 60, accuracy: 1)
 
         let again = try XCTUnwrap(find(ColumnResizeHandle.HandleView.self, in: host))
         again.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: x, y: 400), modifierFlags: [],
                                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                                  eventNumber: 0, clickCount: 2, pressure: 1)!)
         settle(host, 0.1)
-        XCTAssertEqual(try shownWidth(), ChatBesideTabs.defaultWidth, accuracy: 1)
+        XCTAssertEqual(try shownWidth(), 2200 * ChatBesideTabs.defaultFraction, accuracy: 1)
         XCTAssertNil(saved())
     }
 

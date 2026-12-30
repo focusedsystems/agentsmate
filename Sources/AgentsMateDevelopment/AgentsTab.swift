@@ -1,11 +1,11 @@
 import AgentsMateStatus
 import DevMateUI
 
-/// The window's views, in the order of the toolbar control and ⌘1 to ⌘6.
+/// The window's views, in the order of the toolbar control and ⌘1 to ⌘7.
 public enum AgentsTab: String, CaseIterable, Identifiable, Sendable {
     /// Agents, then the Development views in the order every app shows them,
     /// then Projects.
-    case agents, repos, pulls, commits, pipelines, skills, projects
+    case agents, pipelines, pulls, commits, repos, skills, projects
 
     public var id: String { rawValue }
 

@@ -2,6 +2,7 @@ import SwiftUI
 import AgentsMate
 import AgentsMateDevelopment
 import AgentsMateStatus
+import DevMateUI
 
 /// A dashboard of every agent on every Mac, across every agent app. It runs
 /// no lanes itself: a card opens its lane in the app that has it.
@@ -19,7 +20,11 @@ struct AgentsMateApp: App {
                 .frame(minWidth: 820, minHeight: 480)
         }
         .defaultSize(width: 1280, height: 820)
-        .commands { BoardCommands(model: model, ask: ask, hub: hub, selection: $selection, tabRaw: $tabRaw) }
+        .commands {
+            BoardCommands(model: model, ask: ask, hub: hub, selection: $selection, tabRaw: $tabRaw)
+            // DevMate's Projects menu, as in every app: New Item, Edit, Show on Map and the rest.
+            ProjectsCommands()
+        }
     }
 }
 
@@ -62,7 +67,7 @@ private struct RootView: View {
                     ForEach(AgentsTab.allCases) { Text($0.title).tag($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
-                .help("Agents, or the pull requests, pipelines, commits, repos and projects of every app (⌘1 to ⌘6)")
+                .help("Agents, or the pipelines, pull requests, commits, repos, skills and projects of every app (⌘1 to ⌘7)")
             }
         }
         .onAppear {
@@ -116,7 +121,8 @@ private struct BoardCommands: Commands {
             Button("Reload Now") {
                 if AgentsTab(saved: tabRaw) == .agents { model.refresh(remote: true) } else { hub.refresh() }
             }
-            .keyboardShortcut("r")
+            // In Projects, ⌘R is the Projects menu's Refresh, so the key is never on two items at once.
+            .keyboardShortcut(AgentsTab(saved: tabRaw) == .projects ? nil : KeyboardShortcut("r"))
             Divider()
             Picker("Mac", selection: $hostFilter) {
                 Text("All Macs").tag("")
