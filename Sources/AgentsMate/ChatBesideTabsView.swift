@@ -56,6 +56,7 @@ struct ChatBesideTabsModifier: ViewModifier {
         HStack(spacing: 0) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(ToolbarCentring())
             if isShown {
                 Divider()
                     .frame(width: 1)
