@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/focusedsystems/devmate.git",
       "state" : {
-        "revision" : "516f29a690ed863d5a6bd4ae378e62f91aa85648"
+        "revision" : "63bd6f32fee0c7ed84a38ae9d189a238893b4a12"
       }
     },
     {
