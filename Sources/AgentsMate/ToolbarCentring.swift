@@ -11,25 +11,32 @@ import SwiftUI
 /// left by half the docked agent's width. An inspector that starts under the
 /// toolbar leaves them where they are, so every inspector in the tab is made one.
 ///
-/// Put it behind the tab's content: only split views in the same area change,
-/// never the app's own around it.
+/// Put it behind the tab's content: only the tab's split views change, never
+/// the app's own around it.
 struct ToolbarCentring: NSViewRepresentable {
     func makeNSView(context: Context) -> Watcher { Watcher() }
 
     func updateNSView(_ view: Watcher, context: Context) { view.schedule() }
 
-    /// Takes the full height from every inspector under `root` whose split view is in `area`, in window coordinates.
-    static func apply(under root: NSView, in area: NSRect) {
-        if let split = root as? NSSplitView, let controller = split.delegate as? NSSplitViewController {
-            let frame = split.convert(split.bounds, to: nil)
-            // Across only: the split view reaches up behind the toolbar, and the area starts under it.
-            if frame.minX >= area.minX - 1, frame.maxX <= area.maxX + 1, frame.intersects(area) {
-                for item in controller.splitViewItems where item.behavior == .inspector && item.allowsFullHeightLayout {
-                    item.allowsFullHeightLayout = false
-                }
+    /// Takes the full height from every inspector under `root` that belongs to the tab `marker` is behind: its split
+    /// view is over the marker, and does not hold the marker as the app's own split views around the tab do.
+    static func apply(under root: NSView, behind marker: NSView) {
+        let area = marker.convert(marker.bounds, to: nil)
+        for (controller, split) in splitViews(under: root) where !marker.isDescendant(of: split) {
+            let middle = split.convert(split.bounds, to: nil).midX
+            guard middle > area.minX, middle < area.maxX else { continue }
+            for item in controller.splitViewItems where item.behavior == .inspector && item.allowsFullHeightLayout {
+                item.allowsFullHeightLayout = false
             }
         }
-        for child in root.subviews { apply(under: child, in: area) }
+    }
+
+    static func splitViews(under root: NSView) -> [(NSSplitViewController, NSSplitView)] {
+        var found: [(NSSplitViewController, NSSplitView)] = []
+        if let split = root as? NSSplitView, let controller = split.delegate as? NSSplitViewController {
+            found.append((controller, split))
+        }
+        return found + root.subviews.flatMap(splitViews)
     }
 
     final class Watcher: NSView {
@@ -59,7 +66,7 @@ struct ToolbarCentring: NSViewRepresentable {
                 guard let self else { return }
                 self.pending = false
                 guard let root = self.window?.contentView else { return }
-                ToolbarCentring.apply(under: root, in: self.convert(self.bounds, to: nil))
+                ToolbarCentring.apply(under: root, behind: self)
             }
         }
 
