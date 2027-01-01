@@ -30,7 +30,8 @@ ISO 8601 UTC.
    "folder": "/work/repo", "state": "working", "attached": true, "selected": false,
    "is_parallel": false, "is_top_level": true, "collapsed": false, "column": null,
    "owner_app": "com.example.app", "session_title": "Quarterly review", "host_kind": "local", "run_kind": "tmux"}],
- "all_agents": [], "all_agents_selected": false}
+ "all_agents": [], "all_agents_selected": false,
+ "session_keys": {"own": ["/work/repo", "ab12cd34"], "found": []}}
 ```
 
 ## Fields
@@ -43,6 +44,7 @@ ISO 8601 UTC.
   A row whose session another app on this Mac holds (the row would only say "Open in" that app) is not in the sidebar, so it is not in `rows`. It stays in `all_agents`, with that app named, since All Agents still shows it.
 - `all_agents`: the cards All Agents shows, column by column, with the same fields.
 - `all_agents_selected`: true while All Agents is the view showing, as the sidebar's All Agents button is selected. Added without a new schema version; a file without it reads as false.
+- `session_keys`: what names every session the app lists (agent session ids, tmux names and folders), whatever its search and filters hide. `own` holds the sessions in rows of its own, `found` the ones it only found running. Other apps read it to settle who notifies. Added without a new schema version; a file without it reads as null, and its rows are used instead.
 
 A row:
 
@@ -58,7 +60,7 @@ A row:
 - `attached`: whether the terminal here is attached. `selected`: the row is the open one (never while All Agents is showing).
 - `is_parallel`: a session found for a lane's folder, shown beside or under that lane. `is_top_level`: false when it is indented under its lane.
 - `collapsed`: its section is folded, so the sidebar does not draw the row until it is opened. Such rows are listed.
-- `owner_app`: the bundle id of the app that notifies, badges the Dock and plays sounds for the session: the one the person last worked in for it, else the one that created it, else the lowest bundle id among the apps listing it; this app's own id for a lane that is not shared. Null when the app cannot tell. Added without a new schema version; a file without it reads as null. See [session-owner.md](session-owner.md).
+- `owner_app`: the bundle id of the app that notifies, badges the Dock and plays sounds for the session: among the apps that list it best, the one the person last worked in for it, else the one that created it, else the lowest bundle id; this app's own id for a lane that is not shared. Null when the app cannot tell. Added without a new schema version; a file without it reads as null. See [session-owner.md](session-owner.md).
 - `session_title`: the subtitle the row shows under its name: the title the person gave the agent's session (a Claude `/rename`, a Codex thread name) with a leading "<row name> · " removed, since the row already says that. Null when the row shows none. Added without a new schema version; a file without it reads as null.
 - `host_kind`: `local` when the session runs on this Mac, `remote` on another host. The row's marks draw it. Added without a new schema version; a file without it reads as null.
 - `run_kind`: how the session runs: `tmux`, `bg` (a Claude background session) or `terminal` (a plain terminal or command). With `agent` and `host_kind` it makes the three marks at the end of a row's metadata line. Added without a new schema version; a file without it reads as null.

@@ -15,7 +15,7 @@ otherwise. It maps a session key to the app that last claimed it:
 {"ab12cd34": {"app": "com.example.app", "at": "2026-11-25T18:00:00Z", "created_by": "com.example.app"}}
 ```
 
-- The key is the agent's session id, else the tmux session name, else the lane's folder. An app that knows both an id and a tmux name writes both keys.
+- The key is the agent's session id, else the tmux session name, else the lane's folder. An app that knows both an id and a tmux name writes both keys. A conversation id (a random UUID) and the short id it begins with name the same session, so a claim under either counts for both.
 - `created_by` is optional: the app that made the session.
 - Writes take a lock on `session-owner.json.lock`, go to a temporary file and are renamed into place. The file is mode 600 and its folder 700.
 - A reader treats the file as empty when it is missing, bigger than 1 MB, not owned by the user, writable by group or others, a symbolic link, or not JSON. It skips an entry it cannot read.
@@ -32,9 +32,12 @@ An app claims a session when the person works in it there: selects it, clicks or
 Before posting a notification, or counting a session in the Dock badge, an app asks who owns the session. In order:
 
 1. The lane is not shared (`Configuration.isLaneShared` says no, or is not set): this app. Behaviour is unchanged.
-2. A claim in the file: that app.
-3. The app that created the session, from `created_by`.
-4. The lowest bundle id among this app and the other apps whose `displayed.json` lists the session.
+2. Only the running apps that list the session best are asked: those with a row of their own for it, or, when no app has one, those that found it running. Each app says how it lists a session in `session_keys` in its `displayed.json`. An app with no readable file counts as having the session, and so does one that claimed it less than a minute ago and has not written its file since.
+3. Among them, the newest claim in the file: that app.
+4. The app that created the session, from `created_by`.
+5. The lowest bundle id.
+
+So a claim by an app that only found the session, or no longer lists it, never silences the app that does, and every app comes to the same answer.
 
 The notification path reads the file again just before posting, so a handoff the file watcher has not yet seen still counts. When the file changes, an app that lost a session removes that session's delivered notification and drops it from its badge.
 

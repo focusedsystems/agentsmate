@@ -45,7 +45,7 @@ final class SessionOwnership {
     nonisolated static let heartbeat: TimeInterval = 120
     /// How long after a claim the hub hears of it.
     static let syncDelay: TimeInterval = 1
-    private var peers: (index: [String: Set<String>], at: Date)?
+    private var peers: (index: SessionOwners.PeerIndex, at: Date)?
     private let queue = DispatchQueue(label: "agentsmate.session-owner", qos: .utility)
     /// A claim within this long of the last one by the same app is not written again.
     static let refresh: TimeInterval = 30
@@ -88,7 +88,9 @@ final class SessionOwnership {
         if sharing != nil { syncSoon() }
     }
 
-    func keys(for session: AgentLaneSession) -> SessionOwners.Keys {
+    func keys(for session: AgentLaneSession) -> SessionOwners.Keys { Self.keys(for: session) }
+
+    static func keys(for session: AgentLaneSession) -> SessionOwners.Keys {
         let lane = session.lane
         let running = session.record.flatMap { $0.state == .ended ? nil : $0 }
         return SessionOwners.Keys(sessionIDs: [lane.agentSessionID, running?.agentID, running?.sessionID],
@@ -98,35 +100,19 @@ final class SessionOwnership {
 
     /// Who should notify about `session`. `fresh` reads the file now, for the
     /// moment before a notification, rather than trusting what was last read.
+    /// A session this app only found running is another app's when that app has
+    /// a row for it, whatever this app claimed before.
     func decision(for session: AgentLaneSession, fresh: Bool = false, now: Date = Date()) -> SessionOwners.Decision {
         if fresh { snapshot = SessionOwners.load(file, now: now) }
         let keys = keys(for: session)
-        if store?.isDetached(session.id) == true { return unlistedDecision(keys: keys, now: now) }
-        let shared = isShared?(session.lane) ?? false
+        let found = store?.isDetached(session.id) == true
+        let shared = found || isShared?(session.lane) ?? false
         let reports = self.shared
-        return SessionOwners.decide(keys: keys, me: appID, isShared: shared, snapshot: snapshot.ignoring(uninstalled: installed),
-                                    peers: { self.peerApps(for: keys, now: now) },
+        return SessionOwners.decide(keys: keys, me: appID, isShared: shared, listing: found ? .found : .own,
+                                    snapshot: snapshot.about(keys).ignoring(uninstalled: installed),
+                                    peers: { self.peerIndex(now: now) },
                                     isRunning: isRunning, myHost: sharing?.host,
                                     hostIsFresh: { reports.isFresh($0, now: now) }, now: now)
-    }
-
-    /// Who owns a session this app only found running and does not list as a
-    /// row of its own: never this app. Its own claims on it (made before it
-    /// stopped listing it) are ignored, and the session goes to the app that
-    /// last worked in it, made it, or lists it. Only when no other app does is
-    /// it left to this one, so something still answers for it.
-    private func unlistedDecision(keys: SessionOwners.Keys, now: Date) -> SessionOwners.Decision {
-        var others = snapshot.ignoring(uninstalled: installed)
-        others.entries = others.entries.filter { $0.value.app != appID }
-        func running(_ app: String) -> Bool { isRunning(app) }
-        if let entry = others.owner(for: keys, now: now), running(entry.app) {
-            return .init(owner: entry.app, reason: .recorded)
-        }
-        if let creator = others.creator(for: keys), creator != appID, running(creator) {
-            return .init(owner: creator, reason: .creator)
-        }
-        if let peer = peerApps(for: keys, now: now).filter(running).min() { return .init(owner: peer, reason: .tieBreak) }
-        return .init(owner: appID, reason: .unshared)
     }
 
     func owns(_ session: AgentLaneSession, fresh: Bool = false, now: Date = Date()) -> Bool {
@@ -134,11 +120,11 @@ final class SessionOwnership {
         return decision.owner == appID && (decision.host == nil || decision.host == sharing?.host)
     }
 
-    private func peerApps(for keys: SessionOwners.Keys, now: Date) -> Set<String> {
+    private func peerIndex(now: Date) -> SessionOwners.PeerIndex {
         if peers == nil || now.timeIntervalSince(peers!.at) > Self.peerLifetime {
             peers = (SessionOwners.peerIndex(excluding: appID, now: now), now)
         }
-        return keys.all.reduce(into: Set<String>()) { $0.formUnion(peers?.index[$1] ?? []) }.filter(installed)
+        return peers?.index ?? .init()
     }
 
     /// The person is working in `session` here: this app becomes its owner.
@@ -150,7 +136,7 @@ final class SessionOwnership {
         let creator = keys.all.compactMap { snapshot.entries[$0]?.createdBy }.first ?? (created ? appID : nil)
         let host = sharing?.host
         for key in keys.all {
-            snapshot.entries[key] = .init(app: appID, at: now, createdBy: snapshot.entries[key]?.createdBy ?? creator, host: host)
+            snapshot.set(.init(app: appID, at: now, createdBy: snapshot.entries[key]?.createdBy ?? creator, host: host), for: key)
         }
         let file = file, appID = appID
         queue.async { SessionOwners.claim(keys, app: appID, host: host, created: created, at: now, in: file) }

@@ -208,6 +208,16 @@ final class SessionOwnerTests: XCTestCase {
         XCTAssertEqual(a.ownerApp(of: row), "app.a")
     }
 
+    func testTheExportTellsItsOwnRowsFromTheOnesItFound() throws {
+        let a = finder("app.a")
+        let id = try XCTUnwrap(a.detachedIDs.first)
+        XCTAssertEqual(a.displayedExport().sessionKeys, .init(found: ["/work/repo", "lane-x", "sess-1"]))
+        a.adopt(id, into: nil, attach: false)
+        let keys = try XCTUnwrap(a.displayedExport().sessionKeys)
+        XCTAssertEqual(keys.found, [], "a found row the person kept is the app's own, though its id is the same")
+        XCTAssertTrue(keys.own.contains("lane-x"))
+    }
+
     func testSharingStartsAtLaunchWithoutAnyRestore() throws {
         let previous = AgentLaneStore.sharedLanesStartDelay
         AgentLaneStore.sharedLanesStartDelay = 0.05
