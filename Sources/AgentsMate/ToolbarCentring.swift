@@ -10,6 +10,7 @@ import SwiftUI
 /// agent docked that split view is only as wide as the tab, so the tabs slid
 /// left by half the docked agent's width. An inspector that starts under the
 /// toolbar leaves them where they are, so every inspector in the tab is made one.
+/// macOS 27.3 follows this; 27.0 does not, and there the tabs still move.
 ///
 /// Put it behind the tab's content: only the tab's split views change, never
 /// the app's own around it.

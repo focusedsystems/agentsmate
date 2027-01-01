@@ -101,9 +101,22 @@ final class ToolbarCentringTests: XCTestCase {
         XCTAssertEqual(try tabs(window).midX, closed.midX, accuracy: 1, "\(name), closed again")
     }
 
+    /// macOS 27.0.1 centres the toolbar over the tab even when its inspector starts under the toolbar, so the tabs
+    /// still move there. 27.3.1 does not.
+    private func needsCentringThatFollowsTheInspector() throws {
+        let fixed = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        try XCTSkipUnless(ProcessInfo.processInfo.isOperatingSystemAtLeast(fixed), "this macOS ignores the inspector's height")
+    }
+
     func testAPlainTab() throws { try check(.plain, "plain") }
-    func testATabWithADetailsPanelClosed() throws { try check(.details, "details closed") }
-    func testATabWithADetailsPanelOpen() throws { try check(.detailsOpen, "details open") }
+    func testATabWithADetailsPanelClosed() throws {
+        try needsCentringThatFollowsTheInspector()
+        try check(.details, "details closed")
+    }
+    func testATabWithADetailsPanelOpen() throws {
+        try needsCentringThatFollowsTheInspector()
+        try check(.detailsOpen, "details open")
+    }
     func testATabWithAListAndADetailSideBySide() throws { try check(.split, "split") }
 
     /// An inspector beside the tab or around it, and a split view's other sides, keep their full height.
