@@ -310,7 +310,7 @@ enum DetachedSessions {
     }
 
     /// What every found row's id starts with.
-    static let laneIDPrefix = "agentsmate.detached:"
+    static let laneIDPrefix = DisplayedExport.foundLanePrefix
 
     /// The id a detached row gets, the same at every launch so its
     /// selection and any name the person gives it stay.

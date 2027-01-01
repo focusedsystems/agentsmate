@@ -44,7 +44,7 @@ final class DisplayedSchemaTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
         XCTAssertEqual(object["schema_version"] as? Int, 1)
         XCTAssertEqual(Set(object.keys), ["schema_version", "app", "written_at", "last_discovery_finished_at", "filter",
-                                          "counts", "rows", "all_agents", "all_agents_selected"])
+                                          "counts", "rows", "all_agents", "all_agents_selected", "session_keys"])
         XCTAssertTrue(object["last_discovery_finished_at"] is NSNull)
         let app = try XCTUnwrap(object["app"] as? [String: Any])
         XCTAssertEqual(Set(app.keys), ["bundle_id", "version", "build", "agentsmate_commit"])

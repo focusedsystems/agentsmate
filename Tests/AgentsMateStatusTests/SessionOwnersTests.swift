@@ -41,7 +41,7 @@ final class SessionOwnersTests: XCTestCase {
         XCTAssertEqual(onlyGone.owner(for: keys, now: now)?.app, "app.here")
         let decision = SessionOwners.decide(keys: keys, me: "app.me", isShared: true,
                                             snapshot: SessionOwners.load(file, now: now).ignoring { $0 != "app.gone" },
-                                            peers: { ["app.gone"] }, now: now)
+                                            peers: { self.index(own: ["app.gone"]) }, now: now)
         XCTAssertNotEqual(decision.owner, "app.gone")
     }
 
@@ -129,7 +129,7 @@ final class SessionOwnersTests: XCTestCase {
 
     func testFallbackOrder() {
         let none = SessionOwners.Snapshot()
-        let peers: () -> Set<String> = { ["app.c", "app.b"] }
+        let peers = { self.index(own: ["app.c", "app.b"]) }
         // A lane that is not shared is this app's, whatever the file says.
         let recorded = SessionOwners.Snapshot(entries: ["s1": .init(app: "app.z", at: now, createdBy: "app.y")])
         XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.m", isShared: false, snapshot: recorded, peers: peers, now: now),
@@ -146,11 +146,11 @@ final class SessionOwnersTests: XCTestCase {
                        .init(owner: "app.b", reason: .tieBreak))
         XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.a", isShared: true, snapshot: none, peers: peers, now: now),
                        .init(owner: "app.a", reason: .tieBreak))
-        XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.m", isShared: true, snapshot: none, peers: { [] }, now: now).owner, "app.m")
+        XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.m", isShared: true, snapshot: none, peers: { .init() }, now: now).owner, "app.m")
     }
 
     func testAnOwnerThatIsNotRunningIsPassedOver() {
-        let peers: () -> Set<String> = { ["app.c", "app.b"] }
+        let peers = { self.index(own: ["app.c", "app.b"]) }
         let entry = SessionOwners.Entry(app: "app.z", at: now, createdBy: "app.y")
         let snapshot = SessionOwners.Snapshot(entries: ["s1": entry])
         func decide(_ running: Set<String>) -> SessionOwners.Decision {
@@ -174,8 +174,96 @@ final class SessionOwnersTests: XCTestCase {
             try DisplayedExport.write(try export.encoded(), to: DisplayedExport.standardURL(bundleID: app, environment: environment))
         }
         let index = SessionOwners.peerIndex(excluding: "app.a", environment: environment)
-        XCTAssertEqual(index["s1"], ["app.b"])
-        XCTAssertEqual(index["s9"], ["app.c"])
+        XCTAssertEqual(index.apps(listing: .init(sessionIDs: ["s1"])), ["app.b"])
+        XCTAssertEqual(index.apps(listing: .init(sessionIDs: ["s9"])), ["app.c"])
+    }
+
+    /// What other apps list for the session `s1`, written just now.
+    private func index(own: [String] = [], found: [String] = [], neither: [String] = [], key: String = "s1", writtenAt: Date? = nil)
+        -> SessionOwners.PeerIndex {
+        var index = SessionOwners.PeerIndex()
+        for app in own { index.add(app, own: [key], writtenAt: writtenAt ?? now) }
+        for app in found { index.add(app, own: [], found: [key], writtenAt: writtenAt ?? now) }
+        for app in neither { index.add(app, own: ["another"], writtenAt: writtenAt ?? now) }
+        return index
+    }
+
+    private let fullID = "ab12cd34-0000-4000-8000-000000000001"
+
+    func testTwoClaimsUnderTheShortAndTheFullIDSettleOnOneApp() {
+        // app.found claimed the short id last, but only found the session; app.own has a row for it and an older claim.
+        let snapshot = SessionOwners.Snapshot(entries: ["ab12cd34": .init(app: "app.found", at: now),
+                                                        fullID: .init(app: "app.own", at: now.addingTimeInterval(-9 * 24 * 3600))])
+        for ids in [["ab12cd34"], [fullID], ["ab12cd34", fullID]] {
+            let keys = SessionOwners.Keys(sessionIDs: ids)
+            XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.own", isShared: true, listing: .own, snapshot: snapshot,
+                                                peers: { self.index(found: ["app.found"], key: "ab12cd34") }, now: now).owner, "app.own")
+            XCTAssertEqual(SessionOwners.decide(keys: keys, me: "app.found", isShared: true, listing: .found, snapshot: snapshot,
+                                                peers: { self.index(own: ["app.own"], key: self.fullID) }, now: now).owner, "app.own")
+        }
+    }
+
+    func testAClaimByAnAppThatNoLongerListsTheSessionDoesNotSilenceTheOneThatDoes() {
+        let claimed = now.addingTimeInterval(-3600)
+        let snapshot = SessionOwners.Snapshot(entries: ["s1": .init(app: "app.gone", at: claimed, createdBy: "app.gone")])
+        func owner(_ peers: SessionOwners.PeerIndex, _ listing: SessionOwners.Listing = .found) -> String {
+            SessionOwners.decide(keys: keys, me: "app.me", isShared: true, listing: listing, snapshot: snapshot, peers: { peers }, now: now).owner
+        }
+        XCTAssertEqual(owner(index(neither: ["app.gone"])), "app.me")
+        XCTAssertEqual(owner(index(neither: ["app.gone"]), .own), "app.me")
+        XCTAssertEqual(owner(index()), "app.gone", "an app that has not said what it lists keeps its claim")
+        XCTAssertEqual(owner(index(own: ["app.gone"])), "app.gone")
+        XCTAssertEqual(owner(index(found: ["app.gone"])), "app.gone", "both only found it: the one that worked in it")
+    }
+
+    func testAClaimJustMadeStandsUntilItsAppHasWrittenWhatItLists() {
+        let snapshot = SessionOwners.Snapshot(entries: ["s1": .init(app: "app.new", at: now)])
+        func owner(after seconds: TimeInterval) -> String {
+            SessionOwners.decide(keys: keys, me: "app.me", isShared: true, snapshot: snapshot,
+                                 peers: { self.index(neither: ["app.new"], writtenAt: self.now.addingTimeInterval(-5)) },
+                                 now: now.addingTimeInterval(seconds)).owner
+        }
+        XCTAssertEqual(owner(after: 1), "app.new")
+        XCTAssertEqual(owner(after: SessionOwners.exportGrace + 1), "app.me")
+    }
+
+    /// Every app that lists a session names the same owner, whatever the claims and whoever lists it how.
+    func testEveryAppNamesTheSameOwner() {
+        let apps = ["app.a", "app.b", "app.c"]
+        let listings: [SessionOwners.Listing] = [.none, .found, .own]
+        let claims: [String?] = [nil] + apps
+        for la in listings { for lb in listings { for lc in listings { for short in claims { for full in claims { for creator in claims {
+            let how = [la, lb, lc]
+            var entries: [String: SessionOwners.Entry] = [:]
+            if let short { entries["ab12cd34"] = .init(app: short, at: now.addingTimeInterval(-600)) }
+            if let full { entries[fullID] = .init(app: full, at: now.addingTimeInterval(-1200), createdBy: creator) }
+            var owners = Set<String>()
+            for (me, listing) in zip(apps, how) where listing != .none {
+                var index = SessionOwners.PeerIndex()
+                for (app, other) in zip(apps, how) where app != me {
+                    index.add(app, own: other == .own ? [fullID] : [], found: other == .found ? ["ab12cd34"] : [], writtenAt: now)
+                }
+                let ids = listing == .own ? [fullID] : ["ab12cd34"]
+                owners.insert(SessionOwners.decide(keys: .init(sessionIDs: ids), me: me, isShared: true, listing: listing,
+                                                   snapshot: .init(entries: entries), peers: { index }, now: now).owner)
+            }
+            guard how.contains(where: { $0 != .none }) else { continue }
+            XCTAssertEqual(owners.count, 1, "\(how) \(entries)")
+            if let owner = owners.first, let at = apps.firstIndex(of: owner) { XCTAssertEqual(how[at], how.max(), "an app that lists it best") }
+        } } } } } }
+    }
+
+    func testOnlyARandomIDHasAShortForm() {
+        XCTAssertEqual(SessionOwners.shortID(of: fullID), "ab12cd34")
+        XCTAssertNil(SessionOwners.shortID(of: "01a2c4a4-ec7a-78d2-814e-000000000001"), "a time-ordered id shares its start with others")
+        XCTAssertNil(SessionOwners.shortID(of: "ab12cd34"))
+        XCTAssertNil(SessionOwners.shortID(of: "lane-with-a-name-thirty-six-long-4xx"))
+    }
+
+    func testAFileFromBeforeTheKeysIsReadFromItsRows() {
+        let rows = [DisplayedExport.Row(title: "t", laneID: "l", backend: "tmux", sessionID: "s1", state: .working),
+                    DisplayedExport.Row(title: "f", laneID: DisplayedExport.foundLanePrefix + "x", backend: "claude-bg", sessionID: "s2", state: .idle)]
+        XCTAssertEqual(DisplayedExport.SessionKeys(rows: rows), .init(own: ["s1"], found: ["s2"]))
     }
 
     func testOwnerAppIsAdditiveInTheDisplayedExport() throws {

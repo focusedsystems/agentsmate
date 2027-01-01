@@ -263,6 +263,33 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
         }
     }
 
+    /// What names every session the app lists, whatever its search and filters
+    /// hide, for the other apps to settle who notifies (``SessionOwners``).
+    public struct SessionKeys: Codable, Equatable, Sendable {
+        /// The sessions in rows of the app's own: agent session ids, tmux names and folders.
+        public var own: [String]
+        /// The sessions it only found running.
+        public var found: [String]
+
+        public init(own: [String] = [], found: [String] = []) {
+            self.own = own
+            self.found = found
+        }
+
+        /// What `rows` say, for a file that does not list its keys.
+        public init(rows: [Row]) {
+            func keys(_ rows: [Row]) -> [String] {
+                Set(rows.flatMap { [$0.sessionID, $0.attachedSessionID, $0.sessionName, $0.folder] }
+                    .compactMap { $0 }.filter { !$0.isEmpty }).sorted()
+            }
+            self.init(own: keys(rows.filter { !$0.laneID.hasPrefix(DisplayedExport.foundLanePrefix) }),
+                      found: keys(rows.filter { $0.laneID.hasPrefix(DisplayedExport.foundLanePrefix) }))
+        }
+    }
+
+    /// What the lane id of a session the app found running begins with.
+    public static let foundLanePrefix = "agentsmate.detached:"
+
     public var schemaVersion: Int
     public var app: App
     /// Set when the file is written; not part of what ``sameContent(as:)`` compares.
@@ -278,9 +305,14 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
     /// button is selected. Added without a new schema version; a file
     /// written before it reads as false.
     public var allAgentsSelected: Bool
+    /// Every session the app lists. Added without a new schema version; a
+    /// file written before it reads as nil.
+    public var sessionKeys: SessionKeys?
 
     public init(app: App, writtenAt: Date? = nil, lastDiscoveryFinishedAt: Date? = nil, filter: Filter = .init(),
-                counts: Counts = .init(), rows: [Row] = [], allAgents: [Row] = [], allAgentsSelected: Bool = false) {
+                counts: Counts = .init(), rows: [Row] = [], allAgents: [Row] = [], allAgentsSelected: Bool = false,
+                sessionKeys: SessionKeys? = nil) {
+        self.sessionKeys = sessionKeys
         self.allAgentsSelected = allAgentsSelected
         self.schemaVersion = Self.schemaVersion
         self.app = app
@@ -295,7 +327,7 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version", app, writtenAt = "written_at",
              lastDiscoveryFinishedAt = "last_discovery_finished_at", filter, counts, rows,
-             allAgents = "all_agents", allAgentsSelected = "all_agents_selected"
+             allAgents = "all_agents", allAgentsSelected = "all_agents_selected", sessionKeys = "session_keys"
     }
 
     public init(from decoder: Decoder) throws {
@@ -309,6 +341,7 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
         rows = try c.decode([Row].self, forKey: .rows)
         allAgents = try c.decode([Row].self, forKey: .allAgents)
         allAgentsSelected = try c.decodeIfPresent(Bool.self, forKey: .allAgentsSelected) ?? false
+        sessionKeys = try c.decodeIfPresent(SessionKeys.self, forKey: .sessionKeys)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -322,6 +355,7 @@ public struct DisplayedExport: Codable, Equatable, Sendable {
         try c.encode(rows, forKey: .rows)
         try c.encode(allAgents, forKey: .allAgents)
         try c.encode(allAgentsSelected, forKey: .allAgentsSelected)
+        try c.encode(sessionKeys, forKey: .sessionKeys)
     }
 
     /// Whether `other` shows the same things, ignoring when it was written.

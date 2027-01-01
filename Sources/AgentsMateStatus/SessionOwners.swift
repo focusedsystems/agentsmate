@@ -45,6 +45,8 @@ public enum SessionOwners {
             for value in sessionIDs + [tmuxName] {
                 if let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty, !keys.contains(value) { keys.append(value) }
             }
+            // A session known by its conversation id is also known by the short id that begins it.
+            for short in sessionIDs.compactMap({ $0.flatMap(SessionOwners.shortID(of:)) }) where !keys.contains(short) { keys.append(short) }
             if keys.isEmpty, let folder = folder?.trimmingCharacters(in: .whitespaces), !folder.isEmpty { keys = [folder] }
             all = keys
         }
@@ -52,15 +54,46 @@ public enum SessionOwners {
         public var isEmpty: Bool { all.isEmpty }
     }
 
-    public struct Snapshot: Equatable, Sendable {
-        public var entries: [String: Entry]
+    /// The short id a conversation id begins with, which is how Claude's background list names the session. Nil for
+    /// anything but a random (version 4) UUID: a time-ordered one begins with the time, so two sessions can share it.
+    public static func shortID(of id: String) -> String? {
+        let bytes = Array(id.trimmingCharacters(in: .whitespaces).utf8)
+        guard bytes.count == 36, bytes[14] == UInt8(ascii: "4"), UUID(uuidString: String(decoding: bytes, as: UTF8.self)) != nil
+        else { return nil }
+        return String(decoding: bytes.prefix(8), as: UTF8.self).lowercased()
+    }
 
-        public init(entries: [String: Entry] = [:]) { self.entries = entries }
+    public struct Snapshot: Equatable, Sendable {
+        public private(set) var entries: [String: Entry]
+        /// The full ids among ``entries``, by their short id.
+        private var fullIDs: [String: Set<String>] = [:]
+
+        public init(entries: [String: Entry] = [:]) {
+            self.entries = entries
+            for key in entries.keys { if let short = SessionOwners.shortID(of: key) { fullIDs[short, default: []].insert(key) } }
+        }
+
+        /// Record `entry` under `key`.
+        public mutating func set(_ entry: Entry, for key: String) {
+            entries[key] = entry
+            if let short = SessionOwners.shortID(of: key) { fullIDs[short, default: []].insert(key) }
+        }
+
+        /// Only the entries about the session `keys` name. An entry under its full id counts for an app that knows
+        /// only the short one, so every app decides from the same claims.
+        public func about(_ keys: Keys) -> Snapshot {
+            var found: [String: Entry] = [:]
+            for key in keys.all {
+                if let entry = entries[key] { found[key] = entry }
+                for full in fullIDs[key] ?? [] { found[full] = entries[full] }
+            }
+            return Snapshot(entries: found)
+        }
 
         /// The freshest claim among `keys` that is not older than ``ownerMaxAge``
         /// (nor further ahead of `now` than ``clockSkew``).
         public func owner(for keys: Keys, now: Date = Date()) -> Entry? {
-            keys.all.compactMap { entries[$0] }
+            about(keys).entries.values
                 .filter { now.timeIntervalSince($0.at) <= SessionOwners.ownerMaxAge && $0.at.timeIntervalSince(now) <= SessionOwners.clockSkew }
                 .max { ($0.at, $0.app) < ($1.at, $1.app) }
         }
@@ -80,7 +113,7 @@ public enum SessionOwners {
 
         /// The app that made the session, when an entry says.
         public func creator(for keys: Keys) -> String? {
-            keys.all.compactMap { entries[$0] }.sorted { ($0.at, $0.app) > ($1.at, $1.app) }.compactMap(\.createdBy).first
+            about(keys).entries.values.sorted { ($0.at, $0.app) > ($1.at, $1.app) }.compactMap(\.createdBy).first
         }
     }
 
@@ -159,7 +192,9 @@ public enum SessionOwners {
     /// Forget the session `keys` name.
     @discardableResult
     public static func release(_ keys: Keys, in url: URL, now: Date = Date()) -> Bool {
-        update(url, now: now) { entries in for key in keys.all { entries.removeValue(forKey: key) } }
+        update(url, now: now) { entries in
+            for key in Snapshot(entries: entries).about(keys).entries.keys { entries.removeValue(forKey: key) }
+        }
     }
 
     static func update(_ url: URL, now: Date, _ change: (inout [String: Entry]) -> Void) -> Bool {
@@ -316,26 +351,48 @@ public enum SessionOwners {
         }
     }
 
+    /// How an app lists a session.
+    public enum Listing: Int, Comparable, Sendable {
+        /// Not at all, as its `displayed.json` says.
+        case none
+        /// As a session it found running, in no row of its own.
+        case found
+        /// As a row of its own, or the app has not said what it lists.
+        case own
+
+        public static func < (a: Listing, b: Listing) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    /// How long a claim stands for a row its app has not written to its `displayed.json` yet.
+    public static let exportGrace: TimeInterval = 60
+
     /// The app that should notify about the session `keys` name: this app
-    /// (`me`) for an unshared lane; else the app that last worked in it; else
-    /// the app that created it; else the lowest bundle id among `peers` (the
-    /// other apps that list the session) and `me`.
+    /// (`me`) for an unshared lane, else one app among those that are running.
+    ///
+    /// Only the apps that list the session best are asked: those with a row of
+    /// their own for it, or, when there is none, those that found it running.
+    /// A claim by an app that lists it less well, or no longer, does not
+    /// silence the one that does. Among them it is the app that last worked in
+    /// it; else the app that created it; else the lowest bundle id. `listing`
+    /// says how this app lists it and `peers` how the others do, so every app
+    /// comes to the same answer.
     ///
     /// An app that is not running (`isRunning` says no; this app always is)
-    /// cannot notify, so it is passed over at each step and the next applies:
+    /// cannot notify, so it is passed over:
     /// an alert that needs the person is never left to a closed app.
     ///
-    /// With `myHost`, a claim made on another Mac is that Mac's: its app is
-    /// the owner whatever bundle id this app has, and this app stays silent,
-    /// as long as `hostIsFresh` says that Mac has reported in lately. When it
-    /// has not, the claim is ignored and the rules above decide locally. That
-    /// holds for an unshared lane too, but only for a claim by this same app,
-    /// since no other app lists the lane.
-    public static func decide(keys: Keys, me: String, isShared: Bool, snapshot: Snapshot,
-                              peers: () -> Set<String>, isRunning: (String) -> Bool = { _ in true },
+    /// With `myHost`, the newest claim decides which Mac speaks. One made on
+    /// another Mac is that Mac's: its app is the owner whatever bundle id this
+    /// app has, and this app stays silent, as long as `hostIsFresh` says that
+    /// Mac has reported in lately. When it has not, its claims are ignored and
+    /// the rules above decide locally. That holds for an unshared lane too,
+    /// but only for a claim by this same app, since no other app lists the lane.
+    public static func decide(keys: Keys, me: String, isShared: Bool, listing: Listing = .own, snapshot: Snapshot,
+                              peers: () -> PeerIndex, isRunning: (String) -> Bool = { _ in true },
                               myHost: String? = nil, hostIsFresh: (String) -> Bool = { _ in false },
                               now: Date = Date()) -> Decision {
-        let latest = snapshot.owner(for: keys, now: now)
+        let about = snapshot.about(keys)
+        let latest = about.owner(for: keys, now: now)
         var remote: Entry?
         if let latest, let myHost, let host = latest.host, host != myHost, hostIsFresh(host) { remote = latest }
         if !isShared {
@@ -343,12 +400,23 @@ public enum SessionOwners {
             return Decision(owner: me, reason: .unshared)
         }
         if let remote { return Decision(owner: remote.app, reason: .recorded, host: remote.host) }
-        func running(_ app: String) -> Bool { app == me || isRunning(app) }
-        if let entry = latest, entry.host == nil || myHost == nil || entry.host == myHost, running(entry.app) {
+
+        let index = peers()
+        let claims = about.entries.filter { myHost == nil || $0.value.host == nil || $0.value.host == myHost }
+        let creator = about.creator(for: keys)
+        var listings = [me: listing]
+        for app in index.apps(listing: keys).union(claims.values.map(\.app)).union([creator].compactMap { $0 })
+            where app != me && isRunning(app) {
+            let claimed = claims.values.filter { $0.app == app }.map(\.at).max()
+            listings[app] = index.listing(of: app, keys: keys, claimedAt: claimed, now: now)
+        }
+        let best = listings.values.max() ?? listing
+        let able = Set(listings.filter { $0.value == best }.keys)
+        if let entry = Snapshot(entries: claims.filter { able.contains($0.value.app) }).owner(for: keys, now: now) {
             return Decision(owner: entry.app, reason: .recorded)
         }
-        if let creator = snapshot.creator(for: keys), running(creator) { return Decision(owner: creator, reason: .creator) }
-        return Decision(owner: (peers().filter { running($0) }.union([me])).min() ?? me, reason: .tieBreak)
+        if let creator, able.contains(creator) { return Decision(owner: creator, reason: .creator) }
+        return Decision(owner: able.min() ?? me, reason: .tieBreak)
     }
 
     // MARK: Other apps listing a session
@@ -356,24 +424,54 @@ public enum SessionOwners {
     /// How old another app's `displayed.json` may be and still say what it lists.
     public static let peerMaxAge: TimeInterval = 7 * 24 * 3600
 
-    /// For each session key, the bundle ids of the other apps whose
-    /// `displayed.json` lists it, from `<state home>/agentsmate/<bundle id>/`.
-    /// A file that is not private, or old, is skipped.
+    /// What the other apps list, as their `displayed.json` files say.
+    public struct PeerIndex: Equatable, Sendable {
+        /// When each app whose file could be read wrote it.
+        public private(set) var writtenAt: [String: Date] = [:]
+        private var own: [String: Set<String>] = [:]
+        private var found: [String: Set<String>] = [:]
+
+        public init() {}
+
+        /// Record that `app` wrote what it lists: the keys of its own rows and of the sessions it only found.
+        public mutating func add(_ app: String, own: [String], found: [String] = [], writtenAt: Date) {
+            self.writtenAt[app] = writtenAt
+            for key in own { for form in Self.forms(of: key) { self.own[form, default: []].insert(app) } }
+            for key in found { for form in Self.forms(of: key) { self.found[form, default: []].insert(app) } }
+        }
+
+        private static func forms(of key: String) -> [String] { [key] + [SessionOwners.shortID(of: key)].compactMap { $0 } }
+
+        /// The apps that list the session, whichever way.
+        public func apps(listing keys: Keys) -> Set<String> {
+            keys.all.reduce(into: []) { $0.formUnion(own[$1] ?? []); $0.formUnion(found[$1] ?? []) }
+        }
+
+        /// How `app` lists the session. An app whose file could not be read counts as having it, as does one that
+        /// claimed it a moment ago and has not written its file since.
+        func listing(of app: String, keys: Keys, claimedAt: Date?, now: Date) -> Listing {
+            guard let written = writtenAt[app] else { return .own }
+            if keys.all.contains(where: { own[$0]?.contains(app) == true }) { return .own }
+            if let claimedAt, claimedAt > written, now.timeIntervalSince(claimedAt) <= SessionOwners.exportGrace { return .own }
+            return keys.all.contains { found[$0]?.contains(app) == true } ? .found : .none
+        }
+    }
+
+    /// What the other apps list, from `<state home>/agentsmate/<bundle id>/displayed.json`.
+    /// A file that is not private, or old, is skipped. One from before
+    /// ``DisplayedExport/sessionKeys`` is read from its rows.
     public static func peerIndex(excluding me: String, now: Date = Date(),
-                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: Set<String>] {
+                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> PeerIndex {
         let root = DisplayedExport.agentsMateStateDirectory(environment: environment)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        var index: [String: Set<String>] = [:]
+        var index = PeerIndex()
         for name in names where !name.hasPrefix(".") {
             let file = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("displayed.json")
             guard let data = readPrivate(file), let export = try? DisplayedExport.decoder.decode(DisplayedExport.self, from: data),
                   export.schemaVersion == DisplayedExport.schemaVersion, export.app.bundleID != me,
-                  now.timeIntervalSince(export.writtenAt ?? .distantPast) <= peerMaxAge else { continue }
-            for row in export.rows + export.allAgents {
-                for key in [row.sessionID, row.attachedSessionID, row.sessionName, row.folder] {
-                    if let key, !key.isEmpty { index[key, default: []].insert(export.app.bundleID) }
-                }
-            }
+                  let written = export.writtenAt, now.timeIntervalSince(written) <= peerMaxAge else { continue }
+            let keys = export.sessionKeys ?? DisplayedExport.SessionKeys(rows: export.rows + export.allAgents)
+            index.add(export.app.bundleID, own: keys.own, found: keys.found, writtenAt: written)
         }
         return index
     }

@@ -242,7 +242,19 @@ extension AgentLaneStore {
                           statuses: LaneStatusFilter.allCases.filter(filters.contains).map(Self.exportName),
                           search: search.isEmpty ? nil : search, sidebarSearch: sidebarQuery.isEmpty ? nil : sidebarQuery),
             counts: .init(needsYou: totals.needsYou, working: totals.working, idleOrDone: totals.recent),
-            rows: rows, allAgents: cards, allAgentsSelected: isHomeShown)
+            rows: rows, allAgents: cards, allAgentsSelected: isHomeShown, sessionKeys: sessionKeys())
+    }
+
+    /// What names every session this app lists, told apart by whether it has a row of its own. A found row the person
+    /// kept is one of the app's own, though its id still says it was found.
+    private func sessionKeys() -> DisplayedExport.SessionKeys {
+        var own = Set<String>(), found = Set<String>()
+        for session in sessions.values {
+            let lane = session.lane
+            let keys = SessionOwnership.keys(for: session).all + [lane.directory?.path].compactMap { $0 }
+            if isDetached(session.id) { found.formUnion(keys) } else { own.formUnion(keys) }
+        }
+        return .init(own: own.sorted(), found: found.sorted())
     }
 
     private static func exportName(_ filter: LaneStatusFilter) -> String {
