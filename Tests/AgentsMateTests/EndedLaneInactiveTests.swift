@@ -112,6 +112,27 @@ final class EndedLaneInactiveTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    func testASessionThatWaitsForThePersonShowsUnderOpenWithNothingAttached() {
+        for state in [LaneState.waitingForInput, .permissionRequested] {
+            let s = store(lanes: [lane("a", backend: "cx", match: .lane("cx-alpha"))])
+            let session = s.sessions["a"]!
+            endTerminal(session)
+            session.update(record: record("codex", state, lane: "cx-alpha", at: after), polled: nil, remote: nil, exact: true)
+            XCTAssertFalse(session.isActive, "nothing is attached or being attached")
+            XCTAssertTrue(admitsActive(session), "a session asking \(state) is listed under Open")
+            XCTAssertTrue(starts.isEmpty, "and nothing starts by itself")
+        }
+    }
+
+    func testASessionThatOnlyRunsWithNothingAttachedStaysOutOfOpen() {
+        let s = store(lanes: [lane("a", backend: "cx", match: .lane("cx-alpha"))])
+        let session = s.sessions["a"]!
+        endTerminal(session)
+        session.update(record: record("codex", .running, lane: "cx-alpha", at: after), polled: nil, remote: nil, exact: true)
+        XCTAssertFalse(session.isActive)
+        XCTAssertFalse(admitsActive(session))
+    }
+
     func testAnEndRecordAfterwardsKeepsItInactive() {
         let s = store(lanes: [lane("a", backend: "cx", match: .lane("cx-alpha"))])
         let session = s.sessions["a"]!
