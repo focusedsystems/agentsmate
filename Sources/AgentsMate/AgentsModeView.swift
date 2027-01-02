@@ -1249,7 +1249,7 @@ struct LaneRow: View {
             if let progress = note.progress { lines.append("\(Int(progress * 100))% done") }
             lines.append(contentsOf: note.log.suffix(5))
         }
-        if let message = session.record?.message, !message.isEmpty { lines.append(message) }
+        if let message = session.record?.said { lines.append(message) }
         let pullRequests = session.displayedPullRequests
         if !pullRequests.isEmpty {
             lines.append("Pull requests:")

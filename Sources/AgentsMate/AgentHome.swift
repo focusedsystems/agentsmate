@@ -176,7 +176,7 @@ public enum AgentHome {
         let summary = nonEmpty(session.summary)
         if LaneStatusFilter.wantsYou(session.status) {
             let question = session.lastReply.flatMap(LaneTranscript.finalQuestion(in:))
-            return nonEmpty(session.record?.message) ?? nonEmpty(question) ?? note ?? summary
+            return nonEmpty(session.record?.said) ?? nonEmpty(question) ?? note ?? summary
         }
         if session.status == .running { return note ?? summary ?? nonEmpty(session.task) }
         return summary ?? note ?? nonEmpty(LaneRow.hoverReply(session.lastReply, limit: 200))

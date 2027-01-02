@@ -82,6 +82,14 @@ public struct LaneStatus: Codable, Equatable, Sendable {
     /// Whether this is a Claude background session's record from the agents list.
     public var isBackgroundSession: Bool { isPolled && agentID != nil && message == "background session" }
 
+    /// What the agent said or asked, for showing to the person: ``message``,
+    /// but not the kind of session a polled record carries there, which says
+    /// nothing. Nil when there is none.
+    public var said: String? {
+        guard !isPolled, let text = message?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
     /// The file name a record is stored under: one file per lane, or per
     /// conversation when the agent is not in a lane.
     public var key: String {

@@ -163,7 +163,7 @@ private struct InboxRowMenu: View {
             PullRequestsMenu(pullRequests: session.displayedPullRequests, store: store)
         }
         Divider()
-        if let message = session.record?.message {
+        if let message = session.record?.said {
             Button("Copy Message") { copy(message) }
         }
         if store.summariesAvailable {
@@ -209,7 +209,7 @@ private struct InboxRow: View {
                     .font(.callout)
                     .lineLimit(2)
             }
-            if let message = session.record?.message, !message.isEmpty {
+            if let message = session.record?.said {
                 Text(message)
                     .font(.callout)
                     .foregroundStyle(.secondary)

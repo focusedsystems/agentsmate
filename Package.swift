@@ -24,7 +24,7 @@ let package = Package(
         // 1.12 added Metal shaders, which the Command Line Tools cannot compile.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.2"..<"1.12.0"),
         // The Development and Projects views AgentsMate.app shows over every app's repos.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "49450c2ff2ce97df8f45216a3a07f3f3e587b42d"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "8de7a59babb799fb66bed5e6524db33731146db4"),
     ],
     targets: [
         .target(name: "AgentsMateStatus"),
