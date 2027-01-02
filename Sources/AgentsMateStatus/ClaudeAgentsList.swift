@@ -97,6 +97,19 @@ public enum ClaudeAgentsList {
         return job.inFlight?.kinds?.contains { $0.hasSuffix("agent") } == true
     }
 
+    /// What a background session's job file says it waits for (`question`),
+    /// in the session's own words, and the short line Claude keeps about
+    /// where it stands (`standing`). Nil for what the file does not say.
+    public static func jobText(id: String, environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> (question: String?, standing: String?) {
+        guard let job = jobState(id: id, environment: environment) else { return (nil, nil) }
+        func text(_ value: String?) -> String? {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
+        return (text(job.needsAsk?.text) ?? text(job.needs), text(job.detail))
+    }
+
     static func jobState(id: String, environment: [String: String]) -> JobState? {
         guard id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }), !id.isEmpty else { return nil }
         let config = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }

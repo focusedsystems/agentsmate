@@ -526,22 +526,46 @@ public enum RecapLine {
     /// The first sentence or line of a reply, with markdown marks removed
     /// and cut to a short line at a word; nil for an empty reply.
     public static func make(_ reply: String) -> String? {
-        var text = ""
-        for raw in reply.split(whereSeparator: \.isNewline) {
-            var line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") || line.hasPrefix("|") || line.allSatisfy({ "-=*_# ".contains($0) }) { continue }
-            while let first = line.first, "#>-*• ".contains(first) { line.removeFirst() }
-            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
-            if line.isEmpty { continue }
-            text = line
-            break
-        }
-        guard !text.isEmpty else { return nil }
+        guard var text = reply.split(whereSeparator: \.isNewline).lazy.compactMap({ plain($0) }).first else { return nil }
         if let stop = text.range(of: ". ") ?? text.range(of: ": "), text.distance(from: text.startIndex, to: stop.lowerBound) >= 30 {
             if text[stop].hasPrefix(".") { text = String(text[..<stop.lowerBound]) }
         }
-        guard text.count > maxLength else { return text }
-        let cut = text.prefix(maxLength - 1)
+        return cut(text, to: maxLength)
+    }
+
+    /// A whole reply as plain text on one line: no markdown marks, links as
+    /// their text, and no code blocks, tables or rules; nil when nothing is
+    /// left. A reply that was cut short may end inside a link.
+    public static func spoken(_ reply: String) -> String? {
+        var inFence = false
+        var lines: [String] = []
+        for raw in reply.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") || line.hasPrefix("~~~") { inFence.toggle(); continue }
+            if !inFence, let text = plain(raw) { lines.append(text) }
+        }
+        var text = lines.joined(separator: " ")
+        for (pattern, with) in [(#"!?\[([^\]\[]*)\]\([^)\s]*(\)|…?$)"#, "$1"), (#"(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])"#, "$1"),
+                                (#"(?<!\w)__?([^_\s][^_]*)__?(?!\w)"#, "$1"), (#"~~"#, ""), (#"<(https?://[^>\s]+)>"#, "$1")] {
+            text = text.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
+        }
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+
+    /// One line without its markdown marks; nil for a rule, a table row, a fence or an empty line.
+    private static func plain(_ raw: Substring) -> String? {
+        var line = raw.trimmingCharacters(in: .whitespaces)
+        if line.hasPrefix("```") || line.hasPrefix("|") || line.allSatisfy({ "-=*_# ".contains($0) }) { return nil }
+        while let first = line.first, "#>-*• ".contains(first) { line.removeFirst() }
+        line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+        return line.isEmpty ? nil : line
+    }
+
+    /// `text` cut at a word to at most `limit` characters.
+    public static func cut(_ text: String, to limit: Int) -> String {
+        guard text.count > limit else { return text }
+        let cut = text.prefix(limit - 1)
         let atWord = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)
         return atWord.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
     }
