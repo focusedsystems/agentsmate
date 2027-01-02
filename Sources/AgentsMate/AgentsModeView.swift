@@ -549,10 +549,11 @@ public struct AgentLaneSidebar<Accessory: View>: View {
         return sessions.filter { s in filters.allSatisfy { $0.admits(Self.filterState(s, pinned: store.layout.pinned)) } }.count
     }
 
-    /// What the status filters look at in a row.
+    /// What the status filters look at in a row. A session that waits for the person counts as open even with
+    /// nothing attached here: a background session whose row was closed would otherwise ask from no sidebar at all.
     static func filterState(_ session: AgentLaneSession, pinned: Set<String> = []) -> LaneStatusFilter.Lane {
-        .init(isActive: session.isActive, status: session.status, unread: session.needsAttention,
-              pinned: pinned.contains(session.lane.id))
+        .init(isActive: session.isActive || LaneStatusFilter.wantsYou(session.status), status: session.status,
+              unread: session.needsAttention, pinned: pinned.contains(session.lane.id))
     }
 
     /// Whether the lanes or the hosts are still loading.

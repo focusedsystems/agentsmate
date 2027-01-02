@@ -616,7 +616,9 @@ Search matches a lane's name, folder, summary and recent prompts, and the name
 of its section: a section whose name matches shows all its lanes, opened for
 the search without changing how it was folded.
 
-Beside Active, Running and Needs You, an Idle chip shows the lanes that are
+Active shows the lanes attached here and any lane whose session waits for the
+person, attached or not, so a question is never asked from no sidebar. Beside
+Active, Running and Needs You, an Idle chip shows the lanes that are
 alive but neither working nor waiting for the person; the chips are also
 toggles under Show Only in the Sort and Sections menu. Chips that would leave
 the list empty turn themselves off: when a lane stops running under Running,

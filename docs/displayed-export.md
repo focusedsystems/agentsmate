@@ -38,7 +38,7 @@ ISO 8601 UTC.
 
 - `app`: the bundle id, version and build, and the AgentsMate commit when the app says it.
 - `last_discovery_finished_at`: when the last sweep for sessions came back; null before the first.
-- `filter.show` describes All Agents and is always `all`: it shows every lane, stopped ones included. `filter.statuses` lists the sidebar's chips that are on: `active`, `running`, `needs_you`, `idle`, `unread`. The sidebar `rows` follow all of them. The `all_agents` cards follow all of them except `active`, which All Agents ignores, so a card can appear for a lane whose row is hidden by Active. `filter.search` is All Agents' search text and `filter.sidebar_search` the sidebar's.
+- `filter.show` describes All Agents and is always `all`: it shows every lane, stopped ones included. `filter.statuses` lists the sidebar's chips that are on: `active`, `running`, `needs_you`, `idle`, `unread`. The sidebar `rows` follow all of them; `active` lets through a row attached here and any row whose session waits for the person, attached or not. The `all_agents` cards follow all of them except `active`, which All Agents ignores, so a card can appear for a lane whose row is hidden by Active. `filter.search` is All Agents' search text and `filter.sidebar_search` the sidebar's.
 - `counts`: the All Agents header badges, over every lane before search and chips.
 - `rows`: the sidebar's rows in sidebar order, Pinned first and Detached last.
   A row whose session another app on this Mac holds (the row would only say "Open in" that app) is not in the sidebar, so it is not in `rows`. It stays in `all_agents`, with that app named, since All Agents still shows it.

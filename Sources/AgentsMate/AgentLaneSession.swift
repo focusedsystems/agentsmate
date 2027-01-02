@@ -207,6 +207,7 @@ public final class AgentLaneSession: NSObject, ObservableObject, Identifiable, A
     /// Attached here, or being attached now: what the Active filter shows. A session that runs with nothing attached
     /// here does not count, since launch attaches every running session it can and a row left over is either one that
     /// cannot be attached by itself (a Codex session that is not in tmux) or one the person closed.
+    /// The filter itself also lets through a row that waits for the person (``AgentLaneSidebar/filterState(_:pinned:)``).
     public var isActive: Bool {
         isAttached || (isAttachPending && isAlive) || (openElsewhere != nil && isRunningAnywhere)
             || (terminalEnded && hostListsRunning)
